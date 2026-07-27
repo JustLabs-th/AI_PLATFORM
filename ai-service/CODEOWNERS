@@ -1,0 +1,39 @@
+# CODEOWNERS
+# Automatically assigns reviewers based on file path.
+# Team structure: Owners > Senior-Engineers > Developers > QA
+
+# Senior Engineers are mandatory reviewers on everything
+*                           @DX_FA/Senior-Engineers
+
+# Developers own all source code
+src/                        @DX_FA/Senior-Engineers @DX_FA/Developers
+cmd/                        @DX_FA/Senior-Engineers @DX_FA/Developers
+pkg/                        @DX_FA/Senior-Engineers @DX_FA/Developers
+internal/                   @DX_FA/Senior-Engineers @DX_FA/Developers
+lib/                        @DX_FA/Senior-Engineers @DX_FA/Developers
+*.go                        @DX_FA/Senior-Engineers @DX_FA/Developers
+*.ts                        @DX_FA/Senior-Engineers @DX_FA/Developers
+*.tsx                       @DX_FA/Senior-Engineers @DX_FA/Developers
+*.js                        @DX_FA/Senior-Engineers @DX_FA/Developers
+
+# Senior Engineers own CI/CD, infra, and build config
+.gitea/workflows/           @DX_FA/Senior-Engineers
+Makefile                    @DX_FA/Senior-Engineers
+Dockerfile                  @DX_FA/Senior-Engineers
+docker-compose*.yml         @DX_FA/Senior-Engineers
+package.json                @DX_FA/Senior-Engineers @DX_FA/Developers
+*.k8s.yml                   @DX_FA/Senior-Engineers
+infra/                      @DX_FA/Senior-Engineers
+
+# Senior Engineers own governance files
+CODEOWNERS                  @DX_FA/Senior-Engineers
+.gitea/                     @DX_FA/Senior-Engineers
+*.md                        @DX_FA/Senior-Engineers
+CHANGELOG.md                @DX_FA/Senior-Engineers
+
+# QA owns all test files
+*_test.go                   @DX_FA/QA @DX_FA/Senior-Engineers
+*.test.ts                   @DX_FA/QA @DX_FA/Senior-Engineers
+*.test.tsx                  @DX_FA/QA @DX_FA/Senior-Engineers
+*.spec.ts                   @DX_FA/QA @DX_FA/Senior-Engineers
+tests/                      @DX_FA/QA @DX_FA/Senior-Engineers

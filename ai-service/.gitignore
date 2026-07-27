@@ -1,0 +1,15 @@
+*.exe
+*.dll
+*.so
+*.test
+*.out
+vendor/
+bin/
+.env
+.env.local
+.env.*.local
+.env.prod
+.idea/
+.vscode/
+*.log
+.DS_Store

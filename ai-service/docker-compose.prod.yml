@@ -1,0 +1,55 @@
+services:
+  ai-service:
+    image: 192.168.89.20/sumitomorubber_thailand/ai-service:latest
+    restart: unless-stopped
+    env_file: [.env]
+    ports:
+      - "8084:8084"
+    depends_on:
+      minio:
+        condition: service_healthy
+
+  frontend:
+    image: 192.168.89.20/sumitomorubber_thailand/ai-frontend:latest
+    restart: unless-stopped
+    env_file: [.env]
+    environment:
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+    ports:
+      - "3001:3000"
+    depends_on:
+      - ai-service
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    env_file: [.env]
+    ports:
+      - "9000:9000"
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  minio-init:
+    image: minio/mc:latest
+    env_file: [.env]
+    depends_on:
+      minio:
+        condition: service_healthy
+    restart: on-failure
+    entrypoint: >
+      /bin/sh -c "
+        mc alias set local http://minio:9000 $${MINIO_ACCESS_KEY} $${MINIO_SECRET_KEY};
+        mc mb --ignore-existing local/$${S3_BUCKET_NAME};
+        mc anonymous set download local/$${S3_BUCKET_NAME};
+        echo 'MinIO bucket ready';
+      "
+
+volumes:
+  minio_data:

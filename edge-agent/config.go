@@ -1,0 +1,164 @@
+package main
+
+import (
+	"encoding/json"
+	"log"
+	"os"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+// FileConfig is the JSON-serialisable config stored in config.json.
+// Secrets (APIToken, RegistrationSecret) are never written to the file.
+type FileConfig struct {
+	ServerURL         string         `json:"server_url"`
+	ProjectKey        string         `json:"project_key"`
+	EdgeKey           string         `json:"edge_key"`
+	EdgeName          string         `json:"edge_name"`
+	DeviceType        string         `json:"device_type"` // computer_runtime | mobile
+	HeartbeatInterval int            `json:"heartbeat_interval_sec"`
+	WebPort           string         `json:"web_port"`
+	Cameras           []CameraConfig `json:"cameras"`
+}
+
+// Config is the full runtime config (file fields + secrets from env).
+type Config struct {
+	FileConfig
+
+	// Secrets — from env only, never written to file
+	APIToken           string
+	TokenFile          string
+	RegistrationSecret string
+	ModelDir           string
+	RuntimeDir         string
+	PythonExecutable   string
+	PythonVersion      string
+	PackageIndexURL    string
+	ConfigFile         string
+
+	HeartbeatDuration time.Duration
+}
+
+// gConfig is the live config, hot-reloadable from the web UI.
+var gConfig atomic.Pointer[Config]
+
+func loadConfig() *Config {
+	configFile := getEnv("CONFIG_FILE", "/var/lib/edge-agent/config.json")
+
+	// Read JSON config (may not exist on first boot)
+	fc := FileConfig{
+		ServerURL:         getEnv("SERVER_URL", "https://192.168.89.15/srt-ai"),
+		ProjectKey:        getEnv("PROJECT_KEY", ""),
+		EdgeKey:           getEnv("EDGE_KEY", ""),
+		EdgeName:          getEnv("EDGE_NAME", ""),
+		DeviceType:        getEnv("DEVICE_TYPE", "computer_runtime"),
+		HeartbeatInterval: 30,
+		WebPort:           getEnv("WEB_PORT", "9090"),
+	}
+	if data, err := os.ReadFile(configFile); err == nil {
+		if err := json.Unmarshal(data, &fc); err != nil {
+			log.Printf("[config] parse %s: %v — using defaults", configFile, err)
+		} else {
+			log.Printf("[config] loaded %s", configFile)
+		}
+	} else {
+		// No config file yet — also try CAMERAS env
+		for _, pair := range strings.Split(os.Getenv("CAMERAS"), ",") {
+			pair = strings.TrimSpace(pair)
+			if pair == "" {
+				continue
+			}
+			parts := strings.SplitN(pair, "=", 2)
+			if len(parts) == 2 {
+				fc.Cameras = append(fc.Cameras, CameraConfig{
+					Key:     strings.TrimSpace(parts[0]),
+					RtspURL: strings.TrimSpace(parts[1]),
+				})
+			}
+		}
+	}
+
+	fc.ServerURL = strings.TrimSuffix(strings.TrimSpace(fc.ServerURL), "/")
+
+	if fc.EdgeName == "" {
+		fc.EdgeName = fc.EdgeKey
+	}
+	if fc.HeartbeatInterval <= 0 {
+		fc.HeartbeatInterval = 30
+	}
+	if fc.WebPort == "" {
+		fc.WebPort = "9090"
+	}
+
+	tokenFile := getEnv("TOKEN_FILE", "/var/lib/edge-agent/token")
+	cfg := &Config{
+		FileConfig:         fc,
+		ConfigFile:         configFile,
+		TokenFile:          tokenFile,
+		ModelDir:           getEnv("MODEL_DIR", "/var/lib/edge-agent/models"),
+		RuntimeDir:         getEnv("RUNTIME_DIR", "/var/lib/edge-agent/runtimes"),
+		PythonExecutable:   getEnv("PYTHON_EXECUTABLE", "python3"),
+		PythonVersion:      getEnv("PYTHON_VERSION", "3.12"),
+		PackageIndexURL:    getEnv("PACKAGE_INDEX_URL", ""),
+		RegistrationSecret: os.Getenv("REGISTRATION_SECRET"),
+		HeartbeatDuration:  time.Duration(fc.HeartbeatInterval) * time.Second,
+	}
+
+	// Load token: env first, then token file
+	cfg.APIToken = os.Getenv("API_TOKEN")
+	if cfg.APIToken == "" {
+		if data, err := os.ReadFile(tokenFile); err == nil {
+			cfg.APIToken = strings.TrimSpace(string(data))
+		}
+	}
+
+	gConfig.Store(cfg)
+	return cfg
+}
+
+// SaveFileConfig writes fc to the config file and hot-swaps the live config.
+func SaveFileConfig(fc FileConfig) error {
+	cur := gConfig.Load()
+
+	data, err := json.MarshalIndent(fc, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dirOf(cur.ConfigFile), 0755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(cur.ConfigFile, data, 0644); err != nil {
+		return err
+	}
+
+	// hot-swap
+	next := *cur
+	next.FileConfig = fc
+	next.HeartbeatDuration = time.Duration(fc.HeartbeatInterval) * time.Second
+	gConfig.Store(&next)
+	return nil
+}
+
+func saveToken(tokenFile, token string) {
+	if err := os.MkdirAll(dirOf(tokenFile), 0755); err != nil {
+		return
+	}
+	os.WriteFile(tokenFile, []byte(token), 0600)
+}
+
+func getEnv(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func dirOf(path string) string {
+	for i := len(path) - 1; i >= 0; i-- {
+		if path[i] == '/' || path[i] == '\\' {
+			return path[:i]
+		}
+	}
+	return "."
+}

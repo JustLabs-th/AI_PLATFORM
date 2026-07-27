@@ -1,0 +1,227 @@
+package repository
+
+import (
+	"ai-service/internal/domain"
+	"context"
+	"time"
+)
+
+// PackageRepository manages the Python package allowlist and install settings.
+type PackageRepository interface {
+	ListPackages(ctx context.Context) ([]domain.PythonPackage, error)
+	GetPackage(ctx context.Context, name string) (*domain.PythonPackage, error)
+	UpsertPackage(ctx context.Context, pkg *domain.PythonPackage) error
+	DeletePackage(ctx context.Context, name string) error
+	// AllowlistMap returns a map[normName]allowed for all registry entries.
+	AllowlistMap(ctx context.Context) (map[string]bool, error)
+	GetSettings(ctx context.Context) (map[string]string, error)
+	UpsertSetting(ctx context.Context, key, value, updatedBy string) error
+}
+
+// DepartmentRepository handles the departments master list.
+type DepartmentRepository interface {
+	Create(ctx context.Context, d *domain.Department) error
+	List(ctx context.Context) ([]domain.Department, error)
+	GetByID(ctx context.Context, id string) (*domain.Department, error)
+	Delete(ctx context.Context, id string) error
+}
+
+// AuthRepository handles users and refresh tokens.
+type AuthRepository interface {
+	GetUserByEmployeeID(ctx context.Context, employeeID string) (*domain.User, error)
+	GetUserByID(ctx context.Context, id string) (*domain.User, error)
+	ListUsers(ctx context.Context, limit, offset int) ([]domain.User, int, error)
+	CreateUser(ctx context.Context, u *domain.User) error
+	UpdateUser(ctx context.Context, u *domain.User) error
+	DeactivateUser(ctx context.Context, id string) error
+
+	SaveRefreshToken(ctx context.Context, userID, tokenHash string, ttlSeconds int) error
+	GetRefreshToken(ctx context.Context, tokenHash string) (userID string, err error)
+	RevokeRefreshToken(ctx context.Context, tokenHash string) error
+	CountAdmins(ctx context.Context) (int, error)
+}
+
+// ProjectRepository handles projects and members.
+type ProjectRepository interface {
+	Create(ctx context.Context, p *domain.Project) error
+	GetByID(ctx context.Context, id string) (*domain.Project, error)
+	GetByKey(ctx context.Context, key string) (*domain.Project, error)
+	// List returns projects visible to the caller.
+	// isAdmin=true → all projects; otherwise filter by membership only.
+	// deptID="" → no department filter.
+	List(ctx context.Context, userID string, isAdmin bool, status, deptID string, limit, offset int) ([]domain.Project, int, error)
+	Update(ctx context.Context, p *domain.Project) error
+	Delete(ctx context.Context, id string) error
+
+	AddMember(ctx context.Context, m *domain.ProjectMember) error
+	GetMember(ctx context.Context, projectID, userID string) (*domain.ProjectMember, error)
+	ListMembers(ctx context.Context, projectID string) ([]domain.ProjectMember, error)
+	UpdateMemberRole(ctx context.Context, projectID, userID, role string) error
+	RemoveMember(ctx context.Context, projectID, userID string) error
+}
+
+// EdgeRepository handles edge nodes and cameras.
+type EdgeRepository interface {
+	CreateEdge(ctx context.Context, e *domain.Edge) error
+	GetEdgeByID(ctx context.Context, id string) (*domain.Edge, error)
+	GetEdgeByKey(ctx context.Context, key string) (*domain.Edge, error)
+	GetEdgeByTokenHash(ctx context.Context, hash string) (*domain.Edge, error)
+	ListEdges(ctx context.Context, projectID string) ([]domain.Edge, error)
+	ListAllEdges(ctx context.Context, limit int) ([]domain.Edge, error)
+	ListAllEdgesWithDetails(ctx context.Context, limit int) ([]domain.EdgeWithCameras, error)
+	UpdateEdgeHeartbeat(ctx context.Context, id string, meta []byte, ip string) error
+	UpdateEdgeStatus(ctx context.Context, id, status string) error
+	UpdateEdgeToken(ctx context.Context, id, tokenHash string) error
+	DeleteEdge(ctx context.Context, id string) error
+
+	CreateCamera(ctx context.Context, c *domain.Camera) error
+	GetCameraByID(ctx context.Context, id string) (*domain.Camera, error)
+	GetCameraByKey(ctx context.Context, edgeID, cameraKey string) (*domain.Camera, error)
+	ListCameras(ctx context.Context, edgeID string) ([]domain.Camera, error)
+	UpdateCamera(ctx context.Context, c *domain.Camera) error
+	UpdateCameraStatus(ctx context.Context, id, status string) error
+	DeleteCamera(ctx context.Context, id string) error
+}
+
+// ExportImage is used for dataset export sent to the training worker.
+type ExportImage struct {
+	ID            string `db:"id"`
+	StorageKey    string `db:"storage_key"`
+	StorageBucket string `db:"storage_bucket"`
+	Width         *int   `db:"width"`
+	Height        *int   `db:"height"`
+	DownloadURL   string // filled in by usecase after generating presigned URL
+}
+
+// ExportAnnotation is used for dataset export sent to the training worker.
+type ExportAnnotation struct {
+	ID           string  `db:"id"`
+	ImageID      string  `db:"image_id"`
+	LabelID      *string `db:"label_id"`
+	BBoxBytes    []byte  `db:"bbox"`
+	PolygonBytes []byte  `db:"polygon"`
+}
+
+// MediaRepository handles datasets, images, labels, and annotations.
+type MediaRepository interface {
+	CreateDataset(ctx context.Context, d *domain.Dataset) error
+	GetDatasetByID(ctx context.Context, id string) (*domain.Dataset, error)
+	ListDatasets(ctx context.Context, projectID string) ([]domain.Dataset, error)
+	DeleteDataset(ctx context.Context, id string) error
+
+	CreateLabel(ctx context.Context, l *domain.Label) error
+	ListLabels(ctx context.Context, projectID string) ([]domain.Label, error)
+	UpdateLabel(ctx context.Context, l *domain.Label) error
+	DeleteLabel(ctx context.Context, id string) error
+
+	CreateImage(ctx context.Context, img *domain.Image) error
+	GetImageByID(ctx context.Context, id string) (*domain.Image, error)
+	ListImages(ctx context.Context, datasetID string, limit, offset int) ([]domain.ImageWithCount, int, error)
+	DeleteImage(ctx context.Context, id string) error
+	CountImagesByDataset(ctx context.Context, datasetIDs []string) (map[string]int, error)
+
+	CreateAnnotation(ctx context.Context, a *domain.Annotation) error
+	ListAnnotations(ctx context.Context, imageID string) ([]domain.Annotation, error)
+	ListAnnotationsByJobID(ctx context.Context, jobID string) ([]domain.Annotation, error)
+	UpdateAnnotation(ctx context.Context, a *domain.Annotation) error
+	DeleteAnnotation(ctx context.Context, id string) error
+	DeleteAnnotationsByImage(ctx context.Context, imageID string) error
+	ReplaceAnnotations(ctx context.Context, imageID string, annotations []*domain.Annotation) error
+	// ExportDatasetImages returns all images in a dataset for export.
+	ExportDatasetImages(ctx context.Context, datasetID string) ([]ExportImage, error)
+	// ExportDatasetAnnotations returns all annotations in a dataset for export.
+	ExportDatasetAnnotations(ctx context.Context, datasetID string) ([]ExportAnnotation, error)
+}
+
+// ModelRepository handles workers, training jobs, and model versions.
+type ModelRepository interface {
+	RegisterWorker(ctx context.Context, w *domain.Worker) error
+	GetWorkerByKey(ctx context.Context, key string) (*domain.Worker, error)
+	UpdateWorkerHeartbeat(ctx context.Context, id, status string) error
+	ListWorkers(ctx context.Context) ([]domain.Worker, error)
+	DeleteWorker(ctx context.Context, id string) error
+
+	CreateJob(ctx context.Context, j *domain.TrainingJob) error
+	GetJobByID(ctx context.Context, id string) (*domain.TrainingJob, error)
+	ListJobs(ctx context.Context, projectID string, status string) ([]domain.TrainingJob, error)
+	UpdateJobStatus(ctx context.Context, id, status string, progress int, message string, metrics []byte) error
+	AssignWorker(ctx context.Context, jobID, workerID string) error
+	CompleteJob(ctx context.Context, id string, result []byte, metrics []byte) error
+	FailJob(ctx context.Context, id string, errMsg string) error
+	CancelJob(ctx context.Context, id string) error
+	ListCancellingJobsForWorker(ctx context.Context, workerID string) ([]string, error)
+	// ClaimNextJobs atomically claims up to maxJobs queued jobs for a worker.
+	ClaimNextJobs(ctx context.Context, workerID string, jobTypes []string, maxJobs int) ([]domain.TrainingJob, error)
+
+	CreateModelVersion(ctx context.Context, mv *domain.ModelVersion) error
+	GetModelVersionByID(ctx context.Context, id string) (*domain.ModelVersion, error)
+	ListModelVersions(ctx context.Context, projectID string) ([]domain.ModelVersion, error)
+
+	InsertJobMetrics(ctx context.Context, jobID string, epoch int, metrics []byte) error
+	ListJobMetrics(ctx context.Context, jobID string) ([]domain.JobMetricsEntry, error)
+
+	ListPretrainedModels(ctx context.Context) ([]domain.PretrainedModel, error)
+	GetPretrainedModelByID(ctx context.Context, id string) (*domain.PretrainedModel, error)
+	CreatePretrainedModel(ctx context.Context, m *domain.PretrainedModel) error
+}
+
+// WorkflowRepository handles Python Tool Workflows, versions, sessions,
+// executions, execution logs, and deployments.
+type WorkflowRepository interface {
+	// ── Workflows ──────────────────────────────────────────────────────────────
+	CreateWorkflow(ctx context.Context, w *domain.Workflow) error
+	GetWorkflowByKey(ctx context.Context, projectID, workflowKey string) (*domain.Workflow, error)
+	GetWorkflowByID(ctx context.Context, id string) (*domain.Workflow, error)
+	ListWorkflows(ctx context.Context, projectID string) ([]domain.Workflow, error)
+	// SaveDraft is optimistic-locked on expectedUpdatedAt; returns ErrConflict if stale.
+	SaveDraft(ctx context.Context, id string, draftJSON []byte, updatedBy string, expectedUpdatedAt time.Time) (newUpdatedAt time.Time, err error)
+	UpdateWorkflowStatus(ctx context.Context, id, status, updatedBy string) error
+
+	// ── Versions ───────────────────────────────────────────────────────────────
+	CreateWorkflowVersion(ctx context.Context, v *domain.WorkflowVersion) error
+	GetWorkflowVersion(ctx context.Context, workflowID string, versionNum int) (*domain.WorkflowVersion, error)
+	GetWorkflowVersionByID(ctx context.Context, id string) (*domain.WorkflowVersion, error)
+	ListWorkflowVersions(ctx context.Context, workflowID string) ([]domain.WorkflowVersion, error)
+	GetLatestVersionNum(ctx context.Context, workflowID string) (int, error)
+
+	// ── Sessions ───────────────────────────────────────────────────────────────
+	CreateSession(ctx context.Context, s *domain.WorkflowRuntimeSession) error
+	GetSession(ctx context.Context, id string) (*domain.WorkflowRuntimeSession, error)
+	UpdateSessionStatus(ctx context.Context, id, status string, runtimeID *string, lastError *string) error
+	StopSession(ctx context.Context, id string) error
+
+	// ── Executions ─────────────────────────────────────────────────────────────
+	CreateExecution(ctx context.Context, e *domain.WorkflowExecution) error
+	GetExecution(ctx context.Context, id string) (*domain.WorkflowExecution, error)
+	UpdateExecution(ctx context.Context, id, status string, durationMs *int64, resultJSON []byte, errMsg *string) error
+
+	// ── Logs ───────────────────────────────────────────────────────────────────
+	InsertLog(ctx context.Context, l *domain.WorkflowExecutionLog) error
+	ListLogs(ctx context.Context, executionID string) ([]domain.WorkflowExecutionLog, error)
+
+	// ── Deployments ────────────────────────────────────────────────────────────
+	CreateDeployment(ctx context.Context, d *domain.WorkflowDeployment) error
+	GetDeployment(ctx context.Context, id string) (*domain.WorkflowDeployment, error)
+	ListDeployments(ctx context.Context, projectID string) ([]domain.WorkflowDeployment, error)
+	UpdateDeploymentStatus(ctx context.Context, id, status string, revision *int, deployedAt *time.Time, lastError *string) error
+	BumpDesiredRevision(ctx context.Context, id string) (newRevision int, err error)
+	RemoveDeployment(ctx context.Context, id string) error
+	// ReportDeploymentProgress is called by the edge to report installation status.
+	ReportDeploymentProgress(ctx context.Context, id, status string, progress int, message, errMsg string) error
+
+	// ── Workflow Runtimes ─────────────────────────────────────────────────────
+	// GetOrCreateRuntime upserts a workflow_runtimes record by runtime_hash.
+	GetOrCreateRuntime(ctx context.Context, runtimeHash, pythonVersion, platform string, lockJSON []byte) (*domain.WorkflowRuntime, error)
+	GetRuntimeByID(ctx context.Context, id string) (*domain.WorkflowRuntime, error)
+
+	// ── Runtime Installations ─────────────────────────────────────────────────
+	// CreateInstallation creates a new installation task; if one already exists for the
+	// same (runtime_id, edge_id) pair and is in 'failed' state it is reset to 'queued'.
+	CreateInstallation(ctx context.Context, inst *domain.WorkflowRuntimeInstallation) error
+	GetInstallation(ctx context.Context, id string) (*domain.WorkflowRuntimeInstallation, error)
+	GetInstallationByRuntimeEdge(ctx context.Context, runtimeID, edgeID string) (*domain.WorkflowRuntimeInstallation, error)
+	UpdateInstallationProgress(ctx context.Context, id, status string, progress int, message, errMsg string) error
+	// ClaimNextInstallation atomically picks the oldest queued job for an edge
+	// and advances it to 'resolving' so no other caller can claim the same job.
+	ClaimNextInstallation(ctx context.Context, edgeID string) (*domain.WorkflowRuntimeInstallation, error)
+}

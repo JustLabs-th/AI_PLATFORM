@@ -1,0 +1,57 @@
+# Just Mango AI — Python Worker deployment (GPU machine, AMD64)
+#
+# Prerequisites:
+#   - Ubuntu 22.04 + NVIDIA driver 525+
+#   - Docker + nvidia-container-toolkit installed
+#   - sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker
+#   - Add insecure registry in /etc/docker/daemon.json:
+#       {"insecure-registries": ["<SERVER_IP>:5000"]}
+#     then: sudo systemctl restart docker
+#
+# Setup (first time):
+#   cp .env.example .env      # fill in all required values
+#   docker compose up -d
+#
+# Update worker:
+#   On server: SERVER_IP=x.x.x.x ./scripts/build-worker-push.sh 1.0.0
+#   Watchtower detects new image within 5 minutes → pulls + restarts automatically
+
+services:
+  python-worker:
+    image: ${REGISTRY:-localhost:5000}/just-mango/python-worker:latest
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      # Required — must be set in .env
+      WORKER_KEY: ${WORKER_KEY}
+      WORKER_TYPE: ${WORKER_TYPE:-training}
+      SERVER_BASE_URL: ${SERVER_BASE_URL}
+      SERVICE_TOKEN: ${SERVICE_TOKEN}
+      # Media-service (internal auth — dataset download uses presigned URLs via media-service)
+      MEDIA_SERVICE_URL: ${MEDIA_SERVICE_URL}
+      SERVICE_TOKEN: ${SERVICE_TOKEN}
+    volumes:
+      - worker_work:/work
+      - worker_artifacts:/artifacts
+    shm_size: 16gb
+    restart: unless-stopped
+
+  watchtower:
+    image: containrrr/watchtower
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: --interval 300 --cleanup python-worker
+    environment:
+      WATCHTOWER_INSECURE_REGISTRIES: ${REGISTRY:-localhost:5000}
+    restart: unless-stopped
+
+volumes:
+  worker_work:
+  worker_artifacts:

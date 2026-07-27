@@ -1,0 +1,76 @@
+package main
+
+import (
+	"log"
+	"os"
+	"runtime"
+)
+
+const version = "1.0.0"
+
+var gRuntimeManager *RuntimeManager
+
+func main() {
+	log.SetFlags(log.Ldate | log.Ltime | log.Lmsgprefix)
+	log.SetPrefix("[edge-agent] ")
+
+	cfg := loadConfig()
+	client := NewClient(cfg.ServerURL)
+
+	log.Printf("starting edge-agent v%s  edge=%s  project=%s  device=%s",
+		version, cfg.EdgeKey, cfg.ProjectKey, cfg.DeviceType)
+
+	// Self-register if we don't have a token yet and we have registration details
+	if cfg.APIToken == "" && cfg.ServerURL != "" && cfg.EdgeKey != "" {
+		if cfg.RegistrationSecret != "" {
+			log.Printf("no token found — self-registering with server...")
+			token, err := client.Register(cfg)
+			if err != nil {
+				log.Printf("self-register failed: %v (will retry on next heartbeat or configure via web UI)", err)
+			} else {
+				cfg.APIToken = token
+				saveToken(cfg.TokenFile, token)
+				log.Printf("registered successfully — token persisted to %s", cfg.TokenFile)
+			}
+		} else {
+			log.Printf("no API_TOKEN and no REGISTRATION_SECRET found — please configure and register via Web UI")
+		}
+	} else if cfg.APIToken == "" {
+		log.Printf("unconfigured device — please navigate to http://localhost:%s to configure settings", cfg.WebPort)
+	}
+
+	log.Printf("heartbeat every %ds  cameras=%d  model-dir=%s",
+		cfg.HeartbeatInterval, len(cfg.Cameras), cfg.ModelDir)
+
+	if err := os.MkdirAll(cfg.ModelDir, 0755); err != nil {
+		log.Fatalf("create model dir: %v", err)
+	}
+	if err := os.MkdirAll(cfg.RuntimeDir, 0750); err != nil {
+		log.Fatalf("create runtime dir: %v", err)
+	}
+	gRuntimeManager = NewRuntimeManager(cfg.RuntimeDir, cfg.PythonExecutable, cfg.PythonVersion, cfg.PackageIndexURL)
+
+	go StartWebServer(cfg.WebPort)
+
+	RunHeartbeat(client)
+}
+
+func RuntimeCapabilities() EdgeCapabilities {
+	cfg := gConfig.Load()
+	cached := []string{}
+	if gRuntimeManager != nil {
+		cached = gRuntimeManager.CachedRuntimeHashes()
+	}
+	return EdgeCapabilities{
+		Platform:            runtime.GOOS + "/" + runtime.GOARCH,
+		PythonVersions:      []string{cfg.PythonVersion},
+		RuntimeAPIVersion:   "1",
+		CachedRuntimeHashes: cached,
+	}
+}
+
+// platform returns a short OS/arch string sent in heartbeat payloads.
+func platform() string {
+	host, _ := os.Hostname()
+	return runtime.GOOS + "/" + runtime.GOARCH + " " + host
+}

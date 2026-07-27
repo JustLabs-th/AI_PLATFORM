@@ -1,0 +1,48 @@
+  ผมได้ทำการแพ็กรวมทุกอย่างที่จำเป็นสำหรับการติดตั้งบน Jetson เป็นแพ็กเกจเดียวชื่อ edge-agent-setup.tar.gz ไว้ให้ในโฟลเดอร์โปรเจกต์ เรียบร้อยแล้วครับ!                            
+
+  ภายในแพ็กเกจนี้ประกอบด้วย:
+
+  1. ตัวโปรแกรม edge-agent (รุ่น ARM64 สำหรับ Jetson)
+  2. ไฟล์ระบบ edge-agent.service (Systemd Config)
+  3. สคริปต์ install.sh (สคริปต์ติดตั้งอัตโนมัติ สำหรับสร้างโฟลเดอร์ คัดลอกไฟล์ และเปิดใช้ Service ทันที)
+  ──────
+  ### 📦 ขั้นตอนการนำแพ็กเกจไปติดตั้งแบบปุ่มเดียว (One-click Setup):
+
+  #### Step 1: ส่งไฟล์แพ็กเกจจาก Windows ไปยัง Jetson (รันบน Windows Command Prompt)
+
+    scp C:\Users\LEMEL\Documents\Projects\edge-agent\edge-agent-setup.tar.gz user@192.168.55.1:/tmp/
+
+  #### Step 2: แตกไฟล์และรันตัวติดตั้ง (รันบน Jetson)
+
+
+    # 1. เชื่อมต่อเข้าไปที่ Jetson
+    ssh user@192.168.55.1
+    ssh user@192.168.55.1
+
+
+    # 2. ย้ายเข้าไปที่โฟลเดอร์ชั่วคราว
+    # 2. ย้ายเข้าไปที่โฟลเดอร์ชั่วคราว
+    cd /tmp
+    cd /tmp
+
+
+    # 3. แตกไฟล์แพ็กเกจ
+    # 3. แตกไฟล์แพ็กเกจ
+    tar -xzvf edge-agent-setup.tar.gz
+    tar -xzvf edge-agent-setup.tar.gz
+
+
+    # 4. รันสคริปต์ติดตั้งด้วยสิทธิ์ Root (Sudo)
+    # 4. รันสคริปต์ติดตั้งด้วยสิทธิ์ Root (Sudo)
+    sudo ./install.sh
+    ──────
+    ──────
+  ### 🛡️ สิ่งที่สคริปต์ install.sh จัดการให้อัตโนมัติ:
+
+  • ตรวจสอบสิทธิ์ Root ก่อนรัน
+  • คัดลอก edge-agent ไปที่พาทระบบ /usr/local/bin/edge-agent และตั้งค่าสิทธิ์ให้รันได้ (chmod +x)
+  • สร้างโฟลเดอร์เก็บข้อมูลคอนฟิกที่ /var/lib/edge-agent และโฟลเดอร์โมเดลที่ /var/lib/edge-agent/models
+  • คัดลอกไฟล์บริการไปที่ /etc/systemd/system/edge-agent.service
+  • สั่งโหลดระบบเซอร์วิสใหม่ (daemon-reload), ตั้งให้เริ่มทำงานอัตโนมัติเมื่อเปิดเครื่อง (enable), และสั่งสตาร์ททันที (start)
+
+  หลังจากรัน sudo ./install.sh สำเร็จ ระบบจะขึ้นสถานะสำเร็จ และคุณสามารถเปิดบราวเซอร์ที่ Windows เข้าไปตั้งค่าใช้งานผ่าน http://192.168.55.1:9090 ได้เลยทันทีครับ!

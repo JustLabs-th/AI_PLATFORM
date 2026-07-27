@@ -1,0 +1,44 @@
+services:
+  python-worker:
+    image: 192.168.1.10:5000/just-mango/python-worker:latest
+    # build: ./python-worker
+    env_file: [.env]
+    restart: always
+    shm_size: '16gb' 
+    # runtime: nvidia  <-- (ถ้าใช้หมวด deploy ด้านล่าง บางเครื่องอาจไม่ต้องใส่บรรทัดนี้แล้ว)
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    volumes:
+      - ./work:/work
+      - ./artifacts:/artifacts
+      # แนะนำ: ถ้าอยากแก้โค้ดแล้วเห็นผลทันทีโดยไม่ต้อง Build ใหม่บ่อยๆ ให้เพิ่มบรรทัดนี้ครับ
+      - ./python-worker:/app
+
+
+
+
+
+# services:
+#   python-worker:
+#     build: ./python-worker
+#     env_file: [.env]
+#     restart: always
+#     # เพิ่มส่วนนี้เข้าไปเพื่อให้ใช้ RTX 5090 ได้
+#     shm_size: '16gb'  # เพิ่ม shared memory size เพื่อรองรับงานที่ต้องใช้หน่วยความจำมากขึ้น
+#     runtime: nvidia 
+#     deploy:
+#       resources:
+#         reservations:
+#           devices:
+#             - driver: nvidia
+#               count: all
+#               capabilities: [gpu]
+#     # แนะนำให้ทำ Volume Mapping สำหรับงานที่คุณทำอยู่
+#     volumes:
+#       - ./work:/work
+#       - ./artifacts:/artifacts

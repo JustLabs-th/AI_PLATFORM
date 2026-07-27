@@ -1,0 +1,97 @@
+{
+  "nodes": [
+    {
+      "id": "serviceAi-1784102081793",
+      "type": "serviceAi",
+      "position": {
+        "x": 790,
+        "y": 383
+      },
+      "zIndex": 1,
+      "data": {
+        "active": true,
+        "color": "#fbc02d",
+        "text": "",
+        "fontSize": "16px",
+        "roi": [],
+        "zonePolygons": [],
+        "zones": [],
+        "sourceFolder": "Jetson_Base",
+        "canvas_w": 800,
+        "canvas_h": 450
+      },
+      "measured": {
+        "width": 55,
+        "height": 55
+      }
+    },
+    {
+      "id": "gstream-1784102083024",
+      "type": "gstream",
+      "position": {
+        "x": 711,
+        "y": 496.25
+      },
+      "zIndex": 1,
+      "data": {
+        "active": true,
+        "color": "#fbc02d",
+        "text": "",
+        "fontSize": "16px"
+      },
+      "measured": {
+        "width": 55,
+        "height": 55
+      }
+    },
+    {
+      "id": "gstream-1784102084191",
+      "type": "gstream",
+      "position": {
+        "x": 884,
+        "y": 548.75
+      },
+      "zIndex": 1,
+      "data": {
+        "active": true,
+        "color": "#fbc02d",
+        "text": "",
+        "fontSize": "16px"
+      },
+      "measured": {
+        "width": 55,
+        "height": 55
+      }
+    }
+  ],
+  "edges": [
+    {
+      "source": "gstream-1784102083024",
+      "sourceHandle": "t-s",
+      "target": "serviceAi-1784102081793",
+      "targetHandle": "b-t",
+      "type": "step",
+      "animated": false,
+      "style": {
+        "stroke": "#fbc02d",
+        "strokeWidth": 2
+      },
+      "interactionWidth": 20,
+      "id": "xy-edge__gstream-1784102083024t-s-serviceAi-1784102081793b-t"
+    },
+    {
+      "source": "gstream-1784102084191",
+      "sourceHandle": "t-s",
+      "target": "serviceAi-1784102081793",
+      "targetHandle": "b-t",
+      "type": "step",
+      "animated": false,
+      "style": {
+        "stroke": "#fbc02d",
+        "strokeWidth": 2
+      },
+      "interactionWidth": 20,
+      "id": "xy-edge__gstream-1784102084191t-s-serviceAi-1784102081793b-t"
+    }
+  ]
+}

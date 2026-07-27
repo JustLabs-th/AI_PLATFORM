@@ -1,0 +1,30 @@
+[Unit]
+Description=Edge Vision AI Agent
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/var/lib/edge-agent
+ExecStart=/usr/local/bin/edge-agent
+Restart=on-failure
+RestartSec=5
+
+# Default Environment Variables (Can be customized or left blank)
+# Environment=REGISTRATION_SECRET=your_system_secret
+# Environment=CONFIG_FILE=/var/lib/edge-agent/config.json
+# Environment=TOKEN_FILE=/var/lib/edge-agent/token
+# Environment=MODEL_DIR=/var/lib/edge-agent/models
+# Environment=RUNTIME_DIR=/var/lib/edge-agent/runtimes
+# Environment=PYTHON_EXECUTABLE=python3
+# Environment=PYTHON_VERSION=3.12
+# Environment=PACKAGE_INDEX_URL=https://your-approved-python-mirror/simple
+# Environment=WEB_PORT=9090
+
+# Standard Output/Error Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=edge-agent
+
+[Install]
+WantedBy=multi-user.target

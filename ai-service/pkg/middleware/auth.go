@@ -1,0 +1,104 @@
+package middleware
+
+import (
+	"ai-service/internal/domain"
+	"ai-service/pkg/jwt"
+	"context"
+	"net/http"
+	"strings"
+)
+
+type contextKey string
+
+const ClaimsKey contextKey = "claims"
+
+// workerPaths authenticate via SERVICE_TOKEN (not JWT) — skip JWT check.
+var workerPaths = []string{
+	"/v1/workers/",
+	"/internal/",
+	"/v1/edge/",
+	"/docs",
+	"/openapi",
+	"/v1/auth/login",
+	"/v1/auth/refresh",
+	"/v1/auth/logout",
+	"/v1/auth/setup",
+	"/health",
+}
+
+// workerJobSuffixes are sub-paths under /v1/jobs/{id}/ that are
+// authenticated via SERVICE_TOKEN (not JWT) by the handler itself.
+var workerJobSuffixes = []string{"/progress", "/artifacts", "/complete"}
+
+// Auth validates the Bearer token and stores claims in context.
+func Auth(jwtManager *jwt.Manager) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Skip JWT for explicitly excluded path prefixes.
+			for _, p := range workerPaths {
+				if strings.HasPrefix(r.URL.Path, p) {
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+
+			// Skip JWT for worker-only job sub-routes (/progress, /artifacts, /complete).
+			// These are authenticated via SERVICE_TOKEN inside the handler.
+			for _, suffix := range workerJobSuffixes {
+				if strings.HasSuffix(r.URL.Path, suffix) {
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+
+			// WebSocket stream (/v1/jobs/{id}/stream) passes JWT via ?token= query param.
+			var tokenStr string
+			if strings.HasSuffix(r.URL.Path, "/stream") {
+				tokenStr = r.URL.Query().Get("token")
+			}
+
+			// For all other routes, expect Authorization: Bearer <jwt> or auth_token cookie.
+			if tokenStr == "" {
+				authHeader := r.Header.Get("Authorization")
+				if authHeader != "" && strings.HasPrefix(authHeader, "Bearer ") {
+					tokenStr = strings.TrimPrefix(authHeader, "Bearer ")
+				} else {
+					cookie, err := r.Cookie("auth_token")
+					if err == nil {
+						tokenStr = cookie.Value
+					}
+				}
+			}
+
+			if tokenStr == "" {
+				http.Error(w, `{"error":"missing authorization"}`, http.StatusUnauthorized)
+				return
+			}
+			claims, err := jwtManager.ValidateAccessToken(tokenStr)
+			if err != nil {
+				http.Error(w, `{"error":"invalid token"}`, http.StatusUnauthorized)
+				return
+			}
+			ctx := context.WithValue(r.Context(), ClaimsKey, claims)
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+// RequireAdmin returns 403 if the caller is not a system admin.
+func RequireAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		claims, ok := r.Context().Value(ClaimsKey).(*domain.TokenClaims)
+		if !ok || !claims.IsAdmin {
+			http.Error(w, `{"error":"admin only"}`, http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ClaimsFrom extracts TokenClaims from context (use inside handlers).
+func ClaimsFrom(ctx context.Context) *domain.TokenClaims {
+	c, _ := ctx.Value(ClaimsKey).(*domain.TokenClaims)
+	return c
+}

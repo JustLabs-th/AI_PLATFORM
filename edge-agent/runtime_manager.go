@@ -1,0 +1,243 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const runtimeMetadataFile = "runtime.json"
+
+// RuntimeInstallSpec is the immutable runtime contract delivered by the backend.
+// RequirementsLock must contain fully resolved versions. RequirementsSHA256 is
+// mandatory so the edge never installs a lock file that was modified in transit.
+type RuntimeInstallSpec struct {
+	RuntimeHash        string `json:"runtime_hash"`
+	PythonVersion      string `json:"python_version"`
+	RequirementsLock   string `json:"requirements_lock"`
+	RequirementsSHA256 string `json:"requirements_sha256"`
+	IndexURL           string `json:"index_url,omitempty"`
+}
+
+type RuntimeMetadata struct {
+	RuntimeHash   string    `json:"runtime_hash"`
+	PythonVersion string    `json:"python_version"`
+	Status        string    `json:"status"`
+	InstalledAt   time.Time `json:"installed_at"`
+	LastUsedAt    time.Time `json:"last_used_at"`
+}
+
+type RuntimeProgress struct {
+	Status   string `json:"status"`
+	Progress int    `json:"progress"`
+	Message  string `json:"message,omitempty"`
+}
+
+type RuntimeManager struct {
+	root       string
+	python     string
+	version    string
+	allowedURL string
+	mu         sync.Mutex
+}
+
+func NewRuntimeManager(root, python, version, allowedIndexURL string) *RuntimeManager {
+	return &RuntimeManager{
+		root:       filepath.Clean(root),
+		python:     python,
+		version:    version,
+		allowedURL: strings.TrimSuffix(strings.TrimSpace(allowedIndexURL), "/"),
+	}
+}
+
+func (m *RuntimeManager) Prepare(
+	ctx context.Context,
+	spec RuntimeInstallSpec,
+	report func(RuntimeProgress),
+) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if report == nil {
+		report = func(RuntimeProgress) {}
+	}
+	runtimeID, err := safeRuntimeID(spec.RuntimeHash)
+	if err != nil {
+		return err
+	}
+	if err := verifyLock(spec.RequirementsLock, spec.RequirementsSHA256); err != nil {
+		return err
+	}
+	if spec.PythonVersion != "" && spec.PythonVersion != m.version {
+		return fmt.Errorf("Python %s is not supported by this edge (has %s)", spec.PythonVersion, m.version)
+	}
+	if spec.IndexURL != "" && strings.TrimSuffix(spec.IndexURL, "/") != m.allowedURL {
+		return fmt.Errorf("package index is not allowed")
+	}
+
+	target := filepath.Join(m.root, runtimeID)
+	if metadata, err := readRuntimeMetadata(target); err == nil && metadata.Status == "ready" {
+		metadata.LastUsedAt = time.Now().UTC()
+		_ = writeRuntimeMetadata(target, metadata)
+		report(RuntimeProgress{Status: "ready", Progress: 100, Message: "runtime cache reused"})
+		return nil
+	}
+
+	staging := target + ".staging"
+	if err := os.RemoveAll(staging); err != nil {
+		return fmt.Errorf("clean runtime staging directory: %w", err)
+	}
+	if err := os.MkdirAll(staging, 0750); err != nil {
+		return fmt.Errorf("create runtime staging directory: %w", err)
+	}
+	defer os.RemoveAll(staging)
+
+	lockPath := filepath.Join(staging, "requirements.lock")
+	if err := os.WriteFile(lockPath, []byte(spec.RequirementsLock), 0600); err != nil {
+		return fmt.Errorf("write requirements lock: %w", err)
+	}
+
+	report(RuntimeProgress{Status: "installing", Progress: 10, Message: "creating Python environment"})
+	if err := runCommand(ctx, m.python, "-m", "venv", filepath.Join(staging, "venv")); err != nil {
+		return fmt.Errorf("create Python environment: %w", err)
+	}
+
+	report(RuntimeProgress{Status: "installing", Progress: 30, Message: "installing locked packages"})
+	pipArgs := []string{"-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--require-hashes"}
+	if spec.IndexURL != "" {
+		pipArgs = append(pipArgs, "--index-url", spec.IndexURL)
+	}
+	pipArgs = append(pipArgs, "-r", lockPath)
+	if err := runCommand(ctx, venvPython(staging), pipArgs...); err != nil {
+		return fmt.Errorf("install locked packages: %w", err)
+	}
+
+	report(RuntimeProgress{Status: "verifying", Progress: 90, Message: "verifying runtime"})
+	if err := runCommand(ctx, venvPython(staging), "-m", "pip", "check"); err != nil {
+		return fmt.Errorf("verify Python environment: %w", err)
+	}
+
+	now := time.Now().UTC()
+	metadata := RuntimeMetadata{
+		RuntimeHash: spec.RuntimeHash, PythonVersion: spec.PythonVersion,
+		Status: "ready", InstalledAt: now, LastUsedAt: now,
+	}
+	if err := writeRuntimeMetadata(staging, metadata); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(target); err != nil {
+		return fmt.Errorf("replace old runtime: %w", err)
+	}
+	if err := os.Rename(staging, target); err != nil {
+		return fmt.Errorf("activate runtime: %w", err)
+	}
+	report(RuntimeProgress{Status: "ready", Progress: 100, Message: "runtime ready"})
+	return nil
+}
+
+func (m *RuntimeManager) CachedRuntimeHashes() []string {
+	entries, err := os.ReadDir(m.root)
+	if err != nil {
+		return nil
+	}
+	hashes := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() || strings.HasSuffix(entry.Name(), ".staging") {
+			continue
+		}
+		metadata, err := readRuntimeMetadata(filepath.Join(m.root, entry.Name()))
+		if err == nil && metadata.Status == "ready" {
+			hashes = append(hashes, metadata.RuntimeHash)
+		}
+	}
+	sort.Strings(hashes)
+	return hashes
+}
+
+func (m *RuntimeManager) PythonPath(runtimeHash string) (string, error) {
+	runtimeID, err := safeRuntimeID(runtimeHash)
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Join(m.root, runtimeID)
+	metadata, err := readRuntimeMetadata(target)
+	if err != nil || metadata.Status != "ready" {
+		return "", errors.New("runtime is not ready")
+	}
+	return venvPython(target), nil
+}
+
+func safeRuntimeID(runtimeHash string) (string, error) {
+	value := strings.TrimPrefix(strings.TrimSpace(runtimeHash), "sha256:")
+	if len(value) != 64 {
+		return "", errors.New("runtime_hash must be a SHA-256 digest")
+	}
+	if _, err := hex.DecodeString(value); err != nil {
+		return "", errors.New("runtime_hash must be a SHA-256 digest")
+	}
+	return strings.ToLower(value), nil
+}
+
+func verifyLock(content, expected string) error {
+	expected = strings.TrimPrefix(strings.TrimSpace(expected), "sha256:")
+	if len(expected) != 64 {
+		return errors.New("requirements_sha256 must be a SHA-256 digest")
+	}
+	actual := sha256.Sum256([]byte(content))
+	if !strings.EqualFold(hex.EncodeToString(actual[:]), expected) {
+		return errors.New("requirements lock checksum mismatch")
+	}
+	return nil
+}
+
+func venvPython(runtimeDir string) string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(runtimeDir, "venv", "Scripts", "python.exe")
+	}
+	return filepath.Join(runtimeDir, "venv", "bin", "python")
+}
+
+func runCommand(ctx context.Context, name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		message := strings.TrimSpace(string(output))
+		if len(message) > 2000 {
+			message = message[len(message)-2000:]
+		}
+		return fmt.Errorf("%w: %s", err, message)
+	}
+	return nil
+}
+
+func readRuntimeMetadata(runtimeDir string) (RuntimeMetadata, error) {
+	var metadata RuntimeMetadata
+	data, err := os.ReadFile(filepath.Join(runtimeDir, runtimeMetadataFile))
+	if err != nil {
+		return metadata, err
+	}
+	err = json.Unmarshal(data, &metadata)
+	return metadata, err
+}
+
+func writeRuntimeMetadata(runtimeDir string, metadata RuntimeMetadata) error {
+	data, err := json.MarshalIndent(metadata, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(runtimeDir, runtimeMetadataFile), data, 0600); err != nil {
+		return fmt.Errorf("write runtime metadata: %w", err)
+	}
+	return nil
+}

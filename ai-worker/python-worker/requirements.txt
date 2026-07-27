@@ -1,0 +1,11 @@
+# ultralytics base image already includes:
+# ultralytics, torch, torchvision, onnx, onnxruntime-gpu,
+# numpy, Pillow, pyyaml, requests, opencv-python
+
+# Augmentation support for augment_detect job
+albumentations>=1.3.0
+
+# Pre-install ONNX export deps so ultralytics doesn't auto-install during a job
+onnx>=1.14
+onnxruntime>=1.17
+onnxslim>=0.1.31
