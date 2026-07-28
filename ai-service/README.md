@@ -27,3 +27,19 @@ make test      # Run tests
 |----------|-------------|---------|
 | PORT     | HTTP port   | 8080    |
 | DB_URL   | Database URL| -       |
+
+## Local mock data
+
+The local Docker Compose override loads `seeds/local_mock_data.sql` when it
+creates a new PostgreSQL data volume. The seed contains:
+
+- one active project (`smart-factory-demo`);
+- five online Edge devices;
+- five connected cameras per Edge (25 cameras total).
+
+To apply the seed to an existing local database:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.local.yml exec -T postgres \
+  psql -U jmadmindb -d ai_db < seeds/local_mock_data.sql
+```

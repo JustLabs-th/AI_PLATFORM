@@ -6,7 +6,7 @@ This directory groups the source repositories used by the PMIS SMART AI platform
 
 | Directory | Responsibility |
 |---|---|
-| `PMIS-SMART-AI-SRT` | Next.js frontend |
+| `frontend` | Next.js frontend |
 | `ai-service` | Backend API and workflow control plane |
 | `ai-worker` | GPU training and prediction worker |
 | `edge-agent` | Edge device agent and workflow runtime |
@@ -31,7 +31,7 @@ Install dependencies and build each project from its own source and lock files.
 ## Architecture
 
 ```text
-PMIS-SMART-AI-SRT
+frontend
         |
         v
     ai-service
@@ -41,4 +41,3 @@ ai-worker  edge-agent
 ```
 
 The frontend calls the backend through the configured gateway. GPU jobs run in `ai-worker`. Published Workflow deployments and isolated Python runtimes run through `edge-agent`.
-

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,6 +32,9 @@ var toolRegistry = map[string]domain.ToolManifest{
 		Functions: []domain.ToolFunction{
 			{Name: "capture", Label: "Capture Frame", Signature: "capture(tool_key: str) -> Image", Snippet: `frame = tools.camera.capture("{{tool_key}}")`},
 			{Name: "read", Label: "Read Frame", Signature: "read(tool_key: str) -> Image", Snippet: `frame = tools.camera.read("{{tool_key}}")`},
+			{Name: "get_zones", Label: "Get Camera Zones", Signature: "get_zones(tool_key: str) -> list[dict]", Snippet: `zones = tools.camera.get_zones("{{tool_key}}")`},
+			{Name: "in_zone", Label: "Check Point in Camera Zone", Signature: "in_zone(tool_key: str, zone_name: str, x: float, y: float) -> bool", Snippet: `inside = tools.camera.in_zone("{{tool_key}}", "Zone 1", x, y)`},
+			{Name: "filter_by_zone", Label: "Filter Detections by Zone", Signature: "filter_by_zone(tool_key: str, zone_name: str, detections: list) -> list", Snippet: `zone_matches = tools.camera.filter_by_zone("{{tool_key}}", "Zone 1", detections)`},
 		},
 		Runtime: domain.ToolRuntime{Packages: []domain.RuntimePackageConstraint{
 			{Name: "opencv-python-headless", VersionConstraint: ">=4.8,<5"},
@@ -57,6 +61,17 @@ var toolRegistry = map[string]domain.ToolManifest{
 			{Name: "error", Label: "Log Error", Signature: "error(message: str, **kwargs)", Snippet: `tools.logs.error("{{message}}")`},
 		},
 		Runtime: domain.ToolRuntime{}, // built-in, no extra packages
+	},
+	"zone": {
+		Type: "zone", Name: "Zone / ROI", Category: "AI", Version: 1, Icon: "scan",
+		ConfigSchema: json.RawMessage(`{"type":"object","properties":{"zone_name":{"type":"string","default":"Zone 1"},"min_dwell_sec":{"type":"number","default":2.0}}}`),
+		Functions: []domain.ToolFunction{
+			{Name: "filter_detections", Label: "Filter Detections in Zone", Signature: "filter_detections(tool_key: str, detections: dict) -> dict", Snippet: `zone_matches = tools.zone.filter_detections("{{tool_key}}", result)`},
+			{Name: "contains", Label: "Check Point in Zone", Signature: "contains(tool_key: str, x: int, y: int) -> bool", Snippet: `in_zone = tools.zone.contains("{{tool_key}}", x, y)`},
+		},
+		Runtime: domain.ToolRuntime{Packages: []domain.RuntimePackageConstraint{
+			{Name: "shapely", VersionConstraint: ">=2.0"},
+		}},
 	},
 	"model": {
 		Type: "model", Name: "Model", Category: "AI", Version: 1, Icon: "cpu",
@@ -119,6 +134,14 @@ var toolRegistry = map[string]domain.ToolManifest{
 		},
 		Runtime: domain.ToolRuntime{},
 	},
+	"event": {
+		Type: "event", Name: "Event Output", Category: "Output", Version: 1, Icon: "send",
+		ConfigSchema: json.RawMessage(`{"type":"object","required":["event_type","schema_version","output_schema","persistence_mode"],"properties":{"event_type":{"type":"string","pattern":"^[a-z][a-z0-9_.-]{2,127}$"},"schema_version":{"type":"integer","minimum":1,"default":1},"output_schema":{"type":"object","default":{"type":"object","properties":{}}},"persistence_mode":{"type":"string","enum":["none","full_payload","aggregate_only"],"default":"full_payload"},"retention_days":{"type":"integer","minimum":1,"maximum":3650,"default":30}}}`),
+		Functions: []domain.ToolFunction{
+			{Name: "emit", Label: "Emit Event", Signature: "emit(tool_key: str, payload: dict) -> str", Snippet: `event_id = tools.event.emit("{{tool_key}}", payload)`},
+		},
+		Runtime: domain.ToolRuntime{},
+	},
 }
 
 // ── Graph validation ──────────────────────────────────────────────────────────
@@ -145,7 +168,8 @@ type graphDef struct {
 		ID   string `json:"id"`
 		Type string `json:"type"`
 		Data struct {
-			ToolKey string `json:"tool_key"`
+			ToolKey string         `json:"tool_key"`
+			Config  map[string]any `json:"config"`
 			Blocks  []struct {
 				ID      string `json:"id"`
 				Order   int    `json:"order"`
@@ -251,6 +275,10 @@ func validateWorkflowGraph(defJSON []byte) ValidationResult {
 					NodeID: ptr(n.ID), Field: "type", Code: "unknown_tool_type",
 					Message: "unknown tool type: " + n.Type,
 				})
+			} else if n.Type == "event" {
+				res.Errors = append(res.Errors, validateEventToolConfig(n.ID, n.Data.Config)...)
+			} else if n.Type == "camera" {
+				res.Errors = append(res.Errors, validateCameraToolConfig(n.ID, n.Data.Config)...)
 			}
 		}
 	}
@@ -328,6 +356,125 @@ func validateWorkflowGraph(defJSON []byte) ValidationResult {
 
 	res.Valid = len(res.Errors) == 0
 	return res
+}
+
+var secretReferencePattern = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*\}`)
+
+func validateCameraToolConfig(nodeID string, config map[string]any) []ValidationError {
+	if mode, _ := config["connection_mode"].(string); mode != "direct_rtsp" {
+		return nil
+	}
+	rtspURL, _ := config["rtsp_url"].(string)
+	if !hasPlaintextRTSPCredentials(rtspURL) {
+		return nil
+	}
+	return []ValidationError{{
+		NodeID: ptr(nodeID), Field: "data.config.rtsp_url", Code: "plaintext_secret",
+		Message: "embedded RTSP credentials must use ${SECRET_KEY} bindings",
+	}}
+}
+
+func hasPlaintextRTSPCredentials(value string) bool {
+	lower := strings.ToLower(strings.TrimSpace(value))
+	schemeEnd := 0
+	switch {
+	case strings.HasPrefix(lower, "rtsp://"):
+		schemeEnd = len("rtsp://")
+	case strings.HasPrefix(lower, "rtsps://"):
+		schemeEnd = len("rtsps://")
+	default:
+		return false
+	}
+	remainder := value[schemeEnd:]
+	pathStart := strings.IndexByte(remainder, '/')
+	authority := remainder
+	if pathStart >= 0 {
+		authority = remainder[:pathStart]
+	}
+	at := strings.LastIndexByte(authority, '@')
+	if at < 0 {
+		return false
+	}
+	credentials := authority[:at]
+	plain := secretReferencePattern.ReplaceAllString(credentials, "")
+	plain = strings.ReplaceAll(plain, ":", "")
+	return plain != ""
+}
+
+func validateDraftSecrets(definition []byte) []ValidationError {
+	var graph struct {
+		Nodes []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+			Data struct {
+				ToolType string         `json:"toolType"`
+				Config   map[string]any `json:"config"`
+			} `json:"data"`
+		} `json:"nodes"`
+	}
+	if json.Unmarshal(definition, &graph) != nil {
+		return nil
+	}
+	var result []ValidationError
+	for _, node := range graph.Nodes {
+		if node.Type == "camera" || node.Data.ToolType == "camera" {
+			result = append(result, validateCameraToolConfig(node.ID, node.Data.Config)...)
+		}
+	}
+	return result
+}
+
+func validateEventToolConfig(nodeID string, config map[string]any) []ValidationError {
+	errors := []ValidationError{}
+	add := func(field, code, message string) {
+		errors = append(errors, ValidationError{
+			NodeID: ptr(nodeID), Field: "data.config." + field, Code: code, Message: message,
+		})
+	}
+
+	eventType, _ := config["event_type"].(string)
+	eventType = strings.TrimSpace(eventType)
+	if len(eventType) < 3 || len(eventType) > 128 {
+		add("event_type", "invalid_event_type", "event_type must be 3 to 128 characters")
+	} else {
+		for i, char := range eventType {
+			valid := char >= 'a' && char <= 'z' || char >= '0' && char <= '9' || char == '_' || char == '-' || char == '.'
+			if !valid || i == 0 && !(char >= 'a' && char <= 'z') {
+				add("event_type", "invalid_event_type", "event_type must start with a lowercase letter and contain only lowercase letters, numbers, dot, underscore, or dash")
+				break
+			}
+		}
+	}
+
+	schemaVersion, ok := config["schema_version"].(float64)
+	if !ok || schemaVersion < 1 || schemaVersion != float64(int(schemaVersion)) {
+		add("schema_version", "invalid_schema_version", "schema_version must be a positive integer")
+	}
+
+	outputSchema, ok := config["output_schema"].(map[string]any)
+	if !ok {
+		add("output_schema", "invalid_output_schema", "output_schema must be a JSON object")
+	} else if schemaType, _ := outputSchema["type"].(string); schemaType != "object" {
+		add("output_schema", "invalid_output_schema", "output_schema.type must be object")
+	}
+
+	mode, _ := config["persistence_mode"].(string)
+	switch mode {
+	case "none", "full_payload":
+	case "aggregate_only":
+		add("persistence_mode", "unsupported_persistence_mode", "aggregate_only is reserved but not available in the first Event ingestion slice")
+	default:
+		add("persistence_mode", "invalid_persistence_mode", "persistence_mode must be none or full_payload")
+	}
+
+	if mode == "full_payload" {
+		retention, ok := config["retention_days"].(float64)
+		if !ok || retention < 1 || retention > 3650 || retention != float64(int(retention)) {
+			add("retention_days", "invalid_retention_days", "retention_days must be an integer between 1 and 3650")
+		}
+	}
+
+	return errors
 }
 
 func ptr(s string) *string { return &s }
@@ -1089,6 +1236,10 @@ func (h *WorkflowHandler) saveDraft(ctx context.Context, input *SaveDraftInput) 
 	if err := h.projectUC.Authorize(ctx, p.ID, caller, domain.ProjectActionUpdate); err != nil {
 		return nil, huma.Error403Forbidden("access denied")
 	}
+	if securityErrors := validateDraftSecrets([]byte(input.Body.DraftJSON)); len(securityErrors) > 0 {
+		detail, _ := json.Marshal(securityErrors)
+		return nil, huma.Error422UnprocessableEntity("workflow draft contains plaintext credentials: " + string(detail))
+	}
 	newUpdatedAt, err := h.workflowUC.SaveDraft(ctx, w.ID, []byte(input.Body.DraftJSON), claims.UserID, input.Body.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, workflowuc.ErrConflict) {
@@ -1146,7 +1297,9 @@ func (h *WorkflowHandler) publishVersion(ctx context.Context, input *PublishVers
 
 	var pythonVersion string
 	var raw struct {
-		Runtime struct{ PythonVersion string `json:"python_version"` } `json:"runtime"`
+		Runtime struct {
+			PythonVersion string `json:"python_version"`
+		} `json:"runtime"`
 	}
 	if json.Unmarshal([]byte(input.Body.DefinitionJSON), &raw) == nil && raw.Runtime.PythonVersion != "" {
 		pythonVersion = raw.Runtime.PythonVersion

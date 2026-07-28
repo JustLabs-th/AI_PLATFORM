@@ -60,6 +60,13 @@ type ProjectRepository interface {
 	RemoveMember(ctx context.Context, projectID, userID string) error
 }
 
+// EventRepository stores governed Workflow Event metadata and optional payloads.
+type EventRepository interface {
+	InsertEvent(ctx context.Context, event *domain.WorkflowEvent, expiresAt *time.Time) (created bool, err error)
+	GetEvent(ctx context.Context, eventID string) (*domain.WorkflowEvent, error)
+	ListEvents(ctx context.Context, projectID, eventType string, limit, offset int) ([]domain.WorkflowEvent, int, error)
+}
+
 // EdgeRepository handles edge nodes and cameras.
 type EdgeRepository interface {
 	CreateEdge(ctx context.Context, e *domain.Edge) error

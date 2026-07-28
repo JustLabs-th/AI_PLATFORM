@@ -1,1052 +1,477 @@
-# PMIS SMART AI Platform - Full System Plan
+# PMIS SMART AI Platform — Plan & Status
 
-Last updated: 2026-07-27
-Plan owner: AI Platform team
-Source of truth: `AI_PLATFORM/plan.md`
+**Last updated:** 2026-07-28 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
-## 1. Vision
+> **How to use this file**
+> - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
+> - Working on something? Find its phase in **§6 Roadmap** — each phase has a fixed shape:
+>   *Goal · Done · Next · Exit*.
+> - Finished verified work? Update three places: the phase's **Done/Next**, the **§1 dashboard row**,
+>   and add a dated line to **§10 Change Log**. Then bump **Last updated**.
+> - Rules for updating live in `rule.md`. Never delete history — mark superseded decisions instead.
 
-Build a production-ready Vision AI platform that allows factory teams to:
+---
 
-- create and govern AI projects;
-- collect, label, and version datasets;
-- train, evaluate, publish, and deploy models;
-- compose reusable Python workflows visually;
-- connect cameras and industrial services through Edge devices;
-- operate multiple Workflows on one Edge;
-- monitor runtime health, logs, metrics, and deployment history;
-- control packages, permissions, secrets, and infrastructure centrally.
+## 1. Status Dashboard
 
-The platform must remain usable by non-programmers while allowing advanced users to write Python code blocks similar to Colab.
+Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 
-## 2. Product Principles
+| # | Phase | Status | Where it stands / what's left before done |
+|---|-------|:------:|-------------------------------------------|
+| 0 | Workspace & Architecture | 🟡 | Repos consolidated, guides written. Left: per-repo CI, ADRs, env topology, version-compat policy. |
+| 1 | Identity & Authorization | 🟡 | JWT + refresh, admin guards, project membership. Left: owner/editor/viewer roles, authz tests, audit events. |
+| 2 | Dataset & Labeling | 🟡 | Labeling loop, AI-assist, job-linked annotations. Left: dataset snapshots, review states, quality reports. |
+| 3 | Model Training & Testing | 🟡 | Train/test/metrics/versions live. Left: reproducibility metadata, version compare, promotion/rollback. |
+| 4 | Workflow Builder | 🟡 | Editor, blocks, publish, optimistic lock. Left: hook extraction, migrations, undo/redo, autosave. |
+| 5 | Workflow Tool Nodes | 🟡 | Registry + typed editors + Python adapters authored. Left: real runtime execution, custom-tool admin. |
+| 6 | Python Runtime & Packages | 🟡 | Admin registry, locks, isolated venvs. Left: install task contract, offline bundles, arch artifacts, scanning. |
+| 7 | Edge Deploy & Execution | 🟡 | Registration, heartbeat, deploy API. Left: process supervisor, desired-state reconcile, lifecycle. |
+| 8 | Interactive Sessions | ⬜ | Not started. Depends on Edge supervisor + sandbox. |
+| 9 | Deploy Ops & Observability | ⬜ | Not started. Logs/metrics/alerts UI. |
+| 10 | Admin, Governance & Security | 🟡 | Admin nav, member mgmt, package registry, guards. Left: secret vault, policies, audit browser. |
+| 11 | Production Hardening | ⬜ | Not started. Env config, upgrades, rollback, DR, load tests. |
+| 12 | Advanced Capabilities | ⬜ | Backlog; gated behind production baseline. |
+| 13 | Events, Analytics & Dashboards | 🟡 | Contract + ingestion + Edge delivery done. Left: supervisor auto-emit, schema catalog, analytics, dashboards. |
 
-1. Frontend, backend, GPU worker, and Edge runtime are separate deployable systems.
-2. Projects own datasets, labels, models, Edges, Workflows, and deployments.
-3. Workflow drafts are editable; published Workflow versions are immutable.
-4. One Edge may run multiple Workflow deployments.
-5. One Workflow deployment targets exactly one Edge.
-6. Workflow definitions remain reusable across Edges through deployment bindings.
-7. Backend controls authorization, dependency resolution, versioning, and orchestration.
-8. Edge Agent controls local devices, package installation, sandboxed execution, and process lifecycle.
-9. Secrets are referenced by binding keys and are never stored in Workflow JSON or frontend code.
-10. Clean architecture and typed boundaries are required for every new feature.
+---
 
-## 3. Workspace and System Components
+## 2. Now (current focus)
 
-```text
-AI_PLATFORM/
-  PMIS-SMART-AI-SRT/   Frontend
-  ai-service/          Backend API and control plane
-  ai-worker/           GPU training and prediction worker
-  edge-agent/          Edge runtime and device agent
-```
+**Phase 13 event pipeline is authored end-to-end but not yet auto-running on Edge.** The immediate
+path is to make deployed Workflows actually emit and to surface Events to users.
 
-### 3.1 Frontend
+Next concrete steps (see §7 for the full ordered list):
 
-Responsibilities:
+1. Implement the Edge **Workflow process supervisor** and call `configure_workflow()` per deployment.
+2. Wire desired-deployment polling, start/stop/restart recovery, and progress reporting.
+3. Add the Event **schema catalog** + project field-discovery API.
+4. Build the **Event History** screen to verify real deployed Event flow end to end.
+5. Implement **retention cleanup** and prove expired payloads are removed.
 
-- authentication UX and session refresh;
-- project, dataset, labeling, model, Edge, Workflow, and admin screens;
-- React Flow Workflow editor;
-- Colab-style Python notebook;
-- typed API clients;
-- deployment and runtime status presentation.
+> Do not skip the Tool framework by putting new tool-specific logic into the main Workflow editor.
 
-Must not:
+---
 
-- run training, inference, Python, or package installation;
-- store Edge credentials or secret values;
-- implement AI Service APIs as Next.js internal routes.
+## 3. Recently Shipped (2026-07-28)
 
-### 3.2 AI Service
+- **Review fixes:** resolved all six `review.md` tickets — retryable-4xx Event preservation, fair
+  dispatch batching, single-pass spool status, cached Python spool quota, collision-free legacy
+  `nodeKey` normalization, and frontend+backend blocking of plaintext RTSP credentials — with
+  regression tests for each.
+- **Event delivery (Edge):** `tools.event.emit` + `configure_workflow()`, atomic durable spool with
+  retry/backoff/ack, payload-free logging, and local delivery-health status.
+- **Event ingestion & storage (AI Service):** `POST /v1/edge/events` (idempotent, 1 MiB limit,
+  contract-enforced, clock-skew guarded), `none`/`full_payload` persistence, migration 020, and the
+  project-scoped `GET /v1/projects/{project_key}/events` history API + typed client.
+- **Event authoring (Frontend + AI Service):** Event Output Tool node, property editor, and matching
+  validation on both sides.
+- **Monitoring:** admin full-screen Big Picture editor mapping Zone/Edge/Camera to live fleet data,
+  replacing the old SCADA route; added `project_key` to the fleet contract + Edge→Project navigation.
+- **Fleet data:** camera soft-delete schema (`cameras.deleted_at` + index) and a local mock seed
+  (1 project, 5 Edges, 25 cameras).
 
-Responsibilities:
+Full history is in **§10 Change Log**.
 
-- JWT authentication and authorization;
-- project membership and admin policy;
-- dataset, annotation, model, job, Edge, Workflow, runtime, and deployment APIs;
-- immutable versioning and optimistic locking;
-- Tool Registry and package registry;
-- dependency resolution and runtime locks;
-- worker and Edge orchestration;
-- audit history and status persistence.
+---
 
-### 3.3 AI Worker
+## 4. Vision & Principles
 
-Responsibilities:
+Build a production-ready Vision AI platform where factory teams can create and govern AI projects;
+collect, label, and version datasets; train, evaluate, publish, and deploy models; compose reusable
+Python Workflows visually; connect cameras and industrial services through Edges; run multiple
+Workflows per Edge; monitor runtime health; and centrally control packages, permissions, secrets,
+and infrastructure. It must stay usable by non-programmers while letting advanced users write
+Colab-style Python blocks.
 
-- claim training and prediction jobs;
-- download datasets and model artifacts;
-- validate dataset splits and labels;
-- train and export models;
-- report progress and epoch metrics;
-- create prediction annotations associated with job IDs;
-- upload verified artifacts.
+Guiding principles: four separate deployable systems; Projects own everything; drafts editable /
+published versions immutable; one Edge → many deployments, one deployment → one Edge; backend owns
+authorization/versioning/orchestration; Edge owns devices/sandbox/lifecycle; secrets by binding key
+only; clean architecture and typed boundaries required for every feature.
 
-### 3.4 Edge Agent
-
-Responsibilities:
-
-- register and authenticate as one Edge device;
-- report heartbeat, capabilities, cameras, cached runtimes, and deployments;
-- install locked Python runtimes in isolation;
-- resolve local Camera bindings;
-- execute published Workflow versions;
-- manage multiple Workflow processes;
-- report logs, metrics, progress, status, and errors;
-- enforce resource and security policies.
-
-## 4. Core Data Ownership
+## 5. Core Data Ownership
 
 ```text
 Project
-  |- Dataset
-  |   |- Image
-  |   |- Ground-truth Annotation
-  |   `- AI-assist Annotation by Job
-  |- Label
-  |- Training Job
-  |- Model Version
-  |- Edge
-  |   `- Camera
-  |- Workflow
-  |   |- Draft
-  |   |- Published Version
-  |   `- Runtime Lock
-  `- Workflow Deployment
-      |- Edge binding
-      |- Parameter bindings
-      |- Secret bindings
-      `- Runtime status
+  ├─ Dataset ─ Image ─ (Ground-truth Annotation | AI-assist Annotation by Job)
+  ├─ Label
+  ├─ Training Job
+  ├─ Model Version
+  ├─ Edge ─ Camera
+  ├─ Workflow ─ (Draft | Published Version | Runtime Lock)
+  ├─ Workflow Deployment ─ (Edge binding | Parameter bindings | Secret bindings | Runtime status)
+  ├─ Workflow Event ─ (EventEnvelope v1 metadata | Optional retained payload | Expiry policy)
+  └─ Dashboard (planned) ─ (Saved query | Widget | Layout & sharing)
 ```
 
-## 5. Status Definitions
-
-- `Planned`: approved but not started.
-- `In Progress`: implementation is active or partially delivered.
-- `Blocked`: cannot proceed without an external dependency or decision.
-- `Completed`: delivered and verified against acceptance criteria.
-- `Superseded`: replaced by a newer documented decision.
-
-## 6. Release Gates
-
-Every phase must meet these gates before completion:
-
-- backend contract documented and implemented;
-- authorization tested for admin, project member, and unauthorized user;
-- frontend loading, empty, error, and success states implemented;
-- API DTOs and domain types explicit;
-- migrations reversible or safely forward-only with documented recovery;
-- secrets excluded from source, logs, and persisted Workflow definitions;
-- relevant unit and integration tests pass;
-- frontend TypeScript and production build pass;
-- backend and agent builds pass;
-- plan updated with delivered behavior and known limitations.
-
-## 7. Phased Roadmap
-
-### Phase 0 - Workspace and Architecture Foundation
-
-Status: `In Progress`
-
-Objective:
-
-- establish one platform workspace and enforce clean architecture across repositories.
-
-Completed:
-
-- grouped all four source repositories under `Projects/AI_PLATFORM`;
-- preserved original repositories;
-- added workspace-level `CLAUDE.md`, `rule.md`, and `plan.md`;
-- documented clean architecture and Definition of Done;
-- established external AI Service boundary;
-- retained gateway address `192.168.89.15`;
-- removed new AI functionality from Next.js internal APIs;
-- created typed Workflow API client;
-- began Workflow component refactoring.
-
-Remaining:
-
-- add repository-specific READMEs and development commands;
-- add shared architecture decision record directory;
-- document local, staging, and production environment topology;
-- define version compatibility between service, worker, and Edge Agent;
-- define release versioning for the full platform;
-- add CI pipelines for all four projects.
-
-Exit criteria:
-
-- every repository builds independently;
-- root documentation explains how to run the complete platform;
-- CI blocks type, test, build, migration, and security failures;
-- cross-service compatibility policy is documented.
-
-### Phase 1 - Identity, Authorization, and Project Governance
-
-Status: `In Progress`
-
-Objective:
-
-- ensure users only see and modify resources they are authorized to use.
-
-Completed:
-
-- JWT access and refresh flow;
-- frontend refresh-token race protection;
-- system-admin flag support;
-- shared permission-aware navigation registry;
-- System Admin route guards;
-- project membership authorization for job access;
-- User and Administration menu separation;
-- Manage Member admin page.
-
-Remaining:
-
-- enforce consistent project roles: owner, editor, viewer;
-- document all authorization matrices;
-- add backend authorization tests for every protected route;
-- add session revocation and device/session listing;
-- add audit events for login, role changes, package policy, publish, and deployment;
-- add a standard frontend 401, 403, and 404 experience.
-
-Exit criteria:
-
-- direct URL access and direct API calls enforce the same policy;
-- no protected operation depends only on hidden UI;
-- authorization tests cover all critical resources.
-
-### Phase 2 - Project, Dataset, and Labeling Lifecycle
-
-Status: `In Progress`
-
-Objective:
-
-- provide a reliable path from image ingestion to training-ready datasets.
-
-Completed:
-
-- Project is the primary workspace;
-- project task type create, update, and display;
-- dataset list and image navigation;
-- image click opens labeling;
-- ground-truth annotation display;
-- fast bounding-box drawing;
-- inline searchable label selection;
-- in-canvas deletion for existing boxes;
-- annotation source and job association;
-- batch AI-assist annotations;
-- job-specific annotation retrieval;
-- auto-label job flow foundation.
-
-Remaining:
-
-- dataset import validation and detailed error reporting;
-- bulk image selection, move, and delete;
-- annotation review states: draft, approved, rejected;
-- dataset versions or immutable training snapshots;
-- label schema changes and migration policy;
-- duplicate-image detection;
-- annotation quality reports and class-distribution charts;
-- autosave/recovery for interrupted labeling;
-- performance tests for large datasets.
-
-Exit criteria:
-
-- every training job references an immutable, reproducible dataset snapshot;
-- annotations are traceable by source, user, timestamp, and optional job;
-- labeling remains responsive at target dataset sizes.
-
-### Phase 3 - Model Training, Testing, and Version Lifecycle
-
-Status: `In Progress`
-
-Objective:
-
-- make model creation reproducible, observable, and deployable.
-
-Completed:
-
-- training job create, list, detail, cancel, and WebSocket stream;
-- JWT query authentication for browser WebSockets;
-- dataset split validation;
-- normalized bounding-box handling with missing image dimensions;
-- model-size mapping;
-- ONNX dependencies baked into worker image;
-- epoch metrics history API;
-- realtime metrics graph and expanded modal;
-- model versions list;
-- model testing and video prediction APIs;
-- prediction annotations separated by job ID;
-- pretrained model API contract.
-
-Remaining:
-
-- formal dataset snapshot reference on every training job;
-- job configuration summary before queueing;
-- model version detail with final and historical metrics;
-- comparison of multiple model versions;
-- confusion matrix, PR curves, per-class metrics, and artifacts;
-- reproducibility metadata: code version, worker image, seed, packages, GPU;
-- retention policy for jobs and artifacts;
-- model approval, promotion, archive, and rollback states;
-- task-specific training for classification, segmentation, pose, and OBB;
-- end-to-end automated tests with a small fixture dataset.
-
-Exit criteria:
-
-- a model version can be reproduced from stored configuration and dataset snapshot;
-- failed or invalid datasets stop before expensive training;
-- metrics and artifacts remain available after refresh and deployment.
-
-### Phase 4 - Workflow Builder Foundation
-
-Status: `In Progress`
-
-Objective:
-
-- let users compose reusable Python Workflows from connected Tool capabilities.
-
-Completed:
-
-- Workflow list, create, detail, save draft, validate, and publish;
-- optimistic locking using `updated_at`;
-- immutable published versions;
-- React Flow canvas with Python Main and Tool nodes;
-- stable unique `nodeKey` per Tool instance;
-- Colab-style ordered Python code blocks;
-- connected function snippets inserted into active blocks;
-- Tool property modal;
-- Packages modal and dependency resolution;
-- Deployment dialog;
-- Camera node with Direct RTSP and Edge Camera modes;
-- Edge and Camera lists from heartbeat-backed data;
-- initial split into types, definition parser, node renderers, Camera fields, and deployment dialog.
-
-Remaining:
-
-- extract editor orchestration into focused hooks;
-- extract Notebook and Packages UI;
-- implement Tool component registry;
-- remove Tool-type conditionals from main editor;
-- add definition schema version migrations;
-- add undo/redo and keyboard shortcuts;
-- add autosave with conflict recovery;
-- add copy/paste and multi-select;
-- add validation navigation that focuses the invalid node or block;
-- add Workflow duplicate, archive, and delete operations when backend supports them;
-- add focused editor and definition tests.
-
-Exit criteria:
-
-- adding a Tool type does not require modifying the main editor;
-- old definitions migrate deterministically;
-- unsaved work can be recovered;
-- validation errors identify exact node, block, and field.
-
-### Phase 5 - Workflow Tool Nodes
-
-Status: `Planned`
-
-Objective:
-
-- expose secure runtime capabilities through typed, reusable Tool nodes.
-
-#### Phase 5.0 - Tool Framework
-
-Deliverables:
-
-- typed `ToolDefinition` interface;
-- property-component registry keyed by Tool type;
-- config normalization, migration, and validation registry;
-- generic JSON Schema fields for approved schema subset;
-- secret-binding field;
-- capability and permission declarations;
-- deployment-binding extraction;
-- Tool adapter version contract;
-- tests for multiple instances, stable keys, validation, and snippets.
-
-Exit criteria:
-
-- no new Tool-type branch is added to `WorkflowTab.tsx`;
-- all Tool configs are serializable and versioned;
-- field-level validation is consistent.
-
-#### Phase 5.1 - Runtime Primitive Tools
-
-Order:
-
-1. Variables
-2. Logs
-3. Timer
-
-Variables:
-
-- typed defaults;
-- required and deployment-overridable parameters;
-- `get`, `set`, and `exists`;
-- unique variable names;
-- no secrets.
-
-Logs:
-
-- debug, info, warning, and error;
-- structured JSON-safe fields;
-- automatic Workflow, deployment, Edge, node, and block context;
-- secret redaction.
-
-Timer:
-
-- interval, cron, delay, and manual modes;
-- timezone and overlap policy;
-- `sleep`, `now`, `elapsed`, and `reset`;
-- runtime-enforced timeout.
-
-Exit criteria:
-
-- primitives run in interactive sessions and deployed Edge runtimes;
-- restart and cancellation behavior is deterministic.
-
-#### Phase 5.2 - Network Tools
-
-Order:
-
-1. HTTP
-2. MQTT
-
-HTTP:
-
-- approved destinations and methods;
-- timeout, retry, backoff, response-size limits;
-- authentication through secret bindings;
-- SSRF and metadata endpoint protection.
-
-MQTT:
-
-- broker, TLS, QoS, retain, keepalive, reconnect;
-- topic allowlists;
-- secret-bound credentials and certificates;
-- publish, subscribe, read-latest, and connection status.
-
-Exit criteria:
-
-- network policies are controlled by Admin/backend;
-- runtime errors never expose credentials;
-- disconnected and timeout states are observable.
-
-#### Phase 5.3 - Persistence Tools
-
-Order:
-
-1. Storage
-2. Database
-
-Storage:
-
-- Workflow workspace, Edge cache, and object storage modes;
-- logical keys instead of host paths;
-- quota and retention;
-- traversal protection;
-- streaming for large objects.
-
-Database:
-
-- approved drivers;
-- read-only default;
-- parameterized queries;
-- timeout, row limit, and connection pool policy;
-- stored procedure support;
-- secret-bound connection details.
-
-Exit criteria:
-
-- no Tool can escape its filesystem or database policy;
-- package dependencies come from the Admin registry;
-- destructive operations require explicit permission.
-
-#### Phase 5.4 - Model Tool
-
-Deliverables:
-
-- deployment-selected or fixed model binding;
-- provider selection: automatic, CPU, CUDA, TensorRT, OpenVINO;
-- confidence, IoU, class filter, input size, and batch configuration;
-- `predict`, `predict_batch`, `get_classes`, and `get_model_info`;
-- canonical detection output types;
-- artifact checksum and hardware compatibility validation.
-
-Exit criteria:
-
-- Model Tool uses published model artifacts only;
-- model loading is cached;
-- input and output conventions are stable across training, testing, and Workflow runtime.
-
-#### Phase 5.5 - Custom Tool Extension
-
-Deliverables:
-
-- Admin-registered Tool manifests;
-- approved JSON Schema subset;
-- versioned runtime adapters;
-- explicit network, storage, device, and secret permissions;
-- audit trail for Tool type and version.
-
-Non-goals for first release:
-
-- arbitrary shell commands;
-- user-uploaded executable plugins;
-- arbitrary package or Git URLs.
-
-Exit criteria:
-
-- unknown or incompatible Tools fail validation before deployment;
-- runtime refuses missing adapters or permissions.
-
-### Phase 6 - Python Runtime and Package Supply Chain
-
-Status: `In Progress`
-
-Objective:
-
-- install deterministic, approved Python environments on Edge devices.
-
-Completed:
-
-- admin package registry with seeded packages;
-- package allow/disable and version constraints;
-- global package settings;
-- Workflow package selection and resolution;
-- Runtime Manager foundation in Edge Agent;
-- runtime hash validation;
-- requirements checksum verification;
-- isolated virtual environments;
-- locked package installation;
-- runtime cache and reuse;
-- Python runtime capabilities in heartbeat;
-- Docker image includes Python and virtual environment support.
-
-Remaining:
-
-- finalize runtime installation task contract;
-- Edge polling and atomic claim;
-- progress, complete, failed, and retry reporting;
-- wheel bundle generation for offline Edges;
-- platform-specific runtime artifacts for amd64 and arm64;
-- vulnerability and license scanning;
-- package size and disk quota policy;
-- runtime garbage collection and reference tracking;
-- admin rebuild and revoke controls;
-- signed URLs and artifact checksum verification;
-- development-session runtime expiration.
-
-Exit criteria:
-
-- published runtime lock always resolves to the same packages;
-- production Workflows never install arbitrary packages at execution time;
-- offline Edge installation is supported;
-- vulnerable or revoked packages can be blocked and traced.
-
-### Phase 7 - Edge Workflow Deployment and Execution
-
-Status: `In Progress`
-
-Objective:
-
-- deploy and operate published Workflow versions reliably on Edge devices.
-
-Completed:
-
-- Edge registration and token rotation;
-- heartbeat and camera inventory;
-- model synchronization foundation;
-- deployment API client and frontend create dialog;
-- one deployment selects one Edge;
-- Camera nodes map to heartbeat-reported Camera keys;
-- one Edge may own multiple deployment records.
-
-Remaining:
-
-- Edge deployment polling or desired-state reconciliation;
-- runtime installation integration;
-- definition, model, and secret download;
-- checksum verification;
-- Tool adapter initialization;
-- Python process supervisor;
-- start, stop, upgrade, remove, and rollback;
-- desired revision and deployed revision reconciliation;
-- deployment status and progress reporting;
-- resource limits for CPU, memory, GPU, disk, and process count;
-- restart policy and crash backoff;
-- graceful shutdown and cancellation;
-- persistent local state across Edge restart;
-- cleanup only after deployment removal and reference checks.
-
-Exit criteria:
-
-- Edge converges to backend desired state after restart or network recovery;
-- multiple Workflows run without interfering with one another;
-- rollback restores a previously healthy immutable version;
-- no deployment starts without ready runtime, model, bindings, and secrets.
-
-### Phase 8 - Interactive Workflow Sessions
-
-Status: `Planned`
-
-Objective:
-
-- execute Python blocks during Workflow development without publishing a production deployment.
-
-Deliverables:
-
-- create, get, and stop session;
-- session target: server runtime or selected Edge;
-- run one block or all blocks;
-- ordered stdout, stderr, result, display data, and Tool events;
-- execution cancellation and timeout;
-- per-session variables and outputs;
-- temporary package environment;
-- session expiration and cleanup;
-- WebSocket execution stream;
-- reconnect and history retrieval.
-
-Security:
-
-- sandboxed filesystem and process;
-- network policy;
-- no root execution;
-- secret access limited to explicitly bound Tools;
-- output and log size limits.
-
-Exit criteria:
-
-- a failed block does not corrupt the published Workflow;
-- sessions expire and release resources;
-- output remains associated with the correct block and execution.
-
-### Phase 9 - Deployment Operations and Observability
-
-Status: `Planned`
-
-Objective:
-
-- make the platform operable without reading container logs manually.
-
-Deliverables:
-
-- deployment list and detail;
-- start, stop, upgrade, retry, remove, and rollback controls;
-- realtime status timeline;
-- structured logs searchable by project, Edge, Workflow, deployment, node, block, and level;
-- CPU, memory, GPU, disk, FPS, latency, reconnect, and inference metrics;
-- runtime installation progress;
-- Edge online/offline and stale-heartbeat detection;
-- alert rules and notification integration;
-- audit log for operational actions;
-- health and capacity dashboard for admins.
-
-Exit criteria:
-
-- operators can diagnose common failures from the UI;
-- logs and metrics have retention policies;
-- alerts avoid leaking sensitive values;
-- stale and offline states are distinguishable.
-
-### Phase 10 - Administration, Governance, and Security
-
-Status: `In Progress`
-
-Objective:
-
-- centralize policies that affect all projects, packages, Edges, and Workflows.
-
-Completed:
-
-- Administration navigation section;
-- Manage Member;
-- Package Registry;
-- package settings;
-- Mimic AI Scada and Factory Mapping restricted to System Admin;
-- System Admin route guards.
-
-Remaining:
-
-- secret vault and binding management;
-- Edge policy: approved versions, runtime capabilities, quotas;
-- Tool policy: network, topics, drivers, destinations, permissions;
-- package vulnerability and license policy;
-- artifact retention and deletion policy;
-- audit event browser;
-- admin Edge inventory and remote diagnostics;
-- worker inventory and GPU capacity management;
-- backup and restore controls;
-- key and token rotation policy;
-- security headers, CSP, dependency scanning, and penetration testing.
-
-Exit criteria:
-
-- every privileged change has actor, timestamp, target, and before/after audit data;
-- secret values are never returned after creation;
-- policies are enforced in backend and runtime, not only frontend.
-
-### Phase 11 - Production Hardening and Release
-
-Status: `Planned`
-
-Objective:
-
-- make releases predictable, recoverable, supportable, and scalable.
-
-Deliverables:
-
-- environment-specific configuration for development, staging, and production;
-- automated migration checks;
-- backward-compatible rolling upgrades;
-- service, worker, and Edge Agent compatibility matrix;
-- container image signing and provenance;
-- SBOM generation;
-- backup and disaster recovery drills;
-- database performance and index review;
-- load tests for API, WebSocket, annotations, jobs, and heartbeat;
-- large-dataset and multi-Edge soak tests;
-- deployment runbooks and incident procedures;
-- release notes and changelog;
-- monitoring SLOs and error budgets.
-
-Exit criteria:
-
-- rollback procedure is tested;
-- migrations have recovery plans;
-- platform survives expected worker and Edge disconnects;
-- critical paths have defined SLOs and alerting.
-
-### Phase 12 - Advanced Platform Capabilities
-
-Status: `Planned`
-
-Objective:
-
-- extend the stable platform after the production baseline is proven.
-
-Candidates:
-
-- Workflow templates and marketplace;
-- reusable subflows;
-- conditional and branching visual nodes;
-- distributed Workflows across multiple Edges through messaging;
-- federated dataset collection;
-- active learning and human review queues;
-- automatic model retraining policies;
-- A/B and canary model deployment;
-- fleet-wide deployment waves;
-- centralized feature and event storage;
-- multi-site and multi-tenant isolation;
-- advanced factory digital-twin integration.
-
-These capabilities must not begin until their dependent production gates are complete.
-
-## 8. Delivery Roadmap
-
-### Milestone A - Stable Data-to-Model Loop
-
-Target phases:
-
-- Phase 1
-- Phase 2
-- Phase 3
-
-Outcome:
-
-- authorized users can create a project, label reproducible data, train, evaluate, and publish a model.
-
-### Milestone B - Stable Workflow Authoring
-
-Target phases:
-
-- Phase 4
-- Phase 5.0
-- Phase 5.1
-
-Outcome:
-
-- users can create, validate, publish, and test basic Workflows with Camera, Variables, Logs, and Timer.
-
-### Milestone C - Deterministic Edge Runtime
-
-Target phases:
-
-- Phase 6
-- Phase 7
-
-Outcome:
-
-- a published Workflow and runtime lock deploy to one Edge and recover after restart.
-
-### Milestone D - Industrial Integration
-
-Target phases:
-
-- Phase 5.2
-- Phase 5.3
-- Phase 5.4
-
-Outcome:
-
-- Workflows safely use HTTP, MQTT, Storage, Database, and Model capabilities.
-
-### Milestone E - Interactive Development
-
-Target phases:
-
-- Phase 8
-
-Outcome:
-
-- users run code blocks interactively with controlled Tool access and visible output.
-
-### Milestone F - Operable Fleet
-
-Target phases:
-
-- Phase 9
-- Phase 10
-
-Outcome:
-
-- admins operate packages, secrets, Edges, workers, deployments, logs, metrics, and policies from the platform.
-
-### Milestone G - Production Release
-
-Target phases:
-
-- Phase 11
-
-Outcome:
-
-- the platform has tested upgrades, rollback, backup, monitoring, security, and incident procedures.
-
-## 9. Immediate Execution Order
-
-The next implementation work should follow this order:
-
-1. Complete Workflow clean-code extraction.
-2. Implement Tool Registry framework.
-3. Implement Variables Tool.
-4. Implement Logs Tool.
-5. Implement Timer Tool.
-6. Finalize runtime-installation contract between AI Service and Edge Agent.
-7. Connect Edge installation polling and reporting.
-8. Implement Edge Workflow process supervisor.
-9. Connect interactive sessions and execution stream.
-10. Implement HTTP and MQTT Tools.
-11. Add deployment operations and observability.
-12. Implement Storage, Database, and Model Tools.
-
-Do not skip the Tool framework by placing new Tool-specific logic into the main editor.
-
-## 10. Cross-Service Contracts to Finalize
-
-### Service to Worker
-
-- job claim and lease;
-- progress and metrics;
-- cancellation;
-- artifacts and checksums;
-- immutable dataset snapshot;
-- worker capability and version.
-
-### Service to Edge Agent
-
-- heartbeat capabilities;
-- runtime installation claim and progress;
-- desired deployment revision;
-- deployment manifest;
-- signed artifact downloads;
-- parameter and secret bindings;
-- start, stop, upgrade, remove, and rollback;
-- logs, metrics, and execution events.
-
-### Frontend to Service
-
-- typed API schemas;
-- consistent response envelope;
-- consistent problem details;
-- pagination and filters;
-- optimistic locking;
-- WebSocket reconnect and history fallback.
-
-## 11. Testing Strategy
-
-### Frontend
-
-- unit tests for definition parsing, normalization, and validation;
-- component tests for Tool properties and dialogs;
-- integration tests for API error and optimistic-lock flows;
-- end-to-end tests for project, labeling, training, Workflow, and deployment.
-
-### AI Service
-
-- repository and use-case unit tests;
-- authorization table tests;
-- migration tests;
-- API contract tests;
-- concurrent job, draft, and deployment tests.
-
-### AI Worker
-
-- dataset fixture tests;
-- bounding-box and polygon conversion tests;
-- zero-label and invalid-split failure tests;
-- metrics extraction tests;
-- artifact upload and cancellation tests.
-
-### Edge Agent
-
-- runtime hash and checksum tests;
-- installation failure and recovery tests;
-- desired-state reconciliation tests;
-- multi-deployment isolation tests;
-- Camera binding and reconnect tests;
-- process supervision and cleanup tests.
-
-### System
-
-- complete data-to-model-to-deployment test;
-- offline Edge recovery;
-- worker restart during training;
-- service restart during WebSocket use;
-- package revocation;
-- rollback and disaster recovery.
-
-## 12. Security Baseline
-
-- JWT for users;
-- per-device token for Edge Agent;
-- service token for workers and internal routes;
-- least-privilege authorization;
-- secret vault references only;
-- signed artifacts and checksums;
-- package allowlist and locked dependencies;
-- sandboxed Workflow execution;
-- no arbitrary shell or package URLs;
-- SSRF protection;
-- filesystem traversal protection;
-- parameterized SQL;
-- structured secret-redacted logs;
-- audit trail for privileged and deployment actions.
-
-## 13. Observability Baseline
-
-Every service and runtime should emit:
-
-- structured timestamped logs;
-- request or correlation ID;
-- project, job, Workflow, deployment, Edge, node, and block IDs where applicable;
-- health, readiness, and version;
-- operation duration;
-- stable error code;
-- redacted error message;
-- core resource metrics.
-
-## 14. Known Risks
-
-### Legacy Frontend Complexity
-
-Risk:
-
-- large legacy pages and mixed responsibilities slow safe changes.
-
-Mitigation:
-
-- incremental feature extraction;
-- no unrelated rewrites;
-- build after structural changes;
-- add tests around extracted behavior.
-
-### Workflow Sandbox
-
-Risk:
-
-- user Python can access system resources or secrets.
-
-Mitigation:
-
-- non-root isolated process or container;
-- capability-based Tools;
-- resource, filesystem, network, and process restrictions;
-- no runtime package installation from code.
-
-### Edge Connectivity
-
-Risk:
-
-- factories have intermittent or isolated networks.
-
-Mitigation:
-
-- desired-state reconciliation;
-- local persistence;
-- offline runtime bundles;
-- retry with backoff;
-- idempotent operations.
-
-### Package Supply Chain
-
-Risk:
-
-- dependency compromise, conflict, or platform incompatibility.
-
-Mitigation:
-
-- admin registry;
-- exact locks and hashes;
-- vulnerability scanning;
-- signed wheel bundles;
-- architecture-specific artifacts.
-
-### Data and Model Quality
-
-Risk:
-
-- small, imbalanced, or invalid datasets produce misleading models.
-
-Mitigation:
-
-- dataset validation;
-- class distribution and annotation review;
-- immutable snapshots;
-- reproducibility metadata;
-- approval gates.
-
-## 15. Completed Work Summary
-
-Completed by 2026-07-27:
-
-- workspace consolidation and platform instruction files;
-- frontend/backend separation for AI APIs;
-- Project-first navigation;
-- User and Administration menu separation;
-- Pull Installer AI removed from navigation;
-- AI Mimic Diagram removed;
-- dataset and labeling performance improvements;
-- in-canvas box deletion and image-to-labeling navigation;
-- training, testing, model versions, metrics history, and realtime graph;
-- job-specific prediction annotations;
-- auto-label API flow;
-- worker dataset and model-size fixes;
-- Workflow backend endpoints and frontend API client;
-- Workflow editor, notebook, Tool nodes, Packages, Camera, and deployment UI;
-- Python package admin registry and settings UI;
-- Edge Runtime Manager foundation;
-- initial Workflow clean-code refactor.
-
-## 16. Plan Maintenance
-
-After each verified task:
-
-1. update the relevant Phase status;
-2. move delivered items from Remaining to Completed;
-3. record verification;
-4. document limitations or follow-up work;
-5. update `Last updated`;
-6. preserve superseded decisions rather than silently deleting them.
-
+## Status definitions & release gates
+
+**Status:** `Planned` (approved, not started) · `In Progress` (active/partial) · `Blocked`
+(needs external dependency) · `Completed` (delivered + verified) · `Superseded` (replaced).
+
+**Release gate — every phase must meet before it is Completed:** backend contract documented +
+implemented; authorization tested for admin/member/unauthorized; frontend loading/empty/error/
+success states; explicit DTOs and domain types; safe migrations with recovery notes; secrets kept
+out of source/logs/definitions; relevant unit + integration tests pass; frontend typecheck + build
+pass; backend/agent builds pass; `plan.md` updated.
+
+---
+
+## 6. Roadmap
+
+Each phase: **Goal**, **Done** (delivered), **Next** (remaining), **Exit** (completion criteria).
+
+### Phase 0 — Workspace & Architecture Foundation — 🟡
+**Goal:** one platform workspace enforcing clean architecture across repos.
+**Done:** four repos grouped under `AI_PLATFORM/`; workspace `CLAUDE.md`/`rule.md`/`plan.md` +
+per-subsystem guides; clean-architecture + DoD documented; external AI-service boundary; gateway
+`192.168.89.15` retained; AI logic removed from Next.js internal APIs; typed Workflow API client;
+Workflow component refactor started.
+**Next:** per-repo READMEs + dev commands; shared ADR directory; local/staging/prod topology;
+service↔worker↔Edge version-compat policy; platform release versioning; CI for all four repos.
+**Exit:** every repo builds independently; root docs explain running the whole platform; CI blocks
+type/test/build/migration/security failures; cross-service compatibility documented.
+
+### Phase 1 — Identity, Authorization & Project Governance — 🟡
+**Goal:** users only see and modify what they're authorized to.
+**Done:** JWT access+refresh; frontend refresh-race protection; system-admin flag; shared
+permission-aware nav registry; System-Admin route guards; project-membership authz for jobs;
+User/Admin menu separation; Manage Member page.
+**Next:** owner/editor/viewer roles; documented authz matrices; backend authz tests for every
+protected route; session revocation + device listing; audit events (login, roles, package policy,
+publish, deploy); standard 401/403/404 UX.
+**Exit:** direct URL and direct API calls enforce the same policy; no protected op relies on hidden
+UI; authz tests cover all critical resources.
+
+### Phase 2 — Project, Dataset & Labeling Lifecycle — 🟡
+**Goal:** reliable path from image ingestion to training-ready datasets.
+**Done:** Project-first workspace; task-type CRUD; dataset list + image navigation; click-to-label;
+ground-truth display; fast bbox drawing; inline searchable label select; in-canvas box delete;
+annotation source/job association; batch AI-assist; job-specific annotation retrieval; auto-label
+foundation.
+**Next:** import validation + error reporting; bulk select/move/delete; review states
+(draft/approved/rejected); dataset snapshots; label-schema migration policy; duplicate detection;
+quality + class-distribution reports; labeling autosave/recovery; large-dataset perf tests.
+**Exit:** every training job references an immutable dataset snapshot; annotations traceable by
+source/user/time/job; labeling stays responsive at target sizes.
+
+### Phase 3 — Model Training, Testing & Version Lifecycle — 🟡
+**Goal:** reproducible, observable, deployable model creation.
+**Done:** job create/list/detail/cancel + WebSocket stream; JWT-query auth for browser sockets;
+split validation; normalized bbox handling; model-size mapping; ONNX baked into worker image; epoch
+metrics API; realtime metrics graph + modal; model versions list; model test + video prediction
+APIs; job-separated prediction annotations; pretrained-model contract.
+**Next:** formal dataset-snapshot reference per job; pre-queue config summary; version detail with
+metrics; multi-version compare; confusion matrix / PR curves / per-class metrics; reproducibility
+metadata; retention policy; approve/promote/archive/rollback states; task-specific training
+(classification/segmentation/pose/OBB); e2e tests with fixture dataset.
+**Exit:** a version reproducible from stored config + snapshot; invalid datasets stop before
+training; metrics/artifacts survive refresh and deployment.
+
+### Phase 4 — Workflow Builder Foundation — 🟡
+**Goal:** compose reusable Python Workflows from connected Tool capabilities.
+**Done:** Workflow list/create/detail/save-draft/validate/publish; optimistic lock on `updated_at`;
+immutable published versions; React Flow canvas (Python Main + Tool nodes); stable unique `nodeKey`
+per instance; Colab-style ordered code blocks; connected-function snippet insertion; Tool property
+modal; Packages modal + resolution; Deployment dialog; Camera node (Direct RTSP + Edge Camera);
+heartbeat-backed Edge/Camera lists; initial split into types/definition/renderers/camera/deploy.
+**Next:** extract editor orchestration into hooks; extract Notebook + Packages UI; Tool component
+registry; remove tool-type conditionals from main editor; definition schema migrations; undo/redo +
+shortcuts; autosave with conflict recovery; copy/paste + multi-select; validation-to-node
+navigation; duplicate/archive/delete when backend supports it; editor + definition tests.
+**Exit:** adding a Tool type needs no main-editor change; old definitions migrate deterministically;
+unsaved work recoverable; validation errors identify exact node/block/field.
+
+### Phase 5 — Workflow Tool Nodes — 🟡
+*(corrected 2026-07-27 from `Planned`; code inspection found real groundwork already in place.)*
+**Goal:** expose secure runtime capabilities as typed, reusable Tool nodes.
+**Done:** backend static Tool Registry (`toolRegistry` in `workflow_handler.go`) for `camera`,
+`http`, `logs`, `model`, `mqtt`, `database`, `storage`, `timer`, `variables` (+ `zone`, `event`),
+each with config schema, callable functions, and package constraints; `GET /workflow-tools[/{type}]`;
+frontend `components/workflow/tools/` registry (`types.ts`, `SecretBindingInput`, `registry.ts`,
+per-tool property editors); `WorkflowTab.tsx` dispatches property/validation/normalization via
+`getToolDefinition`/`validateToolConfig`; Python adapter `edge-agent/python_tools/tools.py`.
+**Next (gap is real):** **no Tool actually executes yet** — the registry drives palette/snippets/
+package declarations, not runtime behavior; Camera is still special-cased inline in the editor
+(exit criterion "no tool-type branch in main editor" unmet); capability/permission declarations,
+deployment-binding extraction, and a Tool adapter version contract are missing; Custom Tool
+Extension (5.5) has no admin registration.
+
+Sub-phases: **5.0 Tool Framework** (typed `ToolDefinition`, registry, normalize/migrate/validate,
+generic schema fields, secret binding, capability declarations, deployment-binding extraction,
+adapter version, tests) · **5.1 Primitives** (Variables → Logs → Timer) · **5.2 Network** (HTTP →
+MQTT, allowlists, SSRF protection, secret-bound creds) · **5.3 Persistence** (Storage → Database,
+logical keys, read-only default, parameterized queries, traversal protection) · **5.4 Model Tool**
+(deployment/fixed binding, provider select, canonical detection output, artifact/hardware checks) ·
+**5.5 Custom Tool Extension** (admin-registered manifests, approved schema subset, versioned
+adapters, explicit permissions; no arbitrary shell/plugins/URLs).
+**Exit:** no new tool-type branch in `WorkflowTab.tsx`; all configs serializable + versioned;
+field-level validation consistent; primitives run in sessions and deployed runtimes; runtime refuses
+missing adapters/permissions.
+
+### Phase 6 — Python Runtime & Package Supply Chain — 🟡
+**Goal:** install deterministic, approved Python environments on Edges.
+**Done:** admin package registry (seeded); allow/disable + version constraints; global package
+settings; Workflow package selection + resolution; Edge Runtime Manager foundation; runtime-hash +
+requirements-checksum validation; isolated venvs; locked install; runtime cache/reuse; Python
+capabilities in heartbeat; Docker image with Python + venv support.
+**Next:** finalize runtime-install task contract; Edge polling + atomic claim; progress/complete/
+failed/retry reporting; offline wheel bundles; amd64/arm64 artifacts; vulnerability + license
+scanning; size/disk quota; runtime GC + reference tracking; admin rebuild/revoke; signed URLs +
+checksums; dev-session runtime expiration.
+**Exit:** published lock always resolves identically; production Workflows never install at exec
+time; offline install supported; vulnerable/revoked packages blockable + traceable.
+
+### Phase 7 — Edge Workflow Deployment & Execution — 🟡
+**Goal:** deploy and operate published Workflow versions reliably on Edges.
+**Done:** Edge registration + token rotation; heartbeat + camera inventory; model-sync foundation;
+deployment API client + create dialog; one deployment → one Edge; Camera nodes map to
+heartbeat-reported keys; one Edge → many deployment records.
+**Next:** desired-state polling/reconciliation; runtime-install integration; definition/model/secret
+download + checksum; Tool adapter init; **Python process supervisor**; start/stop/upgrade/remove/
+rollback; desired↔deployed revision reconcile; status/progress reporting; resource limits; restart
+policy + crash backoff; graceful shutdown; persistent local state; cleanup only after removal +
+reference checks.
+**Exit:** Edge converges to backend desired state after restart/network recovery; multiple Workflows
+run isolated; rollback restores a healthy version; nothing starts without ready runtime/model/
+bindings/secrets.
+
+### Phase 8 — Interactive Workflow Sessions — ⬜
+**Goal:** run Python blocks during development without a production deployment.
+**Deliverables:** create/get/stop session; target server runtime or selected Edge; run one/all
+blocks; ordered stdout/stderr/result/display/tool-events; cancel + timeout; per-session vars/outputs;
+temp package env; expiration + cleanup; WebSocket stream; reconnect + history.
+**Security:** sandboxed fs/process; network policy; no root; secrets only for bound Tools; output/log
+size limits.
+**Exit:** a failed block never corrupts the published Workflow; sessions expire + release resources;
+output stays tied to the correct block/execution.
+
+### Phase 9 — Deployment Operations & Observability — ⬜
+**Goal:** operate the platform without reading container logs by hand.
+**Deliverables:** deployment list/detail; start/stop/upgrade/retry/remove/rollback; realtime status
+timeline; structured logs searchable by project/Edge/Workflow/deployment/node/block/level; CPU/mem/
+GPU/disk/FPS/latency/reconnect/inference metrics; install progress; online/offline + stale-heartbeat
+detection; alert rules + notifications; operational audit log; admin health/capacity dashboard.
+**Exit:** operators diagnose common failures from the UI; logs/metrics have retention; alerts don't
+leak secrets; stale vs offline distinguishable.
+
+### Phase 10 — Administration, Governance & Security — 🟡
+**Goal:** centralize policies affecting all projects/packages/Edges/Workflows.
+**Done:** Administration nav section; Manage Member; Package Registry; package settings; SCADA/Factory
+mapping restricted to System Admin; System-Admin route guards.
+**Next:** secret vault + binding management; Edge policy (approved versions, capabilities, quotas);
+Tool policy (network/topics/drivers/destinations/permissions); package vuln + license policy;
+artifact retention/deletion; audit-event browser; admin Edge inventory + remote diagnostics; worker
+inventory + GPU capacity; backup/restore; key/token rotation; security headers, CSP, dependency
+scanning, pentest.
+**Exit:** every privileged change has actor/time/target/before-after audit data; secret values never
+returned after creation; policies enforced in backend + runtime, not only frontend.
+
+### Phase 11 — Production Hardening & Release — ⬜
+**Goal:** predictable, recoverable, scalable releases.
+**Deliverables:** env-specific config (dev/staging/prod); automated migration checks; backward-compat
+rolling upgrades; service/worker/Edge compat matrix; image signing + provenance; SBOM; backup/DR
+drills; DB perf + index review; load tests (API/WebSocket/annotations/jobs/heartbeat); large-dataset
++ multi-Edge soak; runbooks + incident procedures; release notes/changelog; SLOs + error budgets.
+**Exit:** rollback tested; migrations have recovery plans; platform survives expected worker/Edge
+disconnects; critical paths have SLOs + alerting.
+
+### Phase 12 — Advanced Platform Capabilities — ⬜
+**Goal:** extend the platform after the production baseline is proven (do not start before dependent
+gates are complete).
+**Candidates:** Workflow templates + marketplace; reusable subflows; conditional/branching nodes;
+distributed Workflows across Edges via messaging; federated dataset collection; active learning +
+review queues; auto-retraining policies; A/B + canary model deployment; fleet-wide deployment waves;
+centralized feature/event storage; multi-site + multi-tenant isolation; digital-twin integration.
+
+### Phase 13 — Workflow Events, Analytics & User Dashboards — 🟡
+**Goal:** make Workflow output an explicit, versioned Event contract users can retain for analytics/
+dashboards or deliver without retaining payload.
+**Core decisions:** `Event Output` Tool node is the boundary between execution and platform data;
+immutable Event schema stored per published version; persistence modes `none`/`full_payload`/
+`aggregate_only`; `none` delivers but persists no payload and stays out of normal logs; every Event
+uses `EventEnvelope v1`; ingestion is at-least-once, idempotent by `event_id`; query APIs are
+tenant/project scoped and schema-aware (no arbitrary table access); large binaries live in object
+storage with typed references only; secrets/credentials rejected from schemas and payloads.
+
+Delivery slices (✅ done · ⬜ remaining):
+- **13.0 Contract & Authoring:** ✅ Event manifest + editor; ✅ type/version/schema/persistence/
+  retention config; ✅ frontend + AI-service validation; ✅ block invalid publish; ✅ snapshot contract
+  into version. ⬜ aggregation config (after `aggregate_only`).
+- **13.1 Ingestion & Storage:** ✅ authenticated ingestion + ack; ✅ idempotency/limits/schema/
+  clock-skew; ✅ metadata + retained-payload storage; ✅ `none` + `full_payload`; ✅ project-scoped
+  history API. ⬜ dead-letter + schema catalog; ⬜ `aggregate_only`; ⬜ field-discovery API.
+- **13.2 Edge Delivery:** ✅ `tools.event.emit`; ✅ published-definition binding (workflow/deploy/Edge/
+  camera/trace); ✅ bounded spool + retry/backoff + ack + reject-new overflow; ✅ payload-free logs +
+  no payload dead letters; ✅ payload-free delivery-health status. ⬜ auto-bind from the Workflow
+  process supervisor (once it exists).
+- **13.3 Analytics Query Layer:** ⬜ typed filter/group/aggregate/time-bucket from schema catalog;
+  retention jobs + rollups + indexes; query limits + tenant isolation + field policy; saved queries.
+- **13.4 Dashboard & Report Builder:** ⬜ pick Event type + fields; KPI/table/time-series/category/
+  distribution widgets; persist layout/filters/queries/sharing/schema-version; schema-evolution
+  handling; export + scheduled delivery (after queries stable).
+
+**First vertical slice status:** ✅ node in palette · ✅ configure type/schema/persistence · ✅ consistent
+frontend+backend rejection · ✅ published Workflow preserves contract · ⬜ automatic Edge emission
+(waits for supervisor) · ✅ AI Service acks + stores per mode · ⬜ Event History screen (API + client
+exist).
+**Exit:** same contract enforced at authoring/emission/ingestion/query; duplicates don't create
+duplicate Events; `none` leaves no retained payload anywhere; a user can build a widget from
+discoverable retained fields; retention + authz have automated tests.
+
+---
+
+## 7. Immediate Execution Order
+
+Foundation complete: `EventEnvelope v1` + authoring + validation + immutable contract; ingestion with
+idempotency + `none`/`full_payload`; Edge emission + durable spool + retry/backoff + ack + local
+health; project Event history API + typed client.
+
+Next work, in order:
+
+1. Edge **Workflow process supervisor**; auto-call `configure_workflow()` per published deployment.
+2. Desired-deployment polling; start/stop/restart recovery; deployment progress reporting.
+3. Event **schema catalog** + project field-discovery API.
+4. **Event History** screen to verify real deployed Event flow end to end.
+5. **Retention cleanup**; prove expired payloads are removed.
+6. Finalize `aggregate_only`, rollup definitions, aggregate storage.
+7. Safe analytics filter/group/aggregate/time-bucket APIs.
+8. Saved query definitions.
+9. First dashboard widgets: KPI, table, time series.
+10. Workflow clean-code extraction + typed Tool capability/permission declarations.
+11. Variables/Logs/Timer runtime behavior via the supervisor.
+12. Interactive sessions + execution streaming.
+13. HTTP + MQTT Tools, then Storage/Database/Model Tools.
+14. Deployment observability, security hardening, production release gates.
+
+## 8. Milestones
+
+- **A — Data→Model loop:** Phases 1–3. Authorized users create a project, label reproducible data,
+  train/evaluate/publish a model.
+- **B — Workflow authoring:** Phases 4, 5.0, 5.1. Create/validate/publish/test basic Workflows with
+  Camera/Variables/Logs/Timer.
+- **C — Deterministic Edge runtime:** Phases 6–7. A published Workflow + lock deploys to one Edge and
+  recovers after restart.
+- **D — Industrial integration:** Phases 5.2–5.4. HTTP/MQTT/Storage/Database/Model used safely.
+- **E — Interactive development:** Phase 8.
+- **F — Operable fleet:** Phases 9–10.
+- **G — Production release:** Phase 11.
+- **H — Event→Dashboard loop:** Phases 13.0–13.4. A Workflow emits a governed Event and a user turns
+  its retained fields into a project dashboard without direct DB access.
+
+## 9. Reference
+
+### 9.1 Cross-Service Contracts to Finalize
+- **Service → Worker:** job claim/lease; progress + metrics; cancellation; artifacts + checksums;
+  immutable dataset snapshot; worker capability + version.
+- **Service → Edge Agent:** heartbeat capabilities; runtime-install claim + progress; desired
+  deployment revision; deployment manifest; signed artifact downloads; parameter + secret bindings;
+  start/stop/upgrade/remove/rollback; logs/metrics/execution events; `EventEnvelope v1` ingestion +
+  ack + idempotency + retry + offline-spool limits.
+- **Frontend → Service:** typed API schemas; consistent response envelope + problem details;
+  pagination + filters; optimistic locking; WebSocket reconnect + history fallback; Event schema
+  discovery + safe analytics queries + versioned dashboard definitions.
+
+### 9.2 Testing Strategy
+- **Frontend:** definition parse/normalize/validate; Event editor schema/persistence; Tool property +
+  dialog components; API error + optimistic-lock integration; e2e project/labeling/training/Workflow/
+  deploy.
+- **AI Service:** repository + usecase units; authorization table tests; migration tests; API contract
+  tests; concurrent job/draft/deploy; Event schema validation + duplicate ingestion + retention +
+  `none` payload-erasure.
+- **AI Worker:** dataset fixtures; bbox/polygon conversion; zero-label + invalid-split failures;
+  metrics extraction; artifact upload + cancellation.
+- **Edge Agent:** runtime hash/checksum; install failure/recovery; desired-state reconcile; multi-
+  deployment isolation; camera binding + reconnect; process supervision + cleanup; Event envelope +
+  retry + ack + offline-spool + overflow.
+- **System:** full data→model→deploy; offline Edge recovery; worker restart during training; service
+  restart during WebSocket; package revocation; rollback + DR.
+
+### 9.3 Security Baseline
+JWT for users; per-device token for Edge; service token for workers/internal; least-privilege authz;
+secret-vault references only; signed artifacts + checksums; package allowlist + locked deps; sandboxed
+Workflow execution; no arbitrary shell/package URLs; SSRF protection; fs-traversal protection;
+parameterized SQL; structured secret-redacted logs; audit trail for privileged + deployment actions.
+
+### 9.4 Observability Baseline
+Every service/runtime emits: structured timestamped logs; request/correlation ID; project/job/
+Workflow/deployment/Edge/node/block IDs where applicable; health/readiness/version; operation
+duration; stable error code; redacted error message; core resource metrics.
+
+### 9.5 Known Risks & Mitigations
+- **Legacy frontend complexity** → incremental extraction; no unrelated rewrites; build after
+  structural changes; tests around extracted behavior.
+- **Workflow sandbox** → non-root isolated process/container; capability-based Tools; resource/fs/
+  network/process limits; no runtime package installation from code.
+- **Edge connectivity** → desired-state reconciliation; local persistence; offline bundles; retry +
+  backoff; idempotent operations.
+- **Package supply chain** → admin registry; exact locks + hashes; vuln scanning; signed wheel
+  bundles; arch-specific artifacts.
+- **Data/model quality** → dataset validation; class-distribution + annotation review; immutable
+  snapshots; reproducibility metadata; approval gates.
+
+---
+
+## 10. Change Log
+
+### Completed by 2026-07-27
+- Workspace consolidation + platform instruction files; frontend/backend separation for AI APIs;
+  Project-first navigation; User/Administration menu separation; Pull Installer AI + AI Mimic Diagram
+  removed from navigation.
+- Dataset/labeling performance improvements; in-canvas box deletion; image→labeling navigation.
+- Training/testing/model-versions/metrics-history + realtime graph; job-specific prediction
+  annotations; auto-label API flow; worker dataset + model-size fixes.
+- Workflow backend endpoints + frontend API client; editor/notebook/Tool-nodes/Packages/Camera/deploy
+  UI; Python package admin registry + settings UI; Edge Runtime Manager foundation; initial Workflow
+  clean-code refactor.
+- Backend static Tool Registry (initially nine manifests) with generic frontend palette/snippet
+  consumption — metadata only, no runtime execution yet (ahead of prior Phase 5 status).
+
+### 2026-07-28
+- Added an idempotent local-dev seed (1 active mock project, 5 online Edges, 5 cameras each = 25),
+  wired into local PostgreSQL Compose init, with docs to apply it to an existing DB. (Live DB execution
+  unavailable — Docker socket inaccessible in that environment.)
+- Replaced the admin Mimic AI SCADA route with `/index/monitoring` (Project & Edge Monitoring) on the
+  authenticated `/v1/admin/edges` fleet endpoint; added auto Project→Edge→Camera graph, draggable
+  persisted layout, resizable zones, refresh/error/loading, controls, minimap; removed the obsolete
+  `/index/scada-ai` page (training editor now renders its run preview locally).
+- Fixed the camera soft-delete contract for fleet monitoring: `cameras.deleted_at`, matching Go domain
+  field, active-camera index; mock seeding restores soft-deleted cameras on rerun.
+- Iterated monitoring topology to a vertical single-line layout, then **superseded** it after design
+  review with a full-screen manual Big Picture editor (draw zones/assets/connections; map
+  Zone/Edge/Camera to live resources; Edit vs Monitor modes).
+- Exposed each Edge's stable `project_key` in the fleet contract + Edge-node context menu that
+  navigates Monitoring → mapped Project.
+- Defined the Phase 13 Event→Dashboard architecture, delivery slices, contract boundaries, retention
+  modes, and first vertical slice.
+- Added `EventEnvelope v1` domain contract + Event Output Tool manifest (`none`/`full_payload`); added
+  the Event Output property editor + matching frontend/AI-service validation.
+- Added migration `020_workflow_events.sql` (project/time + event-type indexes, optional retained
+  payload, expiry metadata); applied locally and verified healthy service startup + OpenAPI + live
+  `workflow_events` schema.
+- Added Edge-token-authenticated `POST /v1/edge/events` (1 MiB limit, contract enforcement, payload
+  schema checks, 5-minute clock-skew guard, idempotent ack by `event_id`); added JWT/project-authorized
+  `GET /v1/projects/{project_key}/events` (filter + pagination) + typed frontend client.
+- Added Edge runtime `tools.event.emit(tool_key, payload)` + `configure_workflow()` binding; atomic
+  permission-restricted filesystem spool shared by Python + Go with configurable item/byte limits +
+  reject-new overflow; Go delivery via per-device token with persisted exponential retry, ack deletion,
+  duplicate-ack handling, and payload-free logging/permanent-rejection cleanup; payload-free delivery
+  health (spool depth/bytes, retrying, oldest Event, last ack, delivery error) in the local status API.
+- **Verification:** AI Service `go test ./...` (Event tests cover `none`, `full_payload`, duplicate,
+  invalid payload); Edge Agent `go test ./...` + `go vet ./...` + standalone build; 5 Python Event Tool
+  tests; Docker image builds and imports `event` + `configure_workflow`; unauthenticated ingestion
+  rejected with 401. Frontend has no Event/Workflow-Tool TypeScript errors; two unrelated pre-existing
+  errors remain (marker status, release chart formatter).
+- **Review remediation:** resolved all six `review.md` tickets — retryable-4xx Event preservation
+  (only HTTP 400 is a permanent drop), fair dispatch batching (backoff records don't consume the batch
+  limit), single-pass spool status (removed the dead `eventSpoolStatus` second scan), shared cached
+  Python spool quota (O(1) capacity check via `.event-quota.json` + file lock), collision-free legacy
+  `nodeKey` normalization, and frontend+backend blocking of plaintext RTSP credentials
+  (`validateDraftSecrets` at draft save). Added regression tests for each; all suites re-run green.
+
+---
+
+## 11. Plan Maintenance
+
+After each verified task: (1) update the phase Status + move items Done→/Next; (2) update the §1
+dashboard row; (3) add a dated §10 Change Log line with verification; (4) note limitations/follow-ups;
+(5) bump **Last updated**; (6) preserve superseded decisions rather than deleting them. See `rule.md`.
