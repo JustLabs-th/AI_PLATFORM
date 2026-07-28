@@ -28,3 +28,29 @@ func TestValidateEventToolConfig(t *testing.T) {
 		t.Fatalf("expected 4 validation errors, got %d: %s", len(errors), encoded)
 	}
 }
+
+func TestValidateCameraToolConfigRejectsPlaintextCredentials(t *testing.T) {
+	errors := validateCameraToolConfig("camera-1", map[string]any{
+		"connection_mode": "direct_rtsp",
+		"rtsp_url":        "rtsp://admin:password@camera.local/stream",
+	})
+	if len(errors) != 1 || errors[0].Code != "plaintext_secret" {
+		t.Fatalf("expected plaintext_secret error, got %#v", errors)
+	}
+
+	errors = validateCameraToolConfig("camera-1", map[string]any{
+		"connection_mode": "direct_rtsp",
+		"rtsp_url":        "rtsp://${CAMERA_USER}:${CAMERA_PASSWORD}@camera.local/stream",
+	})
+	if len(errors) != 0 {
+		t.Fatalf("secret bindings must be allowed, got %#v", errors)
+	}
+}
+
+func TestValidateDraftSecretsRecognizesReactFlowToolNodes(t *testing.T) {
+	definition := []byte(`{"nodes":[{"id":"camera-node","type":"tool","data":{"kind":"tool","toolType":"camera","config":{"connection_mode":"direct_rtsp","rtsp_url":"rtsp://admin:password@camera.local/stream"}}}]}`)
+	errors := validateDraftSecrets(definition)
+	if len(errors) != 1 || errors[0].Code != "plaintext_secret" {
+		t.Fatalf("expected plaintext secret rejection, got %#v", errors)
+	}
+}

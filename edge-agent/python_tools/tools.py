@@ -10,7 +10,9 @@ import time
 import json
 import logging
 import tempfile
+import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Union
 
@@ -29,6 +31,8 @@ if not logger.handlers:
 _tool_configs: Dict[str, Dict[str, Any]] = {}
 _variable_store: Dict[str, Any] = {}
 _event_context: Dict[str, Any] = {}
+_event_quota_lock = threading.Lock()
+_EVENT_QUOTA_RESCAN_SECONDS = 2.0
 
 def set_tool_configs(configs: Dict[str, Dict[str, Any]]):
     global _tool_configs
@@ -450,31 +454,94 @@ class EventTool:
         max_items = int(os.environ.get("EVENT_SPOOL_MAX_ITEMS", "10000"))
         max_bytes = int(os.environ.get("EVENT_SPOOL_MAX_BYTES", str(256 * 1024 * 1024)))
         os.makedirs(spool_dir, mode=0o700, exist_ok=True)
-
-        existing = [
-            entry for entry in os.scandir(spool_dir)
-            if entry.is_file() and entry.name.endswith(".event.json")
-        ]
-        used_bytes = sum(entry.stat().st_size for entry in existing)
         encoded = json.dumps(record, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        if len(existing) >= max_items or used_bytes + len(encoded) > max_bytes:
-            raise RuntimeError("Event spool capacity exceeded; event was not accepted")
 
-        fd, temp_path = tempfile.mkstemp(prefix=".event-", suffix=".tmp", dir=spool_dir)
-        target_path = os.path.join(spool_dir, f"{event_id}.event.json")
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(encoded)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.chmod(temp_path, 0o600)
-            os.replace(temp_path, target_path)
-        except Exception:
+        with _locked_event_quota(spool_dir):
+            quota = _read_event_quota(spool_dir)
+            now = time.time()
+            if now - float(quota.get("scanned_at", 0)) >= _EVENT_QUOTA_RESCAN_SECONDS:
+                quota = _scan_event_quota(spool_dir, now)
+            if int(quota["items"]) >= max_items or int(quota["bytes"]) + len(encoded) > max_bytes:
+                raise RuntimeError("Event spool capacity exceeded; event was not accepted")
+
+            fd, temp_path = tempfile.mkstemp(prefix=".event-", suffix=".tmp", dir=spool_dir)
+            target_path = os.path.join(spool_dir, f"{event_id}.event.json")
             try:
-                os.unlink(temp_path)
-            except FileNotFoundError:
-                pass
-            raise
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(encoded)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.chmod(temp_path, 0o600)
+                os.replace(temp_path, target_path)
+                quota["items"] = int(quota["items"]) + 1
+                quota["bytes"] = int(quota["bytes"]) + len(encoded)
+                _write_event_quota(spool_dir, quota)
+            except Exception:
+                try:
+                    os.unlink(temp_path)
+                except FileNotFoundError:
+                    pass
+                raise
+
+
+@contextmanager
+def _locked_event_quota(spool_dir: str):
+    lock_path = os.path.join(spool_dir, ".event-quota.lock")
+    with _event_quota_lock:
+        with open(lock_path, "a+b") as lock_file:
+            os.chmod(lock_path, 0o600)
+            try:
+                import fcntl
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            except ImportError:
+                fcntl = None
+            try:
+                yield
+            finally:
+                if fcntl is not None:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _read_event_quota(spool_dir: str) -> Dict[str, Any]:
+    path = os.path.join(spool_dir, ".event-quota.json")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            state = json.load(handle)
+        return {
+            "items": max(0, int(state.get("items", 0))),
+            "bytes": max(0, int(state.get("bytes", 0))),
+            "scanned_at": float(state.get("scanned_at", 0)),
+        }
+    except (OSError, ValueError, TypeError):
+        return {"items": 0, "bytes": 0, "scanned_at": 0}
+
+
+def _scan_event_quota(spool_dir: str, scanned_at: float) -> Dict[str, Any]:
+    items = 0
+    used_bytes = 0
+    for entry in os.scandir(spool_dir):
+        if entry.is_file() and entry.name.endswith(".event.json"):
+            items += 1
+            used_bytes += entry.stat().st_size
+    return {"items": items, "bytes": used_bytes, "scanned_at": scanned_at}
+
+
+def _write_event_quota(spool_dir: str, quota: Dict[str, Any]):
+    path = os.path.join(spool_dir, ".event-quota.json")
+    fd, temp_path = tempfile.mkstemp(prefix=".event-quota-", suffix=".tmp", dir=spool_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(quota, handle, separators=(",", ":"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp_path, 0o600)
+        os.replace(temp_path, path)
+    except Exception:
+        try:
+            os.unlink(temp_path)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 # ── Instantiate Singleton Tool Proxies ────────────────────────────────────────

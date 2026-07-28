@@ -55,6 +55,13 @@ class EventToolTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 event.emit("event-1", {"confidence": 0.91})
 
+    def test_emit_reuses_shared_quota_between_rescans(self):
+        original_scandir = os.scandir
+        with patch("tools.os.scandir", wraps=original_scandir) as scandir:
+            event.emit("event-1", {"confidence": 0.91})
+            event.emit("event-1", {"confidence": 0.92})
+        self.assertEqual(scandir.call_count, 1)
+
     def test_configure_workflow_binds_published_node_identity(self):
         configure_workflow({
             "nodes": [{

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -276,6 +277,8 @@ func validateWorkflowGraph(defJSON []byte) ValidationResult {
 				})
 			} else if n.Type == "event" {
 				res.Errors = append(res.Errors, validateEventToolConfig(n.ID, n.Data.Config)...)
+			} else if n.Type == "camera" {
+				res.Errors = append(res.Errors, validateCameraToolConfig(n.ID, n.Data.Config)...)
 			}
 		}
 	}
@@ -353,6 +356,72 @@ func validateWorkflowGraph(defJSON []byte) ValidationResult {
 
 	res.Valid = len(res.Errors) == 0
 	return res
+}
+
+var secretReferencePattern = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*\}`)
+
+func validateCameraToolConfig(nodeID string, config map[string]any) []ValidationError {
+	if mode, _ := config["connection_mode"].(string); mode != "direct_rtsp" {
+		return nil
+	}
+	rtspURL, _ := config["rtsp_url"].(string)
+	if !hasPlaintextRTSPCredentials(rtspURL) {
+		return nil
+	}
+	return []ValidationError{{
+		NodeID: ptr(nodeID), Field: "data.config.rtsp_url", Code: "plaintext_secret",
+		Message: "embedded RTSP credentials must use ${SECRET_KEY} bindings",
+	}}
+}
+
+func hasPlaintextRTSPCredentials(value string) bool {
+	lower := strings.ToLower(strings.TrimSpace(value))
+	schemeEnd := 0
+	switch {
+	case strings.HasPrefix(lower, "rtsp://"):
+		schemeEnd = len("rtsp://")
+	case strings.HasPrefix(lower, "rtsps://"):
+		schemeEnd = len("rtsps://")
+	default:
+		return false
+	}
+	remainder := value[schemeEnd:]
+	pathStart := strings.IndexByte(remainder, '/')
+	authority := remainder
+	if pathStart >= 0 {
+		authority = remainder[:pathStart]
+	}
+	at := strings.LastIndexByte(authority, '@')
+	if at < 0 {
+		return false
+	}
+	credentials := authority[:at]
+	plain := secretReferencePattern.ReplaceAllString(credentials, "")
+	plain = strings.ReplaceAll(plain, ":", "")
+	return plain != ""
+}
+
+func validateDraftSecrets(definition []byte) []ValidationError {
+	var graph struct {
+		Nodes []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+			Data struct {
+				ToolType string         `json:"toolType"`
+				Config   map[string]any `json:"config"`
+			} `json:"data"`
+		} `json:"nodes"`
+	}
+	if json.Unmarshal(definition, &graph) != nil {
+		return nil
+	}
+	var result []ValidationError
+	for _, node := range graph.Nodes {
+		if node.Type == "camera" || node.Data.ToolType == "camera" {
+			result = append(result, validateCameraToolConfig(node.ID, node.Data.Config)...)
+		}
+	}
+	return result
 }
 
 func validateEventToolConfig(nodeID string, config map[string]any) []ValidationError {
@@ -1166,6 +1235,10 @@ func (h *WorkflowHandler) saveDraft(ctx context.Context, input *SaveDraftInput) 
 	}
 	if err := h.projectUC.Authorize(ctx, p.ID, caller, domain.ProjectActionUpdate); err != nil {
 		return nil, huma.Error403Forbidden("access denied")
+	}
+	if securityErrors := validateDraftSecrets([]byte(input.Body.DraftJSON)); len(securityErrors) > 0 {
+		detail, _ := json.Marshal(securityErrors)
+		return nil, huma.Error422UnprocessableEntity("workflow draft contains plaintext credentials: " + string(detail))
 	}
 	newUpdatedAt, err := h.workflowUC.SaveDraft(ctx, w.ID, []byte(input.Body.DraftJSON), claims.UserID, input.Body.UpdatedAt)
 	if err != nil {

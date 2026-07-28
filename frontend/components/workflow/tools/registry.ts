@@ -9,6 +9,7 @@ import { ModelToolProperties } from './ModelToolProperties';
 import { PrimitiveToolsProperties } from './PrimitiveToolsProperties';
 import { GenericToolProperties } from './GenericToolProperties';
 import { EventToolProperties } from './EventToolProperties';
+import { hasPlaintextRtspCredentials } from './cameraSecurity';
 
 const toolDefinitions: Record<string, ToolDefinition> = {
   camera: {
@@ -39,6 +40,8 @@ const toolDefinitions: Record<string, ToolDefinition> = {
       if (mode === 'direct_rtsp') {
         if (!String(config.rtsp_url || '').trim()) {
           errors.rtsp_url = 'RTSP URL is required for Direct RTSP mode';
+        } else if (hasPlaintextRtspCredentials(config.rtsp_url)) {
+          errors.rtsp_url = 'Embedded RTSP credentials must use ${SECRET_KEY} bindings; plaintext credentials cannot be saved.';
         }
       } else {
         if (!String(config.edge_id || '').trim()) {

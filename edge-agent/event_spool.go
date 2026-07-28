@@ -51,8 +51,8 @@ func dispatchEventBatch(client eventSender, cfg *Config, limit int, now time.Tim
 	client.SetBase(cfg.ServerURL)
 	var lastAck *time.Time
 	var lastDeliveryError string
+	status := EventDeliveryStatus{}
 	defer func() {
-		status := eventSpoolStatus(cfg.EventSpoolDir)
 		status.LastAckAt = lastAck
 		if lastDeliveryError != "" {
 			status.LastError = lastDeliveryError
@@ -61,15 +61,15 @@ func dispatchEventBatch(client eventSender, cfg *Config, limit int, now time.Tim
 	}()
 	entries, err := os.ReadDir(cfg.EventSpoolDir)
 	if err != nil {
+		status.LastError = "event spool is unavailable"
 		return err
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	processed := 0
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), eventSpoolSuffix) || processed >= limit {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), eventSpoolSuffix) {
 			continue
 		}
-		processed++
 		path := filepath.Join(cfg.EventSpoolDir, entry.Name())
 		record, err := readEventSpoolRecord(path)
 		if err != nil {
@@ -77,9 +77,11 @@ func dispatchEventBatch(client eventSender, cfg *Config, limit int, now time.Tim
 			_ = os.Remove(path)
 			continue
 		}
-		if record.NextAttemptAt != nil && record.NextAttemptAt.After(now) {
+		if record.NextAttemptAt != nil && record.NextAttemptAt.After(now) || processed >= limit {
+			addEventSpoolStatus(&status, record, entry)
 			continue
 		}
+		processed++
 
 		result, sendErr := client.IngestEvent(cfg, record.Envelope)
 		if sendErr == nil && result != nil && result.Accepted {
@@ -104,40 +106,24 @@ func dispatchEventBatch(client eventSender, cfg *Config, limit int, now time.Tim
 		if err := writeEventSpoolRecord(path, record); err != nil {
 			return err
 		}
+		addEventSpoolStatus(&status, record, entry)
 	}
 	return nil
 }
 
-func eventSpoolStatus(dir string) EventDeliveryStatus {
-	status := EventDeliveryStatus{}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		status.LastError = "event spool is unavailable"
-		return status
+func addEventSpoolStatus(status *EventDeliveryStatus, record EventSpoolRecord, entry os.DirEntry) {
+	status.SpoolDepth++
+	if info, err := entry.Info(); err == nil {
+		status.SpoolBytes += info.Size()
 	}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), eventSpoolSuffix) {
-			continue
-		}
-		info, infoErr := entry.Info()
-		if infoErr == nil {
-			status.SpoolBytes += info.Size()
-		}
-		record, recordErr := readEventSpoolRecord(filepath.Join(dir, entry.Name()))
-		if recordErr != nil {
-			continue
-		}
-		status.SpoolDepth++
-		if record.Attempts > 0 {
-			status.Retrying++
-		}
-		occurred := record.Envelope.OccurredAt
-		if status.OldestOccurredAt == nil || occurred.Before(*status.OldestOccurredAt) {
-			copy := occurred
-			status.OldestOccurredAt = &copy
-		}
+	if record.Attempts > 0 {
+		status.Retrying++
 	}
-	return status
+	occurred := record.Envelope.OccurredAt
+	if status.OldestOccurredAt == nil || occurred.Before(*status.OldestOccurredAt) {
+		copy := occurred
+		status.OldestOccurredAt = &copy
+	}
 }
 
 func readEventSpoolRecord(path string) (EventSpoolRecord, error) {
@@ -187,8 +173,8 @@ func permanentEventError(err error) bool {
 	if !errors.As(err, &httpErr) {
 		return false
 	}
-	return httpErr.StatusCode >= http.StatusBadRequest &&
-		httpErr.StatusCode < http.StatusInternalServerError &&
-		httpErr.StatusCode != http.StatusRequestTimeout &&
-		httpErr.StatusCode != http.StatusTooManyRequests
+	// Only a syntactically invalid envelope is safe to discard immediately.
+	// Authentication, authorization, conflict and contract errors can be
+	// transient during token rotation or deployment propagation.
+	return httpErr.StatusCode == http.StatusBadRequest
 }

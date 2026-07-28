@@ -174,7 +174,7 @@ export const CameraToolProperties: React.FC<ToolPropertyEditorProps> = ({
             required
           />
           <Alert severity="warning">
-            Credentials in RTSP URLs should use secret bindings to avoid exposing passwords in workflow definitions.
+            Plaintext credentials are blocked. Use ${'{CAMERA_USER}'}:${'{CAMERA_PASSWORD}'} bindings or bind the complete URL.
           </Alert>
         </>
       ) : (

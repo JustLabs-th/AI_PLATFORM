@@ -59,20 +59,34 @@ export const parseWorkflowDefinition = (
     const sourceNodes: Node<FlowData>[] = hasMain
       ? parsed.nodes
       : [...newWorkflowDefinition().nodes, ...parsed.nodes];
-    const typeCounts: Record<string, number> = {};
+    const usedKeys = new Set(
+      sourceNodes
+        .map((node) => String(node.data?.nodeKey || '').trim())
+        .filter(Boolean),
+    );
+    const preservedKeys = new Set<string>();
     const normalizedNodes = sourceNodes.map((node) => {
       const isMainNode = node.data?.kind === 'main' || node.id === 'main' || node.type === 'main';
       if (isMainNode) {
         return { ...node, deletable: false };
       }
-      if (node.data?.kind !== 'tool' || node.data.nodeKey) return node;
+      if (node.data?.kind !== 'tool') return node;
+      const existingKey = String(node.data.nodeKey || '').trim();
+      if (existingKey && !preservedKeys.has(existingKey)) {
+        preservedKeys.add(existingKey);
+        return node;
+      }
       const type = node.data.toolType || 'tool';
-      typeCounts[type] = (typeCounts[type] || 0) + 1;
+      const prefix = keyFromName(type) || 'tool';
+      let sequence = 1;
+      while (usedKeys.has(`${prefix}-${sequence}`)) sequence += 1;
+      const nodeKey = `${prefix}-${sequence}`;
+      usedKeys.add(nodeKey);
       return {
         ...node,
         data: {
           ...node.data,
-          nodeKey: `${keyFromName(type) || 'tool'}-${typeCounts[type]}`,
+          nodeKey,
         },
       };
     });
