@@ -48,9 +48,13 @@ func main() {
 	if err := os.MkdirAll(cfg.RuntimeDir, 0750); err != nil {
 		log.Fatalf("create runtime dir: %v", err)
 	}
+	if err := os.MkdirAll(cfg.EventSpoolDir, 0700); err != nil {
+		log.Fatalf("create event spool dir: %v", err)
+	}
 	gRuntimeManager = NewRuntimeManager(cfg.RuntimeDir, cfg.PythonExecutable, cfg.PythonVersion, cfg.PackageIndexURL)
 
 	go StartWebServer(cfg.WebPort)
+	go RunEventDispatcher(client)
 
 	RunHeartbeat(client)
 }

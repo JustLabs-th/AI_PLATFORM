@@ -1,6 +1,6 @@
 # PMIS SMART AI Platform - Full System Plan
 
-Last updated: 2026-07-27
+Last updated: 2026-07-28
 Plan owner: AI Platform team
 Source of truth: `AI_PLATFORM/plan.md`
 
@@ -36,7 +36,7 @@ The platform must remain usable by non-programmers while allowing advanced users
 
 ```text
 AI_PLATFORM/
-  PMIS-SMART-AI-SRT/   Frontend
+  frontend/             Frontend
   ai-service/          Backend API and control plane
   ai-worker/           GPU training and prediction worker
   edge-agent/          Edge runtime and device agent
@@ -97,6 +97,77 @@ Responsibilities:
 - report logs, metrics, progress, status, and errors;
 - enforce resource and security policies.
 
+### 3.5 Current Implementation Snapshot
+
+As of 2026-07-28, the workspace contains the following verified capabilities.
+
+#### Frontend
+
+Available:
+
+- authentication, Project-first navigation, datasets, labeling, training, testing, model versions, metrics, Edge, Workflow, package, and administration screens;
+- React Flow Workflow editor with Python blocks, Tool palette, properties, validation, publishing, versions, runtime/package controls, and deployment UI;
+- Event Output Tool editor for event type, schema version, object payload schema, `none`/`full_payload` persistence, and retention;
+- typed Event history API client;
+- admin Project & Edge Monitoring Big Picture editor with manual zones, assets, links, live Edge/Camera mapping, drag/drop, fullscreen, themed controls/minimap, pipeline animation/properties, label toggle, Edit/Monitor modes, zone color, and Edge-to-Project navigation.
+
+Known limitations:
+
+- no Event history, analytics, dashboard-builder, or report-builder screen yet;
+- three unrelated TypeScript errors remain in marker status, release chart formatting, and the training SCADA node icon;
+- Workflow editor clean-code extraction is not complete.
+
+#### AI Service
+
+Available:
+
+- JWT authentication, project authorization, datasets, labels, annotations, jobs, models, Edges/Cameras, Workflows, immutable versions, deployments, runtime/package registry, and worker/Edge contracts;
+- static Tool Registry including Event Output;
+- Event Output validation during Workflow validation/publishing;
+- `EventEnvelope v1` domain contract;
+- Edge-authenticated `POST /v1/edge/events`;
+- idempotency by `event_id`, 1 MiB envelope limit, published-contract enforcement, initial JSON payload-schema validation, and five-minute future clock-skew protection;
+- `none` and `full_payload` persistence controlled by the published Workflow, not by the Edge request;
+- project-authorized `GET /v1/projects/{project_key}/events` with event-type filter and pagination;
+- migration 020 and live local `workflow_events` table with project/time, event-type/time, and expiry indexes.
+
+Known limitations:
+
+- schema catalog and field discovery are not implemented;
+- `aggregate_only`, retention cleanup worker, saved analytics queries, rollups, and dashboard definitions are not implemented;
+- schema validation currently covers object root, required fields, and core JSON field types; full JSON Schema semantics are not implemented;
+- Event API authorization needs dedicated integration/table tests beyond current use-case tests.
+
+#### Edge Agent
+
+Available:
+
+- device registration, Edge-token authentication, heartbeat, camera status, model synchronization, runtime-manager foundation, and local status UI;
+- Python `tools.event.emit(tool_key, payload)` producing `EventEnvelope v1`;
+- `configure_workflow()` binding published Tool node configuration and immutable deployment identity;
+- atomic permission-restricted filesystem Event spool;
+- configurable item/byte bounds with reject-new overflow;
+- Go-owned authenticated delivery, persisted retry/backoff, acknowledgement cleanup, and duplicate acknowledgement handling;
+- payload-free handling of permanent rejection;
+- local Event delivery health showing spool depth/bytes, retry count, oldest Event, last acknowledgement, and delivery error;
+- Docker image includes the Python Tool library and Event spool configuration.
+
+Known limitations:
+
+- the Workflow process supervisor does not exist yet, so it does not automatically launch published Workflows or call `configure_workflow()`;
+- multi-deployment lifecycle, restart recovery, resource limits, log streaming, and runtime isolation are not complete;
+- Event spool encryption at rest and centrally configurable limits are not implemented.
+
+#### Verified Local Environment
+
+- local PostgreSQL migration 020 applied successfully;
+- local AI Service rebuilt and healthy;
+- AI Service `go test ./...` passes;
+- Edge Agent `go test ./...`, `go vet ./...`, and standalone build pass;
+- Python Event Tool tests pass;
+- Docker image `ai-platform-edge-agent:event-phase13` builds and imports `event` plus `configure_workflow`;
+- unauthenticated Event ingestion is rejected with HTTP 401.
+
 ## 4. Core Data Ownership
 
 ```text
@@ -114,11 +185,19 @@ Project
   |   |- Draft
   |   |- Published Version
   |   `- Runtime Lock
-  `- Workflow Deployment
-      |- Edge binding
-      |- Parameter bindings
-      |- Secret bindings
-      `- Runtime status
+  |- Workflow Deployment
+  |   |- Edge binding
+  |   |- Parameter bindings
+  |   |- Secret bindings
+  |   `- Runtime status
+  |- Workflow Event
+  |   |- EventEnvelope v1 metadata
+  |   |- Optional retained payload
+  |   `- Expiry policy
+  `- Dashboard (planned)
+      |- Saved query
+      |- Widget
+      `- Layout and sharing policy
 ```
 
 ## 5. Status Definitions
@@ -346,11 +425,27 @@ Exit criteria:
 
 ### Phase 5 - Workflow Tool Nodes
 
-Status: `Planned`
+Status: `In Progress` (corrected 2026-07-27; was recorded as `Planned` but code inspection found real backend/frontend groundwork already in place)
 
 Objective:
 
 - expose secure runtime capabilities through typed, reusable Tool nodes.
+
+Completed:
+
+- backend static Tool Registry (`toolRegistry` map of `domain.ToolManifest` in `ai-service/internal/handler/http/workflow_handler.go`) publishing manifests for `camera`, `http`, `logs`, `model`, `mqtt`, `database`, `storage`, `timer`, and `variables`, each with a JSON Schema `config_schema`, callable `functions` with Python snippets, and declared runtime package constraints;
+- `GET /workflow-tools` and `GET /workflow-tools/{type}` endpoints (`ai-service/internal/handler/http/workflow_handler.go`) backing the frontend palette;
+- frontend modular Tool Registry directory created (`components/workflow/tools/`) with `types.ts`, `SecretBindingInput.tsx`, `registry.ts`, and specialized property editors (`CameraToolProperties`, `HttpToolProperties`, `MqttToolProperties`, `DatabaseToolProperties`, `StorageToolProperties`, `ModelToolProperties`, `PrimitiveToolsProperties`, `GenericToolProperties`);
+- refactored `WorkflowTab.tsx` to dispatch tool node property rendering, validation, and normalization via `getToolDefinition` and `validateToolConfig`, removing inline tool-type conditional branches from the editor;
+- created Python runtime tool adapter module (`edge-agent/python_tools/tools.py`) implementing `tools.camera`, `tools.http`, `tools.logs`, `tools.model`, `tools.mqtt`, `tools.database`, `tools.storage`, `tools.timer`, and `tools.variables` for Edge runtime workflow execution.
+
+Remaining (gap is larger than previously recorded):
+
+- no Tool actually executes anywhere in the platform: there is no Python adapter implementing `tools.http`, `tools.mqtt`, `tools.logs`, `tools.variables`, `tools.timer`, `tools.storage`, `tools.database`, or `tools.model` in `edge-agent` or `ai-worker`; the registry today only drives palette metadata, snippet text, and package-dependency declaration, not runtime behavior;
+- `addTool`/property-editor logic in `WorkflowTab.tsx` still special-cases Camera inline (`isCameraType` branches), so the Phase 5.0 exit criterion "no new Tool-type branch in the main editor" is not met;
+- no `components/workflow/tools/` registry directory exists on the frontend as required by `CLAUDE.md`;
+- capability/permission declarations, the secret-binding field component, deployment-binding extraction, and a Tool adapter version contract are not implemented;
+- Custom Tool Extension (5.5) has no admin-registration mechanism.
 
 #### Phase 5.0 - Tool Framework
 
@@ -744,6 +839,90 @@ Candidates:
 
 These capabilities must not begin until their dependent production gates are complete.
 
+### Phase 13 - Workflow Events, Analytics, and User Dashboards
+
+Status: `In Progress`
+
+Objective:
+
+- make Workflow output an explicit, versioned Event contract that users can either retain for analytics and custom dashboards or deliver without retaining its payload.
+
+Core decisions:
+
+- use an `Event Output` Tool node as the explicit boundary between Workflow execution and platform data;
+- store an immutable Event schema with each published Workflow version;
+- start with persistence modes `none`, `full_payload`, and `aggregate_only`;
+- `none` delivers the Event but does not persist its payload or include it in normal logs;
+- every Event uses `EventEnvelope v1` with `event_id`, `event_type`, `occurred_at`, project, Workflow version, Edge, source, schema version, payload, and trace metadata;
+- Event ingestion is at-least-once and idempotent by `event_id`;
+- keep query APIs tenant/project scoped and schema-aware; dashboards never query arbitrary database tables directly;
+- keep large binary data outside the Event row in object storage and place only typed references in the payload;
+- reject secrets and credentials from Event schemas and payloads.
+
+Delivery slices:
+
+#### Phase 13.0 - Event Contract and Workflow Authoring
+
+- [x] add the Event Output Tool manifest and dedicated property editor;
+- [x] define event type, schema version, JSON output schema, `none`/`full_payload` persistence, and retention;
+- [x] validate Event configuration in both frontend and AI Service;
+- [x] prevent publishing when the Event contract is invalid;
+- [x] snapshot the Event contract into the immutable Workflow version;
+- [ ] add aggregation configuration after `aggregate_only` semantics are finalized.
+
+#### Phase 13.1 - Event Ingestion and Storage
+
+- [x] add authenticated Edge Event ingestion and acknowledgement APIs;
+- [x] implement idempotency, payload limits, initial schema validation, and future clock-skew handling;
+- [x] add Event metadata and retained-payload storage;
+- [x] implement `none` and `full_payload`;
+- [x] add project-scoped Event history API;
+- [ ] add dead-letter and schema catalog storage;
+- [ ] implement `aggregate_only`;
+- [ ] add field-discovery API.
+
+#### Phase 13.2 - Edge Delivery
+
+- [x] implement `tools.event.emit(tool_key, payload)` in the Edge runtime;
+- [x] add published-definition binding for Workflow, deployment, Edge, optional camera, and trace context;
+- [x] add bounded offline spool, persisted retry with backoff, acknowledgement, and reject-new overflow policy;
+- [x] keep payload content out of delivery logs and delete permanently rejected records instead of retaining payload dead letters;
+- [ ] call the published-definition binding automatically from the Workflow process supervisor when that supervisor is implemented;
+- [x] expose spool depth/bytes, oldest Event time, retry count, last acknowledgement, and delivery error through local Edge status without leaking payload content.
+
+#### Phase 13.3 - Analytics Query Layer
+
+- build typed filter, group, aggregate, and time-bucket APIs from the Event schema catalog;
+- add retention jobs, rollups, and indexes for common time/project/event queries;
+- enforce query limits, time ranges, tenant isolation, and field-level policy;
+- expose saved query definitions reusable by reports and dashboards.
+
+#### Phase 13.4 - User Dashboard and Report Builder
+
+- let users choose an Event type and schema fields;
+- support KPI, table, time-series, category, and distribution widgets;
+- persist dashboard layout, filters, widget query definitions, sharing policy, and schema version;
+- provide graceful handling when Event schemas evolve;
+- add report export and scheduled delivery only after dashboard queries are stable.
+
+First vertical slice:
+
+- [x] Event Output node appears in the Workflow palette.
+- [x] User configures an event type, payload schema, and `none` or `full_payload`.
+- [x] Frontend and backend reject invalid configurations consistently.
+- [x] A published Workflow preserves the Event contract.
+- [ ] Edge emission, spool, retry, and acknowledgement code exists, but automatic execution waits for the Workflow process supervisor.
+- [x] AI Service acknowledges and stores metadata plus payload according to the selected mode.
+- [ ] Project-scoped Event history API and frontend client exist, but the Event History screen is not implemented.
+
+Exit criteria:
+
+- the same published Event contract is enforced at authoring, Edge emission, ingestion, and query time;
+- duplicate delivery does not create duplicate Events;
+- `none` mode leaves no retained payload in Event tables, logs, or dead-letter records;
+- a user can build a dashboard widget from discoverable retained Event fields;
+- retention and authorization behavior have automated tests.
+
 ## 8. Delivery Roadmap
 
 ### Milestone A - Stable Data-to-Model Loop
@@ -824,22 +1003,47 @@ Outcome:
 
 - the platform has tested upgrades, rollback, backup, monitoring, security, and incident procedures.
 
+### Milestone H - Event-to-Dashboard Loop
+
+Target phases:
+
+- Phase 13.0
+- Phase 13.1
+- Phase 13.2
+- Phase 13.3
+- Phase 13.4
+
+Outcome:
+
+- a Workflow emits a governed Event and a user can turn its retained fields into a project dashboard without direct database access.
+
 ## 9. Immediate Execution Order
 
 The next implementation work should follow this order:
 
-1. Complete Workflow clean-code extraction.
-2. Implement Tool Registry framework.
-3. Implement Variables Tool.
-4. Implement Logs Tool.
-5. Implement Timer Tool.
-6. Finalize runtime-installation contract between AI Service and Edge Agent.
-7. Connect Edge installation polling and reporting.
-8. Implement Edge Workflow process supervisor.
-9. Connect interactive sessions and execution stream.
-10. Implement HTTP and MQTT Tools.
-11. Add deployment operations and observability.
-12. Implement Storage, Database, and Model Tools.
+Completed foundation:
+
+- `EventEnvelope v1`, Event Output authoring, frontend/backend validation, and immutable published contract;
+- Event ingestion with idempotency and `none`/`full_payload`;
+- Edge Event emission, bounded durable spool, retry/backoff, acknowledgement, and local delivery health;
+- project Event history backend API and typed frontend client.
+
+Next work:
+
+1. Implement the Edge Workflow process supervisor and automatically call `configure_workflow()` for each published deployment.
+2. Connect desired deployment polling, start/stop/restart recovery, and deployment progress reporting.
+3. Add Event schema catalog and project field-discovery API.
+4. Add an Event History screen to verify real deployed Event flow end to end.
+5. Implement retention cleanup and prove that expired payloads are removed.
+6. Finalize `aggregate_only`, rollup definitions, and aggregate storage.
+7. Build safe analytics filter/group/aggregate/time-bucket APIs.
+8. Add saved query definitions.
+9. Build the first user dashboard widgets: KPI, table, and time series.
+10. Complete Workflow clean-code extraction and typed Tool capability/permission declarations.
+11. Implement Variables, Logs, and Timer runtime behavior through the process supervisor.
+12. Connect interactive sessions and execution streaming.
+13. Implement HTTP and MQTT Tools, followed by Storage, Database, and Model Tools.
+14. Add deployment observability, security hardening, and production release gates.
 
 Do not skip the Tool framework by placing new Tool-specific logic into the main editor.
 
@@ -864,6 +1068,7 @@ Do not skip the Tool framework by placing new Tool-specific logic into the main 
 - parameter and secret bindings;
 - start, stop, upgrade, remove, and rollback;
 - logs, metrics, and execution events.
+- `EventEnvelope v1`, ingestion acknowledgement, idempotency, retry, and offline-spool limits.
 
 ### Frontend to Service
 
@@ -873,12 +1078,14 @@ Do not skip the Tool framework by placing new Tool-specific logic into the main 
 - pagination and filters;
 - optimistic locking;
 - WebSocket reconnect and history fallback.
+- Event schema discovery, safe analytics queries, and versioned dashboard definitions.
 
 ## 11. Testing Strategy
 
 ### Frontend
 
 - unit tests for definition parsing, normalization, and validation;
+- Event Output editor tests for schema and persistence modes;
 - component tests for Tool properties and dialogs;
 - integration tests for API error and optimistic-lock flows;
 - end-to-end tests for project, labeling, training, Workflow, and deployment.
@@ -890,6 +1097,7 @@ Do not skip the Tool framework by placing new Tool-specific logic into the main 
 - migration tests;
 - API contract tests;
 - concurrent job, draft, and deployment tests.
+- Event schema validation, duplicate ingestion, retention, and `none` payload-erasure tests.
 
 ### AI Worker
 
@@ -907,6 +1115,7 @@ Do not skip the Tool framework by placing new Tool-specific logic into the main 
 - multi-deployment isolation tests;
 - Camera binding and reconnect tests;
 - process supervision and cleanup tests.
+- Event envelope, retry, acknowledgement, offline-spool, and overflow-policy tests.
 
 ### System
 
@@ -1037,7 +1246,34 @@ Completed by 2026-07-27:
 - Workflow editor, notebook, Tool nodes, Packages, Camera, and deployment UI;
 - Python package admin registry and settings UI;
 - Edge Runtime Manager foundation;
-- initial Workflow clean-code refactor.
+- initial Workflow clean-code refactor;
+- backend static Tool Registry (initially nine tool manifests) with generic frontend palette/snippet consumption, ahead of where Phase 5 status previously indicated (metadata only, no runtime execution yet).
+
+Completed on 2026-07-28:
+
+- added an idempotent local-development seed containing one active mock project, five online Edge devices, and five connected cameras per Edge (25 cameras total);
+- wired the seed into the local PostgreSQL Compose initialization and documented how to apply it to an existing local database;
+- verified Docker Compose configuration rendering and SQL/diff structure; live database execution was not available because the Docker socket was inaccessible in the current environment.
+- replaced the admin-facing Mimic AI SCADA route with `/index/monitoring`, titled Project & Edge Monitoring, and connected it to the authenticated `/v1/admin/edges` fleet endpoint;
+- added automatic Project → Edge → Camera graph generation, draggable persisted layout, resizable project Zone panels, refresh/error/loading states, controls, and a minimap. The obsolete `/index/scada-ai` page and its factory-map view were removed; the training editor now renders its run preview locally without importing the removed page.
+- fixed the camera soft-delete schema contract used by fleet monitoring by adding `cameras.deleted_at`, its matching Go domain field, and an active-camera index; local mock camera seeding now restores soft-deleted mock cameras on rerun.
+- changed the generated monitoring topology to a vertical single-line layout (`Project Server → Hardware chain → Edge → Cameras`), placing each Edge's cameras below it; admins can add/remove persisted Switch, Hub, UPS, Access Point, and Gateway accessories between the server and Edge layer.
+- superseded the generated topology after design review with a full-screen manual Big Picture editor: admins draw Project zones, infrastructure assets, and connections freely, then map Zone/Edge/Camera nodes to live backend resources; Edit and Monitor modes separate layout authoring from status viewing.
+- exposed each Edge's stable `project_key` in the admin fleet contract and added an Edge-node context menu that navigates directly from Monitoring to the mapped Project.
+- defined the Phase 13 Event-to-Dashboard architecture, delivery slices, cross-service contract boundaries, retention modes, and first vertical slice.
+- added the `EventEnvelope v1` domain contract and Event Output Tool manifest with `none`/`full_payload` persistence configuration.
+- added a dedicated Event Output property editor plus matching frontend and AI Service validation for event type, schema version, object payload schema, persistence mode, and retention.
+- verified the Event backend contract and validation with `go test ./internal/handler/http ./internal/domain`; targeted TypeScript checking reports no remaining error in the new Event editor, while existing Workflow registry/editor typing issues remain.
+- added migration `020_workflow_events.sql`, project/time and event-type indexes, optional retained payload, and expiry metadata.
+- added Edge-token-authenticated `POST /v1/edge/events` ingestion with a 1 MiB envelope limit, published-contract enforcement, payload schema checks, five-minute future clock-skew protection, and idempotent acknowledgement by `event_id`.
+- added JWT/project-authorized `GET /v1/projects/{project_key}/events` history with filtering and pagination, plus a typed frontend API client.
+- applied migration 020 to the local PostgreSQL database, rebuilt the local AI Service, and verified healthy service startup, OpenAPI registration, and the live `workflow_events` schema.
+- verified the full AI Service with `go test ./...`; Event ingestion tests cover `none`, `full_payload`, duplicate delivery, and invalid payload type. Frontend TypeScript now has no Event/Workflow Tool errors; three unrelated pre-existing errors remain in marker status, release chart formatting, and the training SCADA node icon.
+- added Edge Runtime `tools.event.emit(tool_key, payload)` and `configure_workflow()` binding so Event identity and configuration come from the published node plus immutable deployment context rather than user-authored envelope fields.
+- added an atomic, permission-restricted filesystem Event spool shared between Python Workflow processes and the Go Edge Agent, with configurable item/byte limits and reject-new overflow behavior.
+- added Go Agent Event delivery using the per-device bearer token, persisted exponential retry state, acknowledgement deletion, duplicate-ack handling, and payload-free logging/permanent-rejection cleanup.
+- exposed payload-free Event delivery health in the local Edge status API, including spool depth/bytes, retrying count, oldest Event time, last acknowledgement, and delivery error.
+- verified Edge delivery with `go test ./...`, `go vet ./...`, a standalone Edge Agent build, and four Python Event Tool tests covering envelope creation, published node binding, invalid payloads, and spool capacity.
 
 ## 16. Plan Maintenance
 
@@ -1049,4 +1285,3 @@ After each verified task:
 4. document limitations or follow-up work;
 5. update `Last updated`;
 6. preserve superseded decisions rather than silently deleting them.
-

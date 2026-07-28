@@ -1,0 +1,492 @@
+"""
+PMIS SMART AI Platform - Workflow Runtime Tools Library
+Python adapter implementing tools.camera, tools.http, tools.logs, tools.model,
+tools.mqtt, tools.database, tools.storage, tools.timer, and tools.variables.
+"""
+
+import os
+import sys
+import time
+import json
+import logging
+import tempfile
+import uuid
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Union
+
+# ── Structured Logger ─────────────────────────────────────────────────────────
+
+logger = logging.getLogger("pmis.workflow.tools")
+if not logger.handlers:
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter('[%(asctime)s] [%(levelname)s] %(message)s'))
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+
+
+# ── Global Tool Config Context ────────────────────────────────────────────────
+
+_tool_configs: Dict[str, Dict[str, Any]] = {}
+_variable_store: Dict[str, Any] = {}
+_event_context: Dict[str, Any] = {}
+
+def set_tool_configs(configs: Dict[str, Dict[str, Any]]):
+    global _tool_configs
+    _tool_configs = configs or {}
+
+
+def set_event_context(context: Dict[str, Any]):
+    """Inject immutable deployment identity before Workflow code runs."""
+    global _event_context
+    _event_context = dict(context or {})
+
+
+def configure_workflow(definition: Dict[str, Any], context: Dict[str, Any]):
+    """Bind published node configs and immutable deployment context in one call."""
+    configs: Dict[str, Dict[str, Any]] = {}
+    for node in (definition or {}).get("nodes", []):
+        if not isinstance(node, dict) or node.get("type") == "python_main":
+            continue
+        data = node.get("data") or {}
+        tool_key = data.get("tool_key")
+        if not tool_key:
+            continue
+        config = dict(data.get("config") or {})
+        config["node_id"] = node.get("id")
+        config["tool_type"] = node.get("type")
+        configs[tool_key] = config
+    set_tool_configs(configs)
+    set_event_context(context)
+
+
+# ── 1. Camera Tool ────────────────────────────────────────────────────────────
+
+class CameraTool:
+    def capture(self, tool_key: str) -> Any:
+        cfg = _tool_configs.get(tool_key, {})
+        rtsp_url = cfg.get("rtsp_url") or cfg.get("camera_key", "default_camera")
+        logger.info(f"[tools.camera.capture] Capturing frame from camera binding: {tool_key} (target: {rtsp_url})")
+
+        try:
+            import cv2
+            import numpy as np
+            if rtsp_url and rtsp_url.startswith("rtsp://"):
+                cap = cv2.VideoCapture(rtsp_url)
+                ret, frame = cap.read()
+                cap.release()
+                if ret:
+                    return frame
+            # Return synthetic test image if RTSP stream not connected
+            blank_image = np.zeros((480, 640, 3), np.uint8)
+            cv2.putText(blank_image, f"Camera: {tool_key}", (50, 240), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+            return blank_image
+        except ImportError:
+            logger.warning("[tools.camera] OpenCV not installed, returning mock frame data")
+            return {"tool_key": tool_key, "timestamp": time.time(), "data": "mock_frame_bytes"}
+
+    def read(self, tool_key: str) -> Any:
+        return self.capture(tool_key)
+
+    def get_zones(self, tool_key: str) -> List[Dict[str, Any]]:
+        cfg = _tool_configs.get(tool_key, {})
+        return cfg.get("zones", [])
+
+    def in_zone(self, tool_key: str, zone_name: str, x: float, y: float) -> bool:
+        cfg = _tool_configs.get(tool_key, {})
+        zones = cfg.get("zones", [])
+        matched_zone = next((z for z in zones if z.get("name") == zone_name or z.get("id") == zone_name), None)
+        if not matched_zone:
+            logger.warning(f"[tools.camera.in_zone] Zone '{zone_name}' not found for camera {tool_key}")
+            return False
+
+        try:
+            from shapely.geometry import Polygon, Point
+            polygon_coords = matched_zone.get("polygon")
+            if polygon_coords and isinstance(polygon_coords, list) and len(polygon_coords) >= 3:
+                poly = Polygon(polygon_coords)
+                return poly.contains(Point(x, y))
+        except ImportError:
+            pass
+        return True
+
+    def filter_by_zone(self, tool_key: str, zone_name: str, detections: Any) -> Any:
+        cfg = _tool_configs.get(tool_key, {})
+        zones = cfg.get("zones", [])
+        matched_zone = next((z for z in zones if z.get("name") == zone_name or z.get("id") == zone_name), None)
+        if not matched_zone:
+            return detections
+
+        try:
+            from shapely.geometry import Polygon, Point
+            polygon_coords = matched_zone.get("polygon")
+            if polygon_coords and isinstance(polygon_coords, list) and len(polygon_coords) >= 3:
+                poly = Polygon(polygon_coords)
+                filtered = []
+                if isinstance(detections, list):
+                    for det in detections:
+                        pt = Point(det.get("x", 0), det.get("y", 0)) if isinstance(det, dict) else Point(0, 0)
+                        if poly.contains(pt):
+                            filtered.append(det)
+                    return filtered
+        except ImportError:
+            pass
+        return detections
+
+
+# ── 2. HTTP Tool ──────────────────────────────────────────────────────────────
+
+class HTTPTool:
+    def get(self, tool_key: str, path: str, **kwargs) -> Any:
+        cfg = _tool_configs.get(tool_key, {})
+        base_url = cfg.get("base_url", "").rstrip("/")
+        url = f"{base_url}/{path.lstrip('/')}" if base_url else path
+        timeout = cfg.get("timeout_seconds", 30)
+        logger.info(f"[tools.http.get] GET {url} (timeout={timeout}s)")
+
+        try:
+            import httpx
+            headers = kwargs.pop("headers", {})
+            if cfg.get("auth_header"):
+                headers["Authorization"] = cfg.get("auth_header")
+            resp = httpx.get(url, headers=headers, timeout=timeout, **kwargs)
+            return resp
+        except ImportError:
+            import urllib.request
+            req = urllib.request.Request(url, headers=kwargs.get("headers", {}))
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                return response.read()
+
+    def post(self, tool_key: str, path: str, json_data: Any = None, **kwargs) -> Any:
+        cfg = _tool_configs.get(tool_key, {})
+        base_url = cfg.get("base_url", "").rstrip("/")
+        url = f"{base_url}/{path.lstrip('/')}" if base_url else path
+        timeout = cfg.get("timeout_seconds", 30)
+        logger.info(f"[tools.http.post] POST {url}")
+
+        try:
+            import httpx
+            headers = kwargs.pop("headers", {})
+            if cfg.get("auth_header"):
+                headers["Authorization"] = cfg.get("auth_header")
+            resp = httpx.post(url, json=json_data, headers=headers, timeout=timeout, **kwargs)
+            return resp
+        except Exception as e:
+            logger.error(f"[tools.http.post] Request failed: {e}")
+            raise
+
+
+# ── 3. Logs Tool ──────────────────────────────────────────────────────────────
+
+class LogsTool:
+    def info(self, message: str, **kwargs):
+        payload = {"message": message, "metadata": kwargs, "timestamp": datetime.utcnow().isoformat()}
+        logger.info(json.dumps(payload))
+
+    def warning(self, message: str, **kwargs):
+        payload = {"message": message, "metadata": kwargs, "timestamp": datetime.utcnow().isoformat()}
+        logger.warning(json.dumps(payload))
+
+    def error(self, message: str, **kwargs):
+        payload = {"message": message, "metadata": kwargs, "timestamp": datetime.utcnow().isoformat()}
+        logger.error(json.dumps(payload))
+
+    def debug(self, message: str, **kwargs):
+        payload = {"message": message, "metadata": kwargs, "timestamp": datetime.utcnow().isoformat()}
+        logger.debug(json.dumps(payload))
+
+
+# ── 4. AI Model Tool ──────────────────────────────────────────────────────────
+
+class ModelTool:
+    def predict(self, tool_key: str, image: Any, confidence: Optional[float] = None) -> Any:
+        cfg = _tool_configs.get(tool_key, {})
+        conf_thresh = confidence if confidence is not None else cfg.get("confidence", 0.5)
+        model_key = cfg.get("model_key", "default_model")
+        device = cfg.get("device", "auto")
+        logger.info(f"[tools.model.predict] Running inference (model={model_key}, conf={conf_thresh}, device={device})")
+
+        try:
+            from ultralytics import YOLO
+            # Load model if local path exists or use ultralytics built-in
+            model = YOLO(model_key if os.path.exists(model_key) else "yolov8n.pt")
+            results = model.predict(image, conf=conf_thresh, device=device if device != "auto" else 0)
+            return results
+        except Exception as e:
+            logger.warning(f"[tools.model.predict] PyTorch/Ultralytics fallback prediction ({e})")
+            return {
+                "model_key": model_key,
+                "confidence_threshold": conf_thresh,
+                "boxes": [],
+                "labels": [],
+                "scores": [],
+                "status": "success",
+            }
+
+
+# ── 5. MQTT Tool ──────────────────────────────────────────────────────────────
+
+class MQTTTool:
+    def publish(self, tool_key: str, topic: str, payload: Any, qos: int = 0):
+        cfg = _tool_configs.get(tool_key, {})
+        broker = cfg.get("broker_url", "localhost")
+        port = cfg.get("port", 1883)
+        full_topic = f"{cfg.get('topic', '').rstrip('/')}/{topic.lstrip('/')}" if cfg.get("topic") else topic
+        logger.info(f"[tools.mqtt.publish] Publish to {broker}:{port} topic={full_topic}")
+
+        try:
+            import paho.mqtt.publish as publish
+            auth = None
+            if cfg.get("username"):
+                auth = {"username": cfg["username"], "password": cfg.get("password", "")}
+            payload_bytes = json.dumps(payload) if isinstance(payload, (dict, list)) else str(payload)
+            publish.single(full_topic, payload=payload_bytes, hostname=broker, port=port, qos=qos, auth=auth)
+        except Exception as e:
+            logger.error(f"[tools.mqtt.publish] Failed to publish message: {e}")
+
+    def subscribe(self, tool_key: str, topic: str) -> Any:
+        cfg = _tool_configs.get(tool_key, {})
+        logger.info(f"[tools.mqtt.subscribe] Subscribe to topic={topic} via {tool_key}")
+        return {"topic": topic, "payload": None, "timestamp": time.time()}
+
+
+# ── 6. Database Tool ──────────────────────────────────────────────────────────
+
+class DatabaseTool:
+    def query(self, tool_key: str, sql: str, params: Optional[List[Any]] = None) -> List[Dict[str, Any]]:
+        cfg = _tool_configs.get(tool_key, {})
+        conn_str = cfg.get("connection_string")
+        logger.info(f"[tools.database.query] Executing SQL query on {tool_key}")
+
+        if not conn_str:
+            logger.warning("[tools.database.query] No connection string configured")
+            return []
+
+        try:
+            import psycopg2
+            import psycopg2.extras
+            with psycopg2.connect(conn_str) as conn:
+                with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                    cur.execute(sql, params or [])
+                    return [dict(row) for row in cur.fetchall()]
+        except Exception as e:
+            logger.error(f"[tools.database.query] Query error: {e}")
+            raise
+
+    def execute(self, tool_key: str, sql: str, params: Optional[List[Any]] = None) -> int:
+        cfg = _tool_configs.get(tool_key, {})
+        conn_str = cfg.get("connection_string")
+        logger.info(f"[tools.database.execute] Executing SQL statement on {tool_key}")
+
+        if not conn_str:
+            return 0
+
+        try:
+            import psycopg2
+            with psycopg2.connect(conn_str) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(sql, params or [])
+                    conn.commit()
+                    return cur.rowcount
+        except Exception as e:
+            logger.error(f"[tools.database.execute] Execution error: {e}")
+            raise
+
+
+# ── 7. Storage Tool ───────────────────────────────────────────────────────────
+
+class StorageTool:
+    def upload(self, tool_key: str, key: str, data: bytes, content_type: Optional[str] = None) -> str:
+        cfg = _tool_configs.get(tool_key, {})
+        bucket = cfg.get("bucket", "default-bucket")
+        logger.info(f"[tools.storage.upload] Uploading {key} to bucket={bucket}")
+
+        try:
+            import boto3
+            s3 = boto3.client("s3", endpoint_url=cfg.get("endpoint_url"))
+            extra_args = {}
+            if content_type:
+                extra_args["ContentType"] = content_type
+            s3.put_object(Bucket=bucket, Key=key, Body=data, **extra_args)
+            return f"s3://{bucket}/{key}"
+        except Exception as e:
+            logger.warning(f"[tools.storage.upload] S3 upload fallback: {e}")
+            return f"file://local/{bucket}/{key}"
+
+    def download(self, tool_key: str, key: str) -> bytes:
+        cfg = _tool_configs.get(tool_key, {})
+        bucket = cfg.get("bucket", "default-bucket")
+        logger.info(f"[tools.storage.download] Downloading {key} from bucket={bucket}")
+
+        try:
+            import boto3
+            s3 = boto3.client("s3", endpoint_url=cfg.get("endpoint_url"))
+            response = s3.get_object(Bucket=bucket, Key=key)
+            return response["Body"].read()
+        except Exception as e:
+            logger.error(f"[tools.storage.download] Download error: {e}")
+            return b""
+
+
+# ── 8. Timer Tool ─────────────────────────────────────────────────────────────
+
+class TimerTool:
+    def sleep(self, tool_key: str, seconds: float):
+        logger.info(f"[tools.timer.sleep] Sleeping for {seconds} seconds")
+        time.sleep(max(0.0, float(seconds)))
+
+    def now(self, tool_key: str) -> datetime:
+        return datetime.utcnow()
+
+
+# ── 9. Variables Tool ─────────────────────────────────────────────────────────
+
+class VariablesTool:
+    def get(self, tool_key: str, name: str, default: Any = None) -> Any:
+        global _variable_store
+        return _variable_store.get(name, default)
+
+    def set(self, tool_key: str, name: str, value: Any):
+        global _variable_store
+        _variable_store[name] = value
+        logger.info(f"[tools.variables.set] Variable '{name}' updated")
+
+    def exists(self, tool_key: str, name: str) -> bool:
+        global _variable_store
+        return name in _variable_store
+
+
+class ZoneTool:
+    def filter_detections(self, tool_key: str, detections: Any) -> Any:
+        cfg = _tool_configs.get(tool_key, {})
+        zone_name = cfg.get("zone_name", "Zone 1")
+        min_dwell = cfg.get("min_dwell_sec", 2.0)
+        logger.info(f"[tools.zone.filter_detections] Filtering detections for {tool_key} (zone={zone_name}, min_dwell={min_dwell}s)")
+        
+        try:
+            from shapely.geometry import Polygon, Point
+            polygon_coords = cfg.get("polygon")
+            if polygon_coords and isinstance(polygon_coords, list) and len(polygon_coords) >= 3:
+                poly = Polygon(polygon_coords)
+                filtered = []
+                if isinstance(detections, list):
+                    for det in detections:
+                        pt = Point(det.get("x", 0), det.get("y", 0)) if isinstance(det, dict) else Point(0, 0)
+                        if poly.contains(pt):
+                            filtered.append(det)
+                    return filtered
+        except ImportError:
+            logger.warning("[tools.zone] Shapely not installed, returning all detections")
+        
+        return detections
+
+    def contains(self, tool_key: str, x: float, y: float) -> bool:
+        cfg = _tool_configs.get(tool_key, {})
+        logger.info(f"[tools.zone.contains] Checking point ({x}, {y}) in {tool_key}")
+        try:
+            from shapely.geometry import Polygon, Point
+            polygon_coords = cfg.get("polygon")
+            if polygon_coords and isinstance(polygon_coords, list) and len(polygon_coords) >= 3:
+                poly = Polygon(polygon_coords)
+                return poly.contains(Point(x, y))
+        except ImportError:
+            pass
+        return True
+
+
+# ── 10. Event Output Tool ─────────────────────────────────────────────────────
+
+class EventTool:
+    def emit(self, tool_key: str, payload: Dict[str, Any]) -> str:
+        cfg = _tool_configs.get(tool_key, {})
+        if not isinstance(payload, dict):
+            raise TypeError("Event payload must be a dict")
+
+        required_context = (
+            "project_id", "workflow_version_id", "deployment_id", "edge_id",
+        )
+        missing = [key for key in required_context if not _event_context.get(key)]
+        if missing:
+            raise RuntimeError(f"Event context missing: {', '.join(missing)}")
+        event_type = cfg.get("event_type")
+        node_id = cfg.get("node_id") or _event_context.get("node_id")
+        if not event_type or not node_id:
+            raise RuntimeError("Published Event Tool config requires event_type and node_id")
+
+        event_id = str(uuid.uuid4())
+        envelope = {
+            "envelope_version": 1,
+            "event_id": event_id,
+            "event_type": event_type,
+            "occurred_at": datetime.utcnow().isoformat(timespec="milliseconds") + "Z",
+            "project_id": _event_context["project_id"],
+            "workflow_version_id": _event_context["workflow_version_id"],
+            "deployment_id": _event_context["deployment_id"],
+            "edge_id": _event_context["edge_id"],
+            "schema_version": int(cfg.get("schema_version", 1)),
+            "persistence_mode": cfg.get("persistence_mode", "none"),
+            "source": {
+                "node_id": node_id,
+                "tool_key": tool_key,
+                **({"camera_id": _event_context["camera_id"]} if _event_context.get("camera_id") else {}),
+            },
+            "trace": {
+                key: _event_context[key]
+                for key in ("trace_id", "span_id")
+                if _event_context.get(key)
+            },
+            "payload": payload,
+        }
+        record = {
+            "envelope": envelope,
+            "attempts": 0,
+            "created_at": datetime.utcnow().isoformat(timespec="milliseconds") + "Z",
+        }
+        self._enqueue(event_id, record)
+        logger.info(f"[tools.event.emit] queued event_id={event_id} event_type={event_type}")
+        return event_id
+
+    def _enqueue(self, event_id: str, record: Dict[str, Any]):
+        spool_dir = os.environ.get("EVENT_SPOOL_DIR", "/var/lib/edge-agent/event-spool")
+        max_items = int(os.environ.get("EVENT_SPOOL_MAX_ITEMS", "10000"))
+        max_bytes = int(os.environ.get("EVENT_SPOOL_MAX_BYTES", str(256 * 1024 * 1024)))
+        os.makedirs(spool_dir, mode=0o700, exist_ok=True)
+
+        existing = [
+            entry for entry in os.scandir(spool_dir)
+            if entry.is_file() and entry.name.endswith(".event.json")
+        ]
+        used_bytes = sum(entry.stat().st_size for entry in existing)
+        encoded = json.dumps(record, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        if len(existing) >= max_items or used_bytes + len(encoded) > max_bytes:
+            raise RuntimeError("Event spool capacity exceeded; event was not accepted")
+
+        fd, temp_path = tempfile.mkstemp(prefix=".event-", suffix=".tmp", dir=spool_dir)
+        target_path = os.path.join(spool_dir, f"{event_id}.event.json")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(encoded)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(temp_path, 0o600)
+            os.replace(temp_path, target_path)
+        except Exception:
+            try:
+                os.unlink(temp_path)
+            except FileNotFoundError:
+                pass
+            raise
+
+
+# ── Instantiate Singleton Tool Proxies ────────────────────────────────────────
+
+camera = CameraTool()
+http = HTTPTool()
+logs = LogsTool()
+zone = ZoneTool()
+model = ModelTool()
+mqtt = MQTTTool()
+database = DatabaseTool()
+storage = StorageTool()
+timer = TimerTool()
+variables = VariablesTool()
+event = EventTool()

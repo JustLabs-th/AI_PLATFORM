@@ -15,6 +15,7 @@ type RuntimeState struct {
 	LastError     string
 	ModelVersion  int
 	Cameras       []CameraStatus
+	EventDelivery EventDeliveryStatus
 }
 
 // global singleton
@@ -41,11 +42,30 @@ func (s *RuntimeState) SetError(err string) {
 }
 
 type StatusSnapshot struct {
-	HeartbeatOK   bool           `json:"heartbeat_ok"`
-	LastHeartbeat *time.Time     `json:"last_heartbeat,omitempty"`
-	LastError     string         `json:"last_error,omitempty"`
-	ModelVersion  int            `json:"model_version"`
-	Cameras       []CameraStatus `json:"cameras"`
+	HeartbeatOK   bool                `json:"heartbeat_ok"`
+	LastHeartbeat *time.Time          `json:"last_heartbeat,omitempty"`
+	LastError     string              `json:"last_error,omitempty"`
+	ModelVersion  int                 `json:"model_version"`
+	Cameras       []CameraStatus      `json:"cameras"`
+	EventDelivery EventDeliveryStatus `json:"event_delivery"`
+}
+
+type EventDeliveryStatus struct {
+	SpoolDepth       int        `json:"spool_depth"`
+	SpoolBytes       int64      `json:"spool_bytes"`
+	Retrying         int        `json:"retrying"`
+	OldestOccurredAt *time.Time `json:"oldest_occurred_at,omitempty"`
+	LastAckAt        *time.Time `json:"last_ack_at,omitempty"`
+	LastError        string     `json:"last_error,omitempty"`
+}
+
+func (s *RuntimeState) SetEventDelivery(status EventDeliveryStatus) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if status.LastAckAt == nil {
+		status.LastAckAt = s.EventDelivery.LastAckAt
+	}
+	s.EventDelivery = status
 }
 
 func (s *RuntimeState) Snapshot() StatusSnapshot {
@@ -59,5 +79,6 @@ func (s *RuntimeState) Snapshot() StatusSnapshot {
 		LastError:     s.LastError,
 		ModelVersion:  s.ModelVersion,
 		Cameras:       cams,
+		EventDelivery: s.EventDelivery,
 	}
 }

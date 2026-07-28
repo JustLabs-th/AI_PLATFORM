@@ -4,7 +4,7 @@
 
 This workspace contains the PMIS SMART AI platform repositories:
 
-- `PMIS-SMART-AI-SRT`: Next.js frontend;
+- `frontend`: Next.js frontend;
 - `ai-service`: backend API and workflow control plane;
 - `ai-worker`: GPU training and prediction worker;
 - `edge-agent`: Edge device agent and workflow runtime.
@@ -28,8 +28,8 @@ Before starting implementation:
 - Frontend and backend are separate applications.
 - The AI backend is reached through the configured gateway. The current environment uses `192.168.89.15`; do not remove or replace this address unless explicitly requested.
 - Do not add Next.js internal API routes for AI-service operations.
-- Browser requests to the AI backend must use the shared authenticated client in `PMIS-SMART-AI-SRT/lib/aiAuth.ts`.
-- Domain-specific frontend API paths, payloads, response unwrapping, and types belong in a dedicated API module such as `PMIS-SMART-AI-SRT/lib/workflowApi.ts`.
+- Browser requests to the AI backend must use the shared authenticated client in `frontend/lib/aiAuth.ts`.
+- Domain-specific frontend API paths, payloads, response unwrapping, and types belong in a dedicated API module such as `frontend/lib/workflowApi.ts`.
 - UI components must not construct authorization headers or implement token refresh.
 - WebSocket authentication from a browser uses the JWT query parameter when custom headers are unavailable.
 - Edge credentials and service tokens must never be exposed to browser code.
@@ -115,7 +115,7 @@ Do not duplicate fetch wrappers inside individual components.
 Frontend Workflow code belongs under:
 
 ```text
-PMIS-SMART-AI-SRT/components/workflow/
+frontend/components/workflow/
   types.ts
   definition.ts
   WorkflowNodes.tsx
@@ -127,7 +127,7 @@ PMIS-SMART-AI-SRT/components/workflow/
   deployment/
 ```
 
-Workflow frontend API operations belong in `PMIS-SMART-AI-SRT/lib/workflowApi.ts`.
+Workflow frontend API operations belong in `frontend/lib/workflowApi.ts`.
 
 ### Workflow Definition
 
@@ -135,7 +135,7 @@ Workflow frontend API operations belong in `PMIS-SMART-AI-SRT/lib/workflowApi.ts
 - A published version is immutable.
 - Runtime packages are stored under `definition.runtime`.
 - Published runtime dependencies are resolved and locked by the backend.
-- Definition parsing and migration must be centralized in `PMIS-SMART-AI-SRT/components/workflow/definition.ts`.
+- Definition parsing and migration must be centralized in `frontend/components/workflow/definition.ts`.
 - Do not read raw `draft_json` throughout UI components.
 
 ### Tool Nodes
@@ -227,7 +227,7 @@ A change is complete only when:
 ## Development Commands
 
 ```bash
-cd PMIS-SMART-AI-SRT
+cd frontend
 npm run dev
 npx tsc --noEmit
 npm run build

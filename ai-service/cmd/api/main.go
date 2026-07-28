@@ -6,10 +6,11 @@ import (
 	"ai-service/internal/repository"
 	authuc "ai-service/internal/usecase/auth"
 	edgeuc "ai-service/internal/usecase/edge"
+	eventuc "ai-service/internal/usecase/event"
 	mediauc "ai-service/internal/usecase/media"
 	modeluc "ai-service/internal/usecase/model"
-	projectuc "ai-service/internal/usecase/project"
 	packageuc "ai-service/internal/usecase/packages"
+	projectuc "ai-service/internal/usecase/project"
 	workflowuc "ai-service/internal/usecase/workflow"
 	"ai-service/pkg/jwt"
 	apimiddleware "ai-service/pkg/middleware"
@@ -59,6 +60,7 @@ func main() {
 	modelRepo := repository.NewPostgresModelRepo(db)
 	workflowRepo := repository.NewPostgresWorkflowRepo(db)
 	packageRepo := repository.NewPostgresPackageRepo(db)
+	eventRepo := repository.NewPostgresEventRepo(db)
 
 	// usecases
 	authUC := authuc.New(authRepo, deptRepo, jwtManager)
@@ -68,6 +70,7 @@ func main() {
 	modelUC := modeluc.New(modelRepo)
 	workflowUC := workflowuc.New(workflowRepo)
 	pkgUC := packageuc.New(packageRepo)
+	eventUC := eventuc.New(eventRepo, workflowRepo)
 
 	// router
 	router := chi.NewMux()
@@ -121,6 +124,7 @@ func main() {
 	workerH.RegisterImportRoute(router)
 	httphandler.NewEdgeHandler(router, edgeUC, modelUC, mediaUC, projectUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
 	httphandler.NewWorkflowHandler(api, router, workflowUC, projectUC, edgeUC, pkgUC)
+	httphandler.NewEventHandler(api, router, eventUC, projectUC, edgeUC)
 
 	router.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 		if err := db.Ping(); err != nil {

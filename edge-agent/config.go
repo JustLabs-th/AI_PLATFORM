@@ -35,6 +35,7 @@ type Config struct {
 	PythonExecutable   string
 	PythonVersion      string
 	PackageIndexURL    string
+	EventSpoolDir      string
 	ConfigFile         string
 
 	HeartbeatDuration time.Duration
@@ -101,6 +102,7 @@ func loadConfig() *Config {
 		PythonExecutable:   getEnv("PYTHON_EXECUTABLE", "python3"),
 		PythonVersion:      getEnv("PYTHON_VERSION", "3.12"),
 		PackageIndexURL:    getEnv("PACKAGE_INDEX_URL", ""),
+		EventSpoolDir:      getEnv("EVENT_SPOOL_DIR", "/var/lib/edge-agent/event-spool"),
 		RegistrationSecret: os.Getenv("REGISTRATION_SECRET"),
 		HeartbeatDuration:  time.Duration(fc.HeartbeatInterval) * time.Second,
 	}

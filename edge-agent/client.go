@@ -103,6 +103,54 @@ type UploadImageResponse struct {
 	Data map[string]any `json:"data"`
 }
 
+type EventSource struct {
+	NodeID   string  `json:"node_id"`
+	ToolKey  string  `json:"tool_key"`
+	CameraID *string `json:"camera_id,omitempty"`
+}
+
+type EventTrace struct {
+	TraceID string `json:"trace_id,omitempty"`
+	SpanID  string `json:"span_id,omitempty"`
+}
+
+type EventEnvelope struct {
+	EnvelopeVersion   int             `json:"envelope_version"`
+	EventID           string          `json:"event_id"`
+	EventType         string          `json:"event_type"`
+	OccurredAt        time.Time       `json:"occurred_at"`
+	ProjectID         string          `json:"project_id"`
+	WorkflowVersionID string          `json:"workflow_version_id"`
+	DeploymentID      string          `json:"deployment_id"`
+	EdgeID            string          `json:"edge_id"`
+	SchemaVersion     int             `json:"schema_version"`
+	PersistenceMode   string          `json:"persistence_mode,omitempty"`
+	Source            EventSource     `json:"source"`
+	Trace             EventTrace      `json:"trace,omitempty"`
+	Payload           json.RawMessage `json:"payload"`
+}
+
+type EventIngestResult struct {
+	EventID         string `json:"event_id"`
+	Accepted        bool   `json:"accepted"`
+	Duplicate       bool   `json:"duplicate"`
+	PersistenceMode string `json:"persistence_mode"`
+	PayloadRetained bool   `json:"payload_retained"`
+}
+
+type EventIngestResponse struct {
+	Data EventIngestResult `json:"data"`
+}
+
+type HTTPError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("HTTP %d: %s", e.StatusCode, e.Message)
+}
+
 // ── API calls ─────────────────────────────────────────────────────────────────
 
 // Register calls POST /v1/edge/register using the REGISTRATION_SECRET.
@@ -161,6 +209,15 @@ func (c *Client) UploadImage(cfg *Config, datasetID, filename string, fileBytes 
 	return resp.Data, nil
 }
 
+// IngestEvent delivers one durable spool record using the per-edge API token.
+func (c *Client) IngestEvent(cfg *Config, envelope EventEnvelope) (*EventIngestResult, error) {
+	var resp EventIngestResponse
+	if err := c.post("/v1/edge/events", cfg.APIToken, envelope, &resp); err != nil {
+		return nil, err
+	}
+	return &resp.Data, nil
+}
+
 // ── internal ──────────────────────────────────────────────────────────────────
 
 func (c *Client) post(path, bearerToken string, body, out any) error {
@@ -184,7 +241,7 @@ func (c *Client) post(path, bearerToken string, body, out any) error {
 	if resp.StatusCode >= 400 {
 		var errBody map[string]string
 		json.NewDecoder(resp.Body).Decode(&errBody)
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, errBody["error"])
+		return &HTTPError{StatusCode: resp.StatusCode, Message: errBody["error"]}
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }

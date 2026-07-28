@@ -103,10 +103,11 @@ func (r *postgresEdgeRepo) ListAllEdgesWithDetails(ctx context.Context, limit in
 	type edgeRow struct {
 		domain.Edge
 		ProjectName string `db:"project_name"`
+		ProjectKey  string `db:"project_key"`
 	}
 	var rows []edgeRow
 	err := r.db.SelectContext(ctx, &rows, `
-		SELECT e.*, p.name AS project_name
+		SELECT e.*, p.name AS project_name, p.project_key AS project_key
 		FROM edges e
 		JOIN projects p ON p.id = e.project_id
 		WHERE e.deleted_at IS NULL
@@ -146,6 +147,7 @@ func (r *postgresEdgeRepo) ListAllEdgesWithDetails(ctx context.Context, limit in
 			Edge:        row.Edge,
 			Cameras:     camByEdge[row.ID],
 			ProjectName: row.ProjectName,
+			ProjectKey:  row.ProjectKey,
 		}
 		if result[i].Cameras == nil {
 			result[i].Cameras = []domain.Camera{}
