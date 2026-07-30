@@ -7,15 +7,32 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
 
 var ErrNotFound = errors.New("package not found")
 var ErrPackageNotAllowed = errors.New("package is not on the allowlist")
+var ErrPyPIPackageNotFound = errors.New("package/version not found on PyPI")
+var ErrNoWheelAvailable = errors.New("no prebuilt wheel file available for this package/version")
+
+// pypiBaseURL is a package-level var so tests can point it at a local
+// httptest.Server instead of the real network.
+var pypiBaseURL = "https://pypi.org"
+
+// pypiTrustedFileHost is the only host FetchPackageFromPyPI will ever issue
+// a second (file download) request to, regardless of what a JSON response
+// claims a file's URL is — the package name itself is already admin-curated
+// (must pre-exist and be allowed in the registry), but the actual bytes
+// this backend fetches and serves to Edges should never be sourced from
+// wherever an external API response happens to point.
+const pypiTrustedFileHost = "files.pythonhosted.org"
 
 type UseCase struct {
 	repo    repository.PackageRepository
@@ -145,6 +162,116 @@ func (uc *UseCase) UploadPackageFile(ctx context.Context, packageName, filename 
 		return nil, err
 	}
 	return f, nil
+}
+
+// pypiFileEntry mirrors the relevant fields of one entry in PyPI JSON API's
+// "urls" array (https://warehouse.pypa.io/api-reference/json.html).
+type pypiFileEntry struct {
+	Filename    string `json:"filename"`
+	URL         string `json:"url"`
+	Size        int64  `json:"size"`
+	PackageType string `json:"packagetype"`
+	Digests     struct {
+		SHA256 string `json:"sha256"`
+	} `json:"digests"`
+}
+
+type pypiReleaseResponse struct {
+	URLs []pypiFileEntry `json:"urls"`
+}
+
+// FetchPackageFromPyPI downloads every prebuilt wheel file PyPI has for
+// packageName/version (empty version = latest) and stores each exactly the
+// way a manual upload would. ai-service (unlike an Edge) has real public
+// internet access, so this saves an admin from manually downloading a wheel
+// to their own machine first. Same allowlist gate as UploadPackageFile.
+func (uc *UseCase) FetchPackageFromPyPI(ctx context.Context, packageName, version, uploadedBy string) ([]*domain.PythonPackageFile, error) {
+	pkg, err := uc.repo.GetPackage(ctx, packageName)
+	if err != nil {
+		return nil, err
+	}
+	if pkg == nil {
+		return nil, ErrNotFound
+	}
+	if !pkg.Allowed {
+		return nil, ErrPackageNotAllowed
+	}
+
+	pypiPath := fmt.Sprintf("/pypi/%s/json", url.PathEscape(pkg.Name))
+	if version != "" {
+		pypiPath = fmt.Sprintf("/pypi/%s/%s/json", url.PathEscape(pkg.Name), url.PathEscape(version))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pypiBaseURL+pypiPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("contact PyPI: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, ErrPyPIPackageNotFound
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("PyPI returned status %d", resp.StatusCode)
+	}
+	var release pypiReleaseResponse
+	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
+		return nil, fmt.Errorf("parse PyPI response: %w", err)
+	}
+
+	var wheels []pypiFileEntry
+	for _, f := range release.URLs {
+		if f.PackageType == "bdist_wheel" {
+			wheels = append(wheels, f)
+		}
+	}
+	if len(wheels) == 0 {
+		return nil, ErrNoWheelAvailable
+	}
+
+	var stored []*domain.PythonPackageFile
+	for _, wheel := range wheels {
+		parsed, err := url.Parse(wheel.URL)
+		if err != nil || parsed.Host != pypiTrustedFileHost {
+			return stored, fmt.Errorf("refusing to fetch %s from untrusted host %q", wheel.Filename, parsed.Host)
+		}
+
+		fileReq, err := http.NewRequestWithContext(ctx, http.MethodGet, wheel.URL, nil)
+		if err != nil {
+			return stored, err
+		}
+		fileResp, err := http.DefaultClient.Do(fileReq)
+		if err != nil {
+			return stored, fmt.Errorf("download %s: %w", wheel.Filename, err)
+		}
+		if fileResp.StatusCode != http.StatusOK {
+			fileResp.Body.Close()
+			return stored, fmt.Errorf("download %s: status %d", wheel.Filename, fileResp.StatusCode)
+		}
+
+		storageKey := fmt.Sprintf("packages/%s/%s", normPkgNameForStorage(pkg.Name), wheel.Filename)
+		uploadErr := uc.storage.Upload(ctx, storageKey, "application/octet-stream", wheel.Size, fileResp.Body)
+		fileResp.Body.Close()
+		if uploadErr != nil {
+			return stored, fmt.Errorf("store %s: %w", wheel.Filename, uploadErr)
+		}
+
+		f := &domain.PythonPackageFile{
+			PackageName: pkg.Name,
+			Filename:    wheel.Filename,
+			StorageKey:  storageKey,
+			SizeBytes:   wheel.Size,
+			SHA256:      wheel.Digests.SHA256,
+			UploadedBy:  uploadedBy,
+		}
+		if err := uc.repo.CreatePackageFile(ctx, f); err != nil {
+			return stored, err
+		}
+		stored = append(stored, f)
+	}
+	return stored, nil
 }
 
 // DeletePackageFile removes the DB row and best-effort deletes the backing

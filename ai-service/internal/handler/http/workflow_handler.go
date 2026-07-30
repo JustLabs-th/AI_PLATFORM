@@ -1212,6 +1212,15 @@ func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.
 		Tags:        []string{"Admin: Packages"},
 		Middlewares: huma.Middlewares{requireAuth},
 	}, h.adminDeletePackageFile)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "admin-fetch-python-package-from-pypi",
+		Method:      http.MethodPost,
+		Path:        "/v1/admin/python-packages/{package_name}/fetch",
+		Summary:     "Fetch prebuilt wheel file(s) for a package directly from PyPI",
+		Tags:        []string{"Admin: Packages"},
+		Middlewares: huma.Middlewares{requireAuth},
+	}, h.adminFetchPackageFromPyPI)
 }
 
 // allowlistSnapshot returns a copy of the live allowlist safe for concurrent reads.
@@ -2285,6 +2294,43 @@ func (h *WorkflowHandler) adminDeletePackageFile(ctx context.Context, input *str
 		return nil, huma.Error500InternalServerError("failed to delete package file")
 	}
 	return nil, nil
+}
+
+type AdminFetchPackageInput struct {
+	PackageName string `path:"package_name"`
+	Body        struct {
+		Version string `json:"version,omitempty"`
+	}
+}
+
+func (h *WorkflowHandler) adminFetchPackageFromPyPI(ctx context.Context, input *AdminFetchPackageInput) (*AdminPackageFileListOutput, error) {
+	claims, _, err := h.callerFromCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.requireManagerClaims(claims); err != nil {
+		return nil, err
+	}
+	files, err := h.packageUC.FetchPackageFromPyPI(ctx, input.PackageName, input.Body.Version, claims.UserID)
+	if err != nil {
+		switch {
+		case errors.Is(err, packageuc.ErrNotFound):
+			return nil, huma.Error404NotFound("package not found")
+		case errors.Is(err, packageuc.ErrPackageNotAllowed):
+			return nil, huma.Error422UnprocessableEntity("package is not on the allowlist")
+		case errors.Is(err, packageuc.ErrPyPIPackageNotFound):
+			return nil, huma.Error404NotFound("package/version not found on PyPI")
+		case errors.Is(err, packageuc.ErrNoWheelAvailable):
+			return nil, huma.Error422UnprocessableEntity("no prebuilt wheel file available for this package/version — build/upload one manually")
+		default:
+			return nil, huma.Error502BadGateway("failed to fetch package from PyPI: " + err.Error())
+		}
+	}
+	out := &AdminPackageFileListOutput{}
+	for _, f := range files {
+		out.Body.Data = append(out.Body.Data, *f)
+	}
+	return out, nil
 }
 
 // adminUploadPackageFile is a raw chi multipart route (huma isn't used for

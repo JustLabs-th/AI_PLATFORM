@@ -4,6 +4,8 @@ import (
 	"ai-service/internal/domain"
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -98,5 +100,77 @@ func TestDeletePackageFile_NotFoundReturnsErrNotFound(t *testing.T) {
 	uc := New(repo, nil, "test-bucket")
 	if err := uc.DeletePackageFile(context.Background(), "missing-id"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}
+
+// ── FetchPackageFromPyPI ─────────────────────────────────────────────────────
+//
+// The allowlist gates and PyPI-response validation all run before ever
+// touching *storage.S3 (nil in every test here, same constraint as
+// UploadPackageFile's tests above) — the only path that would reach storage
+// (a normal release with a matching wheel) is covered by this feature's
+// manual local end-to-end proof instead.
+
+func withPyPIServer(t *testing.T, body string, status int) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	original := pypiBaseURL
+	pypiBaseURL = srv.URL
+	t.Cleanup(func() { pypiBaseURL = original })
+}
+
+func TestFetchPackageFromPyPI_RejectsUnknownPackage(t *testing.T) {
+	repo := newFakePackageRepo()
+	uc := New(repo, nil, "test-bucket")
+	_, err := uc.FetchPackageFromPyPI(context.Background(), "does-not-exist", "", "admin")
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}
+
+func TestFetchPackageFromPyPI_RejectsNotAllowedPackage(t *testing.T) {
+	repo := newFakePackageRepo()
+	repo.packages["numpy"] = &domain.PythonPackage{Name: "numpy", Allowed: false}
+	uc := New(repo, nil, "test-bucket")
+	_, err := uc.FetchPackageFromPyPI(context.Background(), "numpy", "", "admin")
+	if !errors.Is(err, ErrPackageNotAllowed) {
+		t.Fatalf("expected ErrPackageNotAllowed, got %v", err)
+	}
+}
+
+func TestFetchPackageFromPyPI_PyPI404ReturnsErrPyPIPackageNotFound(t *testing.T) {
+	repo := newFakePackageRepo()
+	repo.packages["ghostpkg"] = &domain.PythonPackage{Name: "ghostpkg", Allowed: true}
+	withPyPIServer(t, `{"message":"Not Found"}`, http.StatusNotFound)
+	uc := New(repo, nil, "test-bucket")
+	_, err := uc.FetchPackageFromPyPI(context.Background(), "ghostpkg", "", "admin")
+	if !errors.Is(err, ErrPyPIPackageNotFound) {
+		t.Fatalf("expected ErrPyPIPackageNotFound, got %v", err)
+	}
+}
+
+func TestFetchPackageFromPyPI_SdistOnlyReturnsErrNoWheelAvailable(t *testing.T) {
+	repo := newFakePackageRepo()
+	repo.packages["somepkg"] = &domain.PythonPackage{Name: "somepkg", Allowed: true}
+	withPyPIServer(t, `{"urls":[{"filename":"somepkg-1.0.tar.gz","url":"https://files.pythonhosted.org/somepkg-1.0.tar.gz","size":100,"packagetype":"sdist","digests":{"sha256":"abc"}}]}`, http.StatusOK)
+	uc := New(repo, nil, "test-bucket")
+	_, err := uc.FetchPackageFromPyPI(context.Background(), "somepkg", "", "admin")
+	if !errors.Is(err, ErrNoWheelAvailable) {
+		t.Fatalf("expected ErrNoWheelAvailable, got %v", err)
+	}
+}
+
+func TestFetchPackageFromPyPI_RejectsUntrustedFileHost(t *testing.T) {
+	repo := newFakePackageRepo()
+	repo.packages["somepkg"] = &domain.PythonPackage{Name: "somepkg", Allowed: true}
+	withPyPIServer(t, `{"urls":[{"filename":"somepkg-1.0-py3-none-any.whl","url":"https://evil.example.com/somepkg-1.0-py3-none-any.whl","size":100,"packagetype":"bdist_wheel","digests":{"sha256":"abc"}}]}`, http.StatusOK)
+	uc := New(repo, nil, "test-bucket")
+	_, err := uc.FetchPackageFromPyPI(context.Background(), "somepkg", "", "admin")
+	if err == nil {
+		t.Fatal("expected an error rejecting the untrusted file host, got nil")
 	}
 }
