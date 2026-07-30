@@ -2222,9 +2222,48 @@ duration; stable error code; redacted error message; core resource metrics.
     (`npm run build` included) completed in 77s. Also live-verified `-Component frontend`'s dry-run
     end to end (build + generated push/deploy commands) against the confirmed-real production host
     (`192.168.89.10`, see the internal-package-index entry above for how that was confirmed).
-  - **Known limitation:** the frontend has not yet actually been deployed to production this session
-    (only dry-run verified) — the fix makes it possible again, but the actual production frontend
-    redeploy is a separate, not-yet-taken action.
+  - **Deployed to production, same day.** `-Component frontend -Execute`: built/pushed
+    `192.168.89.12:5000/sumitomorubber_thailand/ai-frontend:0.1.0`, recreated container
+    `jmadmin-frontend-1` on `192.168.89.10` in place. Verified via the real gateway:
+    `GET https://192.168.89.15/` health-checked by the deploy script itself, and
+    `GET https://192.168.89.15/index/admin/python-packages` (the page carrying this session's new
+    upload/fetch-from-PyPI UI) returns `200`. `deploy/deploy.ps1 -Component all` now includes
+    `frontend` again.
+  - **Local dev-server casualty (self-inflicted, fixed):** the `node_modules` delete-and-reinstall
+    above ran in the same `frontend/` directory the user's own `npm run dev` (port 6789) was actively
+    running from, killing that process. Restarted it (`npm run dev` again, confirmed listening on
+    `:6789`) — flagged directly to the user rather than silently working around it, since this could
+    easily have gone unnoticed as "my dev server just stopped working."
+
+- **`edge-agent` deployed to a real Jetson device (2026-07-30, same day), the `traffic-stop`
+  project's Edge — first edge-agent deploy this session.** Built via
+  `deploy/deploy.ps1 -Component edge-agent -Version 1.0.0` (`linux/arm64`, matches this codebase's
+  documented edge_agent version in `platform-version.yaml`). Unlike `ai-service`/`frontend`,
+  edge-agent deployment is a manual binary install (`deploy/README.md`'s own documented steps) — no
+  Docker container, no automated remote step in `deploy.ps1` beyond producing the artifact + its
+  sha256.
+  - **Target device confirmed, not guessed:** the user first named the wrong host twice (the GPU
+    worker at `192.168.89.14`, then an unconfirmed `192.168.50.1`) before landing on the real
+    answer — a Jetson connected over USB. Both wrong guesses were flagged and rejected before any
+    remote action was taken; the real device was found by recognizing `192.168.55.1:9090` (standard
+    NVIDIA Jetson USB Device Mode subnet, port 9090 being edge-agent's own status server) from a
+    `netstat` connection observed earlier in the session, then confirming it was still reachable
+    (`ping`, then `Test-NetConnection` for SSH port 22) before asking for credentials.
+  - **Install steps, mirroring `deploy/README.md` exactly:** confirmed `uname -m` = `aarch64` (matches
+    the built artifact) and that `edge-agent.service` was an actively-running, real production
+    service (systemd, 1+ day uptime, real `config.json`/`token`/`models` under
+    `/var/lib/edge-agent`) before touching anything; uploaded the new binary via SFTP to `/tmp`;
+    verified its sha256 remotely matched the local build output exactly; backed up the running binary
+    to `/usr/local/bin/edge-agent.previous`; installed the new one; `systemctl restart edge-agent`.
+  - **Security note on how this was done:** SSH/sudo password (user-provided, "admin") was only ever
+    passed through paramiko's stdin pipe to remote `sudo -S -p ""` — never interpolated into a
+    command string, never written to a file, never printed in any tool output.
+  - **Verification:** `systemctl is-active edge-agent` → `active`; `sha256sum
+    /usr/local/bin/edge-agent` on-device matches the build output; the device's own status API
+    (`GET http://localhost:9090/api/status`) reports `heartbeat_ok: true`, both configured cameras
+    (`cam1`, `cam2`) `status: "ok"`, and an empty event-delivery retry backlog — confirming the new
+    binary is not just running but fully healthy against real cameras. Rollback path documented and
+    left in place (`edge-agent.previous`) but not exercised (no failure occurred).
 
 ---
 
