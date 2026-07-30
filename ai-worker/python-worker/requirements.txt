@@ -3,7 +3,7 @@
 # numpy, Pillow, pyyaml, requests, opencv-python
 
 # Augmentation support for augment_detect job
-albumentations>=1.3.0
+albumentations>=2.0.8
 
 # Pre-install ONNX export deps so ultralytics doesn't auto-install during a job
 onnx>=1.14
