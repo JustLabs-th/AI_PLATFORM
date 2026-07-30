@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Alert, MenuItem, Stack, TextField, Typography } from '@mui/material';
+import { Alert, FormControlLabel, MenuItem, Stack, Switch, TextField, Typography } from '@mui/material';
 import { ToolPropertyEditorProps } from './types';
 import { workflowApi, type ProjectModelVersion } from '@/lib/workflowApi';
 
@@ -81,17 +81,46 @@ export const ModelToolProperties: React.FC<ToolPropertyEditorProps> = ({
       />
 
       <TextField
-        select
         size="small"
-        label="Execution Device"
-        value={safeConfig.device || 'auto'}
-        onChange={(e) => setField('device', e.target.value)}
-        helperText="Target acceleration hardware on Edge"
-      >
-        <MenuItem value="auto">Auto (Prefer CUDA GPU, fallback to CPU)</MenuItem>
-        <MenuItem value="cuda:0">CUDA GPU 0</MenuItem>
-        <MenuItem value="cpu">CPU Only</MenuItem>
-      </TextField>
+        label="IoU Threshold"
+        type="number"
+        value={safeConfig.iou ?? 0.45}
+        onChange={(e) => {
+          const val = Math.max(0.01, Math.min(1.0, Number(e.target.value) || 0.45));
+          setField('iou', val);
+        }}
+        inputProps={{ min: 0.01, max: 1.0, step: 0.05 }}
+        helperText="NMS overlap threshold — lower values remove more duplicate/overlapping boxes"
+      />
+
+      <TextField
+        size="small"
+        label="Max Detections"
+        type="number"
+        value={safeConfig.max_det ?? 300}
+        onChange={(e) => {
+          const val = Math.max(1, Math.min(1000, Math.round(Number(e.target.value)) || 300));
+          setField('max_det', val);
+        }}
+        inputProps={{ min: 1, max: 1000, step: 1 }}
+        helperText="Maximum number of detections kept per frame"
+      />
+
+      <FormControlLabel
+        control={
+          <Switch
+            checked={Boolean(safeConfig.track)}
+            onChange={(e) => setField('track', e.target.checked)}
+          />
+        }
+        label="Enable Object Tracking"
+      />
+      {Boolean(safeConfig.track) && (
+        <Alert severity="info" sx={{ mt: -1 }}>
+          Each detection gets a persistent <code>track_id</code> that follows the same object across
+          frames on this node (ByteTrack), useful for counting or dwell-time logic.
+        </Alert>
+      )}
     </Stack>
   );
 };

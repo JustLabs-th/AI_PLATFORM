@@ -78,7 +78,7 @@ var toolRegistry = map[string]domain.ToolManifest{
 	},
 	"model": {
 		Type: "model", Name: "Model", Category: "AI", Version: 1, Icon: "cpu",
-		ConfigSchema: json.RawMessage(`{"type":"object","properties":{"confidence":{"type":"number","minimum":0.1,"maximum":0.95,"default":0.5}}}`),
+		ConfigSchema: json.RawMessage(`{"type":"object","properties":{"confidence":{"type":"number","minimum":0.1,"maximum":0.95,"default":0.5},"iou":{"type":"number","minimum":0.1,"maximum":0.95,"default":0.45},"max_det":{"type":"integer","minimum":1,"maximum":1000,"default":300},"track":{"type":"boolean","default":false}}}`),
 		Functions: []domain.ToolFunction{
 			{Name: "predict", Label: "Run Inference", Signature: "predict(tool_key: str, image: Image, confidence: float = None) -> DetectionResult", Snippet: `result = tools.model.predict("{{tool_key}}", frame)`},
 		},

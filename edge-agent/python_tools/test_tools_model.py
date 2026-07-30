@@ -119,6 +119,69 @@ class ModelToolTests(unittest.TestCase):
         self.assertEqual(_normalize_detections([_FakeResult(None, (100, 100), {})]), [])
         self.assertEqual(_normalize_detections([]), [])
 
+    def test_predict_passes_yolo_tunables_and_no_device_override(self):
+        # Regression: "Execution Device" config/UI was removed (a hardcoded
+        # device=0 for "auto" broke on Edges without a GPU at index 0 —
+        # ultralytics already auto-selects CUDA/CPU on its own). iou/max_det
+        # replace it as tunable YOLO inference parameters, each with a sane
+        # default when unconfigured.
+        set_tool_configs({"model_1": {"iou": 0.3, "max_det": 50}})
+        fake_yolo_module = types.ModuleType("ultralytics")
+        mock_model_instance = MagicMock()
+        mock_model_instance.predict.return_value = [_FakeResult(None, (100, 100), {})]
+        fake_yolo_module.YOLO = MagicMock(return_value=mock_model_instance)
+        with patch.dict(sys.modules, {"ultralytics": fake_yolo_module}):
+            ModelTool().predict("model_1", image=object())
+        _, kwargs = mock_model_instance.predict.call_args
+        self.assertEqual(kwargs["iou"], 0.3)
+        self.assertEqual(kwargs["max_det"], 50)
+        self.assertNotIn("device", kwargs)
+        self.assertNotIn("imgsz", kwargs)
+
+    def test_predict_defaults_yolo_tunables_when_unconfigured(self):
+        set_tool_configs({"model_1": {}})
+        fake_yolo_module = types.ModuleType("ultralytics")
+        mock_model_instance = MagicMock()
+        mock_model_instance.predict.return_value = [_FakeResult(None, (100, 100), {})]
+        fake_yolo_module.YOLO = MagicMock(return_value=mock_model_instance)
+        with patch.dict(sys.modules, {"ultralytics": fake_yolo_module}):
+            ModelTool().predict("model_1", image=object())
+        _, kwargs = mock_model_instance.predict.call_args
+        self.assertEqual(kwargs["iou"], 0.45)
+        self.assertEqual(kwargs["max_det"], 300)
+
+    def test_predict_uses_track_when_enabled_and_returns_track_id(self):
+        # track=True must call model.track() (persist=True, so the tracker
+        # keeps state across calls on the same cached model instance) instead
+        # of model.predict(), and each detection must carry the resulting
+        # boxes.id as a flat "track_id" field alongside the usual bbox fields.
+        set_tool_configs({"model_1": {"track": True}})
+        boxes = _FakeBoxes([(50.0, 25.0, 150.0, 75.0, 0, 0.9)])
+        boxes.id = [_FakeBoxes._Tensor(7)]
+        fake_result = _FakeResult(boxes, orig_shape=(100, 200), names={0: "person"})
+        fake_yolo_module = types.ModuleType("ultralytics")
+        mock_model_instance = MagicMock()
+        mock_model_instance.track.return_value = [fake_result]
+        fake_yolo_module.YOLO = MagicMock(return_value=mock_model_instance)
+        with patch.dict(sys.modules, {"ultralytics": fake_yolo_module}):
+            result = ModelTool().predict("model_1", image=object())
+        mock_model_instance.predict.assert_not_called()
+        _, kwargs = mock_model_instance.track.call_args
+        self.assertTrue(kwargs["persist"])
+        self.assertEqual(result["detections"][0]["track_id"], 7)
+
+    def test_predict_omits_track_id_when_tracking_disabled(self):
+        set_tool_configs({"model_1": {}})
+        boxes = _FakeBoxes([(50.0, 25.0, 150.0, 75.0, 0, 0.9)])
+        fake_result = _FakeResult(boxes, orig_shape=(100, 200), names={0: "person"})
+        fake_yolo_module = types.ModuleType("ultralytics")
+        mock_model_instance = MagicMock()
+        mock_model_instance.predict.return_value = [fake_result]
+        fake_yolo_module.YOLO = MagicMock(return_value=mock_model_instance)
+        with patch.dict(sys.modules, {"ultralytics": fake_yolo_module}):
+            result = ModelTool().predict("model_1", image=object())
+        self.assertNotIn("track_id", result["detections"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

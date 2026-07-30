@@ -222,20 +222,28 @@ def _normalize_detections(results: Any) -> List[Dict[str, Any]]:
         return []
     orig_h, orig_w = first.orig_shape
     names = first.names
+    # boxes.id is only populated by model.track() (persistent per-object ID
+    # across frames via ByteTrack/BoT-SORT); plain model.predict() leaves it
+    # None. Omit "track_id" entirely rather than emitting a null/placeholder
+    # one when tracking isn't enabled.
+    track_ids = getattr(boxes, "id", None)
     detections: List[Dict[str, Any]] = []
     for i in range(len(boxes)):
         xyxy = boxes.xyxy[i].cpu().numpy()
         x1, y1, x2, y2 = float(xyxy[0]), float(xyxy[1]), float(xyxy[2]), float(xyxy[3])
         cls = int(boxes.cls[i].cpu().numpy())
         conf = float(boxes.conf[i].cpu().numpy())
-        detections.append({
+        det = {
             "label": str(names.get(cls, cls)) if isinstance(names, dict) else str(names[cls]),
             "confidence": round(conf, 6),
             "x": round((x1 + x2) / 2 / orig_w, 6),
             "y": round((y1 + y2) / 2 / orig_h, 6),
             "width": round((x2 - x1) / orig_w, 6),
             "height": round((y2 - y1) / orig_h, 6),
-        })
+        }
+        if track_ids is not None:
+            det["track_id"] = int(track_ids[i].cpu().numpy())
+        detections.append(det)
     return detections
 
 
@@ -243,9 +251,14 @@ class ModelTool:
     def predict(self, tool_key: str, image: Any, confidence: Optional[float] = None) -> Any:
         cfg = _tool_configs.get(tool_key, {})
         conf_thresh = confidence if confidence is not None else cfg.get("confidence", 0.5)
+        iou_thresh = cfg.get("iou", 0.45)
+        max_det = cfg.get("max_det", 300)
+        track = bool(cfg.get("track", False))
         model_key = cfg.get("model_key", "default_model")
-        device = cfg.get("device", "auto")
-        logger.info(f"[tools.model.predict] Running inference (model={model_key}, conf={conf_thresh}, device={device})")
+        logger.info(
+            f"[tools.model.predict] Running inference (model={model_key}, conf={conf_thresh}, "
+            f"iou={iou_thresh}, max_det={max_det}, track={track})"
+        )
 
         # An explicit model_key (set by the author, or injected by
         # edge-agent's injectModelKeyIfUnset from the deployment's bound
@@ -282,7 +295,17 @@ class ModelTool:
             model = YOLO(resolved_model_key)
             _model_cache[resolved_model_key] = model
 
-        results = model.predict(image, conf=conf_thresh, device=device if device != "auto" else 0)
+        # No device= override here — ultralytics auto-selects CUDA when
+        # available and falls back to CPU on its own; a hardcoded device
+        # (this used to always pass device=0 for "auto") broke on any Edge
+        # without a GPU at index 0.
+        if track:
+            # persist=True keeps the tracker state alive on this cached
+            # model instance across calls, so the same tool_key's frames
+            # form one continuous track rather than restarting IDs every call.
+            results = model.track(image, conf=conf_thresh, iou=iou_thresh, max_det=max_det, persist=True)
+        else:
+            results = model.predict(image, conf=conf_thresh, iou=iou_thresh, max_det=max_det)
         return {
             "model_key": resolved_model_key,
             "confidence_threshold": conf_thresh,

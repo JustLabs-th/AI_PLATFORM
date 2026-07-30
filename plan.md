@@ -23,7 +23,7 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 | 2 | Dataset & Labeling | 🟡 | Labeling loop, AI-assist, job-linked annotations. Left: dataset snapshots, review states, quality reports. |
 | 3 | Model Training & Testing | 🟡 | Train/test/metrics/versions live. Left: reproducibility metadata, version compare, promotion/rollback. |
 | 4 | Workflow Builder | 🟡 | Editor, blocks, publish, optimistic lock. Left: hook extraction, migrations, undo/redo, autosave. |
-| 5 | Workflow Tool Nodes | 🟡 | Registry + typed editors + Python adapters authored. **2026-07-30: fixed a critical bug where no tool node authored through the real UI could ever publish or bind at runtime (`tool_key`/`toolType` shape mismatch) — live-verified for Event; shipped per-node Model version selection (published-with-workflow, no separate deploy-time step); fixed camera bindings crashing every deployment (`config_overrides` shape mismatch).** Left: live-verify remaining tool types, custom-tool admin. |
+| 5 | Workflow Tool Nodes | 🟡 | Registry + typed editors + Python adapters authored. **2026-07-30: fixed a critical bug where no tool node authored through the real UI could ever publish or bind at runtime (`tool_key`/`toolType` shape mismatch) — live-verified for Event; shipped per-node Model version selection (published-with-workflow, no separate deploy-time step); fixed camera bindings crashing every deployment (`config_overrides` shape mismatch); Model tool: dropped the broken "Execution Device" control, added IoU/max-detections tunables and YOLO object tracking with persistent `track_id`.** Left: live-verify remaining tool types, custom-tool admin. |
 | 6 | Python Runtime & Packages | 🟡 | Admin registry, locks, isolated venvs. Left: install task contract, offline bundles, arch artifacts, scanning. |
 | 7 | Edge Deploy & Execution | 🟡 | Registration, heartbeat, deploy API, **process supervisor running published Workflows end-to-end with per-node model download/injection, revision reconcile, upgrade-in-place restart (2s backoff), automatic rollback on repeated post-upgrade crash-loop, and a memory resource limit**. Left: persistent local state across Edge restart. |
 | 8 | Interactive Sessions | ⬜ | Not started. Depends on Edge supervisor + sandbox. |
@@ -240,6 +240,13 @@ stored verbatim as `config_overrides`, while edge-agent's `mergeConfigOverrides`
 `{"nodeKey": {"field": ...}}` shape — every deployment with a camera binding failed with
 `invalid_config_overrides` before a process ever launched. Fixed in ai-service
 (`nestParameterValues`); live-verified end-to-end.
+**2026-07-30: Model tool node — dropped "Execution Device", added real YOLO tunables.** The device
+dropdown mapped "Auto" to a hardcoded `device=0` (broken on any GPU-less Edge) and ultralytics
+already auto-selects CUDA/CPU on its own, so it was removed. Replaced with `iou`/`max_det` inference
+tunables and a `track` toggle that switches inference to `model.track(..., persist=True)`
+(ByteTrack), adding a persistent `track_id` per detection across frames on that node. Verified via
+`go build`/`vet`/`test` + Python `pytest` (9 tests); not yet live-deployed against a real Edge with
+ultralytics installed.
 **Next (gap is real):** live-verify the remaining tool types end-to-end through the real UI (not just
 regression tests) now that the binding path is real; Camera is still special-cased inline in the
 editor (exit criterion "no tool-type branch in main editor" unmet); capability/permission
@@ -1912,6 +1919,35 @@ duration; stable error code; redacted error message; core resource metrics.
     launched — the `invalid_config_overrides` fatal path was never hit), failing only afterward on
     an unrelated, expected local-sandbox issue (`ModuleNotFoundError: No module named 'tools'`, a
     `PYTHONPATH` gap in this manual test invocation, not a real runtime bug).
+
+- **Model tool node: removed the "Execution Device" control, added real YOLO inference tunables
+  (IoU threshold, max detections, object tracking with persistent IDs) — user-directed.** The
+  original device dropdown (Auto/CUDA GPU 0/CPU) mapped "Auto" to a hardcoded `device=0`, which
+  would fail outright on any Edge without a GPU at index 0; ultralytics already auto-selects
+  CUDA-if-available/CPU-otherwise on its own, so the control was both wrong and unnecessary. An
+  intermediate "Image Size" (`imgsz`) control was added and then explicitly rejected by the user in
+  favor of object tracking, so it was removed again before being kept.
+  - **Fix, edge-agent** (`python_tools/tools.py`): `ModelTool.predict()` no longer passes any
+    `device=` argument. New `iou`/`max_det` config fields (defaults `0.45`/`300`) are always passed
+    to inference. New `track` boolean config field: when true, calls `model.track(..., persist=True)`
+    instead of `model.predict(...)` — `persist=True` keeps ByteTrack's tracker state alive on the
+    cached `YOLO` instance across calls, so repeated frames on the same node form one continuous
+    track instead of restarting IDs every call. `_normalize_detections` now reads `boxes.id` (only
+    populated by `.track()`) and adds a flat `track_id` field per detection when present; omitted
+    entirely (not null) when tracking is off.
+  - **Fix, ai-service** (`workflow_handler.go`): Model tool's `ConfigSchema` updated to
+    `confidence`/`iou`/`max_det`/`track` (no `device`, no `imgsz`).
+  - **Fix, frontend** (`ModelToolProperties.tsx`): removed the "Execution Device" `TextField`;
+    added an "IoU Threshold" number field, a "Max Detections" number field, and an "Enable Object
+    Tracking" `Switch` (with an inline explainer of `track_id` when on).
+  - **Verification:** `go build`/`go vet`/`go test ./...` clean in ai-service and edge-agent;
+    `npx tsc --noEmit` clean in frontend; Python `pytest` clean (9 tests in
+    `test_tools_model.py`, including new `test_predict_passes_yolo_tunables_and_no_device_override`,
+    `test_predict_defaults_yolo_tunables_when_unconfigured`,
+    `test_predict_uses_track_when_enabled_and_returns_track_id`,
+    `test_predict_omits_track_id_when_tracking_disabled`). Not live-deployed to a real Edge with
+    ultralytics installed this round (same local-sandbox limitation noted in the entry above); the
+    call-argument and output-shape assertions are the verification for this change.
 
 ---
 
