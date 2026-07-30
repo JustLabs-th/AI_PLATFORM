@@ -23,9 +23,9 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 | 2 | Dataset & Labeling | 🟡 | Labeling loop, AI-assist, job-linked annotations. Left: dataset snapshots, review states, quality reports. |
 | 3 | Model Training & Testing | 🟡 | Train/test/metrics/versions live. Left: reproducibility metadata, version compare, promotion/rollback. |
 | 4 | Workflow Builder | 🟡 | Editor, blocks, publish, optimistic lock. Left: hook extraction, migrations, undo/redo, autosave. |
-| 5 | Workflow Tool Nodes | 🟡 | Registry + typed editors + Python adapters authored. **2026-07-30: fixed a critical bug where no tool node authored through the real UI could ever publish or bind at runtime (`tool_key`/`toolType` shape mismatch) — live-verified for Event.** Left: live-verify remaining tool types, custom-tool admin. |
+| 5 | Workflow Tool Nodes | 🟡 | Registry + typed editors + Python adapters authored. **2026-07-30: fixed a critical bug where no tool node authored through the real UI could ever publish or bind at runtime (`tool_key`/`toolType` shape mismatch) — live-verified for Event; shipped per-node Model version selection (published-with-workflow, no separate deploy-time step); fixed camera bindings crashing every deployment (`config_overrides` shape mismatch).** Left: live-verify remaining tool types, custom-tool admin. |
 | 6 | Python Runtime & Packages | 🟡 | Admin registry, locks, isolated venvs. Left: install task contract, offline bundles, arch artifacts, scanning. |
-| 7 | Edge Deploy & Execution | 🟡 | Registration, heartbeat, deploy API, **process supervisor running published Workflows end-to-end with model download, revision reconcile, upgrade-in-place restart (2s backoff), automatic rollback on repeated post-upgrade crash-loop, and a memory resource limit**. Left: persistent local state across Edge restart. |
+| 7 | Edge Deploy & Execution | 🟡 | Registration, heartbeat, deploy API, **process supervisor running published Workflows end-to-end with per-node model download/injection, revision reconcile, upgrade-in-place restart (2s backoff), automatic rollback on repeated post-upgrade crash-loop, and a memory resource limit**. Left: persistent local state across Edge restart. |
 | 8 | Interactive Sessions | ⬜ | Not started. Depends on Edge supervisor + sandbox. |
 | 9 | Deploy Ops & Observability | ⬜ | Not started. Logs/metrics/alerts UI. |
 | 10 | Admin, Governance & Security | 🟡 | Admin nav, member mgmt, package registry, guards. Left: secret vault, policies, audit browser. |
@@ -57,6 +57,10 @@ Previously-tracked items here are all delivered — see §10 Change Log for each
    (`validateEventToolConfig`) — reserved for Phase 13.3/13.4, not yet buildable.
 4. ~~Rollback + resource limits for the process supervisor~~ — 2026-07-30 (found/fixed three real
    concurrency bugs live).
+5. ~~Per-node Model tool version selection~~ — 2026-07-30 (published-with-workflow, replacing the
+   Deploy-dialog model step; live-verified latest/pinned/cross-project-rejection).
+6. ~~Camera-binding deployment crash (`invalid_config_overrides`)~~ — 2026-07-30 (flat-vs-nested
+   `config_overrides` shape mismatch between the Workflow editor and edge-agent; live-verified).
 
 > Do not skip the Tool framework by putting new tool-specific logic into the main Workflow editor.
 
@@ -224,6 +228,18 @@ real UI previously failed to even *publish* (`node.type`/`node.data.toolType` an
 `node.data.nodeKey`/`node.data.tool_key` shape mismatches between what the editor writes and what
 `ai-service`/`edge-agent` read; see §10 Change Log). Live-verified for Event; Camera/Model/etc. share
 the identical fix and binding code path but weren't individually live-deployed.
+**2026-07-30: Model tool node — per-node version selection.** A Model node's own `model_key` config
+(empty = latest project model version, resolved fresh per Edge download request; a pinned
+`model_version_id` UUID = fixed) is published as part of the Workflow definition — the separate
+Deploy-dialog model-selection step was removed entirely per user direction. Cross-project model
+references are rejected with 404. Live-verified: latest resolution, same-project pinning (overrides
+latest), and cross-project rejection all confirmed against a real edge-agent process.
+**2026-07-30: fixed camera bindings (and any other node-scoped deploy parameter) always crashing a
+deployment.** The Deploy dialog's camera bindings are sent as a flat `"nodeKey.field"` map but were
+stored verbatim as `config_overrides`, while edge-agent's `mergeConfigOverrides` requires the nested
+`{"nodeKey": {"field": ...}}` shape — every deployment with a camera binding failed with
+`invalid_config_overrides` before a process ever launched. Fixed in ai-service
+(`nestParameterValues`); live-verified end-to-end.
 **Next (gap is real):** live-verify the remaining tool types end-to-end through the real UI (not just
 regression tests) now that the binding path is real; Camera is still special-cased inline in the
 editor (exit criterion "no tool-type branch in main editor" unmet); capability/permission
@@ -274,6 +290,12 @@ stabilized script/revision instead of going dark, and a per-deployment RSS memor
 (Linux-only, `DEPLOYMENT_MEMORY_LIMIT_MB`) kills and restarts a runaway process through the same
 crash/backoff/rollback machinery — live-verified 2026-07-30, see §10 Change Log for three real
 concurrency bugs found and fixed along the way.
+**2026-07-30: model sync + config-override injection made per-node instead of per-deployment.**
+`listModelNodeKeys` downloads each Model node's resolved artifact into its own directory
+(`.../model/{nodeKey}/`) and `injectModelKeysIfUnset` always overwrites that node's `model_key` with
+the local path — supports a deployment with multiple independently-versioned Model nodes. Also fixed
+the flat-vs-nested `config_overrides` shape mismatch that crashed any deployment with a camera
+binding (`nestParameterValues`, ai-service) — both live-verified against a real edge-agent process.
 **Next:** tighter crash-backoff timing (currently bounded by the poll ceiling, not the intended fast
 exponential schedule); runtime-install integration (the existing browser-triggered install-queue
 endpoints are still separate from what the supervisor uses); Tool adapter init beyond
