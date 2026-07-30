@@ -24,7 +24,7 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 | 3 | Model Training & Testing | 🟡 | Train/test/metrics/versions live. Left: reproducibility metadata, version compare, promotion/rollback. |
 | 4 | Workflow Builder | 🟡 | Editor, blocks, publish, optimistic lock. Left: hook extraction, migrations, undo/redo, autosave. |
 | 5 | Workflow Tool Nodes | 🟡 | Registry + typed editors + Python adapters authored. **2026-07-30: fixed a critical bug where no tool node authored through the real UI could ever publish or bind at runtime (`tool_key`/`toolType` shape mismatch) — live-verified for Event; shipped per-node Model version selection (published-with-workflow, no separate deploy-time step); fixed camera bindings crashing every deployment (`config_overrides` shape mismatch); Model tool: dropped the broken "Execution Device" control, added IoU/max-detections tunables, YOLO object tracking with persistent `track_id`, and track-based stability filtering/confidence smoothing; removed the standalone "Zone / ROI" tool node (duplicated Camera's own zone/ROI system, which is the real one).** Left: live-verify remaining tool types, custom-tool admin. |
-| 6 | Python Runtime & Packages | 🟡 | Admin registry, locks, isolated venvs. Left: install task contract, offline bundles, arch artifacts, scanning. |
+| 6 | Python Runtime & Packages | 🟡 | Admin registry, locks, isolated venvs. **2026-07-30: fixed `ResolveRuntime` never resolving any tool's packages for a real UI-authored workflow, and a malformed pip requirement line for range-constraint packages — both live-verified; shipped an internal PEP 503 package index (admin-uploaded wheels) so local-network-only Edges can install without public PyPI.** Left: full air-gapped wheel bundles (distinct from the local-network case just delivered), install task contract, arch artifacts, scanning. |
 | 7 | Edge Deploy & Execution | 🟡 | Registration, heartbeat, deploy API, **process supervisor running published Workflows end-to-end with per-node model download/injection, revision reconcile, upgrade-in-place restart (2s backoff), automatic rollback on repeated post-upgrade crash-loop, and a memory resource limit**. Left: persistent local state across Edge restart. |
 | 8 | Interactive Sessions | ⬜ | Not started. Depends on Edge supervisor + sandbox. |
 | 9 | Deploy Ops & Observability | ⬜ | Not started. Logs/metrics/alerts UI. |
@@ -271,10 +271,18 @@ missing adapters/permissions.
 settings; Workflow package selection + resolution; Edge Runtime Manager foundation; runtime-hash +
 requirements-checksum validation; isolated venvs; locked install; runtime cache/reuse; Python
 capabilities in heartbeat; Docker image with Python + venv support.
+**2026-07-30: fixed package resolution for real UI-authored workflows** (`ResolveRuntime` required a
+graph edge shape the editor never produces; separately, a malformed pip requirement line for any
+range-constraint package) — both live-verified. **Shipped an internal PEP 503 package index**
+(admin-uploaded wheels, served unauthenticated at `GET /v1/pip/simple/...`) so Edges with local
+network access to `ai-service` but no public internet can `pip install` — live-verified end-to-end
+(a package that exists nowhere else installed successfully into a real Edge's runtime venv via
+`PACKAGE_INDEX_URL`).
 **Next:** finalize runtime-install task contract; Edge polling + atomic claim; progress/complete/
-failed/retry reporting; offline wheel bundles; amd64/arm64 artifacts; vulnerability + license
-scanning; size/disk quota; runtime GC + reference tracking; admin rebuild/revoke; signed URLs +
-checksums; dev-session runtime expiration.
+failed/retry reporting; full air-gapped offline wheel bundles (distinct from the local-network case
+just delivered — this Edge still has zero network reachability at all); amd64/arm64 artifacts;
+vulnerability + license scanning; size/disk quota; runtime GC + reference tracking; admin
+rebuild/revoke; signed URLs + checksums; dev-session runtime expiration.
 **Exit:** published lock always resolves identically; production Workflows never install at exec
 time; offline install supported; vulnerable/revoked packages blockable + traceable.
 
@@ -1594,6 +1602,16 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ### 2026-07-30
 
+- **Workflow editor/runtime schema mismatch fixed.** The React Flow editor persisted its private
+  graph shape (`type: main/tool`, top-level `code_blocks`, `nodeKey`, generic animated edges)
+  directly to AI Service, while validation and Edge execution require `main_node_id`, one
+  `python_main` node with `data.blocks`, per-tool `data.tool_key`, and `tool_binding` edges. Added an
+  explicit editor-to-API serializer and the reverse parser for reopening canonical/legacy drafts;
+  main-to-tool connections are normalized to tool-to-main, new tool-to-tool connections are
+  rejected by the editor, and Publish now always saves the canonical draft first so merely opening
+  and publishing an old workflow migrates it. Regression tests cover canonical serialization and
+  runtime-definition round trips. Verification: four frontend definition tests, frontend
+  typecheck/lint/optimized build, and AI Service workflow-handler tests pass.
 - **Product rebranded to TIANYAN.** Replaced the former PMIS SMART AI / EdgeVision product name
   across user-facing frontend copy, browser metadata, package metadata, workspace/component
   runbooks, service descriptions, runtime-library branding, seed display data, and release examples.
@@ -2001,6 +2019,130 @@ duration; stable error code; redacted error message; core resource metrics.
     POSIX-permission-bits assertion that Windows `chmod` can't satisfy — unrelated to this change,
     not introduced by it). Confirmed via grep that no remaining reference to the removed tool exists
     anywhere in any of the four repos.
+
+- **Fix: `ResolveRuntime` never resolved any tool's declared runtime packages for a real UI-authored
+  workflow — found while live-testing a full Camera→Model→Event→Logs flow end to end.** A second,
+  independent instance of the same "editor never produces the shape this function expects" bug class
+  as the `tool_key` fix earlier this session, this time in package resolution instead of graph
+  validation.
+  - **Root cause:** `ResolveRuntime` (`workflow_runtime.go`) only treated a node as "connected" (and
+    thus contributing its tool type's declared packages) if a graph edge of type `"tool_binding"`
+    pointed from it to the main node — but the real Workflow editor never creates such an edge (nodes
+    are referenced purely by `tool_key` inside Python code text; `configure_workflow()` itself binds
+    any node with a non-empty `tool_key`, with no edge gating at runtime either). Every real
+    UI-authored workflow therefore resolved **zero** packages, silently — so `RuntimeManager` on the
+    Edge never installed anything a real tool needed (confirmed live: a Model node's deployment
+    reached `ModuleNotFoundError: No module named 'ultralytics'`, previously mis-attributed to "this
+    local sandbox never had it installed" — it was actually never even requested).
+  - **Fix:** `connectedTools` now includes every node in the graph except the main node itself,
+    resolving each one's effective type via the same `graphNodeType(topLevelType, dataToolType)`
+    preference used by the earlier `tool_key` fix (prefers `data.toolType`, falls back to top-level
+    `type`) — matching how `configure_workflow()` actually binds nodes, not a graph-edge convention
+    nothing produces.
+  - **Verification:** `go build`/`go vet`/`go test ./...` clean. New
+    `ai-service/internal/handler/http/workflow_runtime_test.go`:
+    `TestResolveRuntime_ResolvesPackagesWithoutToolBindingEdges`,
+    `TestResolveRuntime_StillResolvesHandAuthoredTypeShape`, `TestResolveRuntime_SkipsMainNodeItself`.
+    **Manual local end-to-end proof:** published a real UI-shaped workflow (Camera + Model tool
+    nodes, no edges) — the stored `runtime_lock_json.packages` went from `[]` to
+    `["opencv-python-headless","Pillow","shapely","ultralytics"]`.
+
+- **Fix: `translateRuntimeLock` emitted a malformed pip requirement line for any package resolved to
+  a range constraint instead of an exact version — found immediately after the fix above, live, on
+  the very first real package resolution.** `ResolveRuntime` does not pin every package to one exact
+  version — a package coming only from a tool's declared range constraint (e.g. Camera's
+  `opencv-python-headless ">=4.8,<5"`) keeps that raw constraint string in `RuntimePackage.Version`
+  for `pip` itself to resolve. `translateRuntimeLock` (edge-agent, `deployment_supervisor.go`)
+  unconditionally wrapped every version with `==`, producing
+  `opencv-python-headless==>=4.8,<5` — `pip` rejected it outright
+  (`ERROR: Could not find a version that satisfies the requirement opencv-python-headless<5,==>=4.8`),
+  blocking every deployment with any tool-only (non-exact) package requirement, which in practice is
+  nearly all of them.
+  - **Fix:** new `pipRequirementLine(name, version string) string` — a version string starting with
+    a comparison operator (`>=`, `<=`, `==`, `!=`, `~=`, `>`, `<`) is concatenated as-is; a bare
+    version number still gets `==` prefixed for an exact pin.
+  - **Verification:** `go build`/`go vet`/`go test ./...` clean. New
+    `TestTranslateRuntimeLock_RendersRawConstraintWithoutDoubleEquals` (existing
+    `TestTranslateRuntimeLock_RendersPinnedRequirements` continues to cover the exact-version case
+    unchanged). **Manual local end-to-end proof:** the same Camera+Model deployment above reached
+    `deployed_revision: 1` (its Python process actually launched, past the point this bug used to
+    block at) — confirmed a real `pip install` attempt for `opencv-python-headless<5,>=4.8` (correct
+    syntax) rather than the old malformed string.
+
+- **Feature: internal PEP 503-compatible package index, so Edges with no public internet (but local
+  network access to ai-service) can `pip install` the packages their deployed Workflows need —
+  user-directed, admin-managed.** The two bugs above were necessary but not sufficient: even with
+  correct package resolution, `pip install` had nowhere to fetch from on an Edge with no public
+  internet. Design (confirmed with user): **admin pre-uploads wheel files** (no per-workflow/user
+  upload), served as a PEP 503 "simple index" so edge-agent's existing `pip install --index-url`
+  mechanism works completely unmodified.
+  - **New, `ai-service`:** migration `025_python_package_files.sql` — `python_package_files` table
+    (FK'd to `python_package_registry.name`; a package must already exist and be `allowed = true`
+    before a file can be attached — the registry stays the single allowlist gate, this table just
+    tracks "does this allowed package have an installable artifact uploaded"). New
+    `domain.PythonPackageFile`; `PackageRepository` gained `ListPackageFiles`/`ListPackagesWithFiles`/
+    `CreatePackageFile`/`GetPackageFile`/`DeletePackageFile`; `packages.UseCase` gained
+    `UploadPackageFile` (validates the package is allowed, computes sha256, stores to MinIO under
+    `packages/{normalized name}/{filename}`, records the row) and `DeletePackageFile` (DB row is
+    authoritative; a failed best-effort storage delete just leaves a harmless orphaned object).
+    New admin routes: `GET`/`DELETE /v1/admin/python-packages/{package_name}/files[/{file_id}]`
+    (huma, admin-only, same pattern as existing package-registry admin routes) and
+    `POST /v1/admin/python-packages/{package_name}/files` (raw chi multipart — huma isn't used for
+    file bodies in this codebase, mirrors `worker_handler.go`'s `uploadArtifact`). New **public,
+    unauthenticated** routes `GET /v1/pip/simple/` and `GET /v1/pip/simple/{package_name}/` render
+    plain PEP 503 HTML — package links point directly at the file's public MinIO URL (same
+    `s3PublicBase + "/" + bucket + "/" + key` pattern already used for model-artifact downloads, not
+    presigned) with a `#sha256=...` fragment pip verifies automatically. Deliberately unauthenticated:
+    packages are non-secret and admin-curated, and `pip install --index-url` has no mechanism to
+    attach a bearer token (pip is a separate process edge-agent shells out to, not an HTTP call
+    edge-agent's own `Client` makes) — reachable only because an Edge with no public internet still
+    reaches `ai-service` over its local network already, for heartbeat/deployments.
+  - **Found while wiring this up:** the global JWT middleware (`pkg/middleware/auth.go`) 401'd every
+    request to the new `/v1/pip/simple/` routes before they ever reached the handler — its
+    `workerPaths` exemption list (for `SERVICE_TOKEN`-gated and genuinely public routes) didn't
+    include the new prefix. Added `/v1/pip/simple/` to it, with a comment distinguishing "no auth at
+    all" from the list's other `SERVICE_TOKEN`-authenticated-elsewhere entries.
+  - **Fix, `edge-agent`:** `RuntimeManager.allowedURL` (from `Config.PackageIndexURL`, env
+    `PACKAGE_INDEX_URL`) was only ever *compared against* `RuntimeInstallSpec.IndexURL` — since
+    nothing in `ai-service`'s `RuntimeLock` ever sets `IndexURL`, it was always empty and the whole
+    mechanism was unreachable dead code; a locally configured `PACKAGE_INDEX_URL` was silently never
+    used. New `resolveIndexURL(specIndexURL, allowedURL string) string`: an explicit
+    `spec.IndexURL` (if ai-service ever sets one) wins; otherwise falls back to the edge's own
+    configured `allowedURL`. `ai-service` needs no change to make this work — an Edge already knows
+    its own reachable `ai-service` address (same host as `SERVER_URL`); an admin sets
+    `PACKAGE_INDEX_URL=${SERVER_URL}/v1/pip/simple/` once per Edge at provisioning time.
+  - **New, `frontend`:** extended the existing admin page (`app/index/admin/python-packages/page.tsx`)
+    with a per-package "Files" dialog — list uploaded wheels with size/uploader, upload via a file
+    picker (multipart through the existing `aiFetch`, which already supports `FormData` bodies
+    unmodified), delete with confirmation. No new page, no new `lib/*Api.ts` module (this page already
+    made all its calls inline).
+  - **Verification:** `go build`/`go vet`/`go test ./...` clean in ai-service and edge-agent;
+    `npx tsc --noEmit` clean in frontend. New tests: `packages.UseCase`'s
+    `TestUploadPackageFile_RejectsUnknownPackage`, `TestUploadPackageFile_RejectsNotAllowedPackage`,
+    `TestDeletePackageFile_NotFoundReturnsErrNotFound` (via a new `fakePackageRepo`, matching this
+    codebase's existing fake-repo test style — `*storage.S3` is a concrete struct with no existing
+    mock/fake anywhere in this codebase, so the actual upload-succeeds path is covered by the manual
+    proof below instead, matching how `mediauc`/`captureuc` handle the same constraint);
+    `edge-agent`'s `TestResolveIndexURL_FallsBackToAllowedURLWhenSpecEmpty`,
+    `_PrefersExplicitSpecValue`, `_EmptyWhenNeitherConfigured`; `pkg/middleware`'s new
+    `TestAuth_ExemptsPipSimpleIndexFromJWT`, `TestAuth_StillRejectsUnauthenticatedAdminRoutes` (this
+    package had no test file before). **Manual local end-to-end proof:** hand-built a minimal valid
+    wheel (`testinternalpkg-1.0.0-py3-none-any.whl`, a name that exists nowhere else, public PyPI
+    included — ruling out any accidental fallback to the public index masking a real result),
+    registered it as an allowed package, uploaded it through the new admin endpoint, confirmed
+    `GET /v1/pip/simple/` and `.../simple/testinternalpkg/` rendered correct unauthenticated HTML
+    with a working download link and matching sha256; published a workflow declaring it as a runtime
+    package, deployed it to a real edge-agent process with `PACKAGE_INDEX_URL` set to the local
+    index, and confirmed the resulting runtime venv actually contains
+    `testinternalpkg-1.0.0.dist-info` and successfully `import testinternalpkg` — proving the full
+    admin-upload → simple-index → `pip install --index-url` → real installed package path end to end.
+  - **Known limitation:** admin-only upload (no per-workflow/user upload — confirmed scope); no
+    auth/signing on the simple index or download links (confirmed scope, see reasoning above); no
+    multi-arch/cross-platform wheel tagging system — admin uploads whatever wheel file(s) they have,
+    `pip`'s own filename-tag matching decides applicability (matches the already-tracked "arch
+    artifacts" backlog item in Phase 6, not solved by this feature). This delivers the
+    *local-network* offline case specifically — full air-gapped (zero network reachability at all)
+    wheel bundling remains a distinct, unimplemented, and still-listed Phase 6 item.
 
 ---
 

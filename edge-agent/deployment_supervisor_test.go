@@ -60,6 +60,34 @@ func TestTranslateRuntimeLock_RendersPinnedRequirements(t *testing.T) {
 	}
 }
 
+func TestTranslateRuntimeLock_RendersRawConstraintWithoutDoubleEquals(t *testing.T) {
+	// Regression: ai-service's ResolveRuntime only pins an exact version
+	// when something (a user override, or an exact requirement from
+	// elsewhere) actually specifies one. A package coming only from a
+	// tool's declared range constraint (e.g. Camera's
+	// opencv-python-headless ">=4.8,<5") keeps that raw constraint string
+	// in RuntimePackage.Version — unconditionally wrapping every version
+	// with "==" produced a malformed requirement
+	// ("opencv-python-headless==>=4.8,<5") that pip rejected outright,
+	// found live the first time a real UI-authored workflow (Camera +
+	// Model nodes) ever got this far.
+	v := &WorkflowVersionDTO{
+		RuntimeLockJSON: []byte(`{
+			"python_version": "3.12",
+			"runtime_hash": "` + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" + `",
+			"packages": [{"name": "opencv-python-headless", "version": ">=4.8,<5"}, {"name": "numpy", "version": "2.4.1"}]
+		}`),
+	}
+	spec, err := translateRuntimeLock(v)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := "opencv-python-headless>=4.8,<5\nnumpy==2.4.1\n"
+	if spec.RequirementsLock != want {
+		t.Fatalf("got %q, want %q", spec.RequirementsLock, want)
+	}
+}
+
 func TestTranslateRuntimeLock_MissingRuntimeHash(t *testing.T) {
 	v := &WorkflowVersionDTO{RuntimeLockJSON: []byte(`{"python_version":"3.12","packages":[]}`)}
 	if _, err := translateRuntimeLock(v); err == nil {

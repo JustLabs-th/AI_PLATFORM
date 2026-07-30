@@ -14,6 +14,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
+	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -859,6 +861,14 @@ func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.
 	router.Get("/v1/edge/workflow-versions/{id}", h.edgeGetWorkflowVersion)
 	router.Get("/v1/edge/deployments/{deployment_id}/model", h.edgeGetDeploymentModel)
 
+	// ── Admin: internal package index upload (multipart, raw chi) ───────────────
+	router.Post("/v1/admin/python-packages/{package_name}/files", h.adminUploadPackageFile)
+
+	// ── Internal PEP 503 simple index (no auth — see pipSimpleIndex/
+	// pipSimplePackage doc comments for why) ────────────────────────────────────
+	router.Get("/v1/pip/simple/", h.pipSimpleIndex)
+	router.Get("/v1/pip/simple/{package_name}/", h.pipSimplePackage)
+
 	// ── Tool Registry (no auth) ───────────────────────────────────────────────
 	huma.Register(api, huma.Operation{
 		OperationID: "list-workflow-tools",
@@ -1179,6 +1189,29 @@ func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.
 		Tags:        []string{"Admin: Packages"},
 		Middlewares: huma.Middlewares{requireAuth},
 	}, h.adminUpdateSettings)
+
+	// ── Admin: Internal package index (admin-uploaded wheel files) ───────────
+	// Upload itself is a raw chi multipart route (registered alongside the
+	// other raw routes) since huma isn't used for file bodies in this
+	// codebase (see worker_handler.go's uploadArtifact) — list/delete stay
+	// on huma like the rest of admin package management.
+	huma.Register(api, huma.Operation{
+		OperationID: "admin-list-python-package-files",
+		Method:      http.MethodGet,
+		Path:        "/v1/admin/python-packages/{package_name}/files",
+		Summary:     "List uploaded wheel files for a package",
+		Tags:        []string{"Admin: Packages"},
+		Middlewares: huma.Middlewares{requireAuth},
+	}, h.adminListPackageFiles)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "admin-delete-python-package-file",
+		Method:      http.MethodDelete,
+		Path:        "/v1/admin/python-packages/{package_name}/files/{file_id}",
+		Summary:     "Delete an uploaded wheel file",
+		Tags:        []string{"Admin: Packages"},
+		Middlewares: huma.Middlewares{requireAuth},
+	}, h.adminDeletePackageFile)
 }
 
 // allowlistSnapshot returns a copy of the live allowlist safe for concurrent reads.
@@ -2204,6 +2237,153 @@ func (h *WorkflowHandler) refreshAllowlist(ctx context.Context) {
 		h.allowlist = al
 		h.allowlistMu.Unlock()
 	}
+}
+
+type AdminPackageFileListOutput struct {
+	Body struct {
+		Data []domain.PythonPackageFile `json:"data"`
+	}
+}
+
+func (h *WorkflowHandler) adminListPackageFiles(ctx context.Context, input *struct {
+	PackageName string `path:"package_name"`
+}) (*AdminPackageFileListOutput, error) {
+	claims, _, err := h.callerFromCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.requireManagerClaims(claims); err != nil {
+		return nil, err
+	}
+	files, err := h.packageUC.ListPackageFiles(ctx, input.PackageName)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("failed to list package files")
+	}
+	if files == nil {
+		files = []domain.PythonPackageFile{}
+	}
+	out := &AdminPackageFileListOutput{}
+	out.Body.Data = files
+	return out, nil
+}
+
+func (h *WorkflowHandler) adminDeletePackageFile(ctx context.Context, input *struct {
+	PackageName string `path:"package_name"`
+	FileID      string `path:"file_id"`
+}) (*struct{}, error) {
+	claims, _, err := h.callerFromCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.requireManagerClaims(claims); err != nil {
+		return nil, err
+	}
+	if err := h.packageUC.DeletePackageFile(ctx, input.FileID); err != nil {
+		if errors.Is(err, packageuc.ErrNotFound) {
+			return nil, huma.Error404NotFound("package file not found")
+		}
+		return nil, huma.Error500InternalServerError("failed to delete package file")
+	}
+	return nil, nil
+}
+
+// adminUploadPackageFile is a raw chi multipart route (huma isn't used for
+// file bodies in this codebase — mirrors worker_handler.go's uploadArtifact)
+// gated by the same global JWT-claims middleware every route shares
+// (apimiddleware.Auth, applied via router.Use in cmd/api/main.go), so
+// middleware.ClaimsFrom already has claims available here without a huma
+// input struct to carry them.
+func (h *WorkflowHandler) adminUploadPackageFile(w http.ResponseWriter, r *http.Request) {
+	claims := middleware.ClaimsFrom(r.Context())
+	if claims == nil {
+		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		return
+	}
+	if !claims.IsAdmin {
+		http.Error(w, `{"error":"requires admin role"}`, http.StatusForbidden)
+		return
+	}
+	packageName := chi.URLParam(r, "package_name")
+
+	if err := r.ParseMultipartForm(200 << 20); err != nil {
+		http.Error(w, `{"error":"bad multipart"}`, http.StatusBadRequest)
+		return
+	}
+	file, fh, err := r.FormFile("file")
+	if err != nil {
+		http.Error(w, `{"error":"no file"}`, http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(file)
+	if err != nil {
+		http.Error(w, `{"error":"read failed"}`, http.StatusInternalServerError)
+		return
+	}
+
+	f, err := h.packageUC.UploadPackageFile(r.Context(), packageName, fh.Filename, data, claims.UserID)
+	if err != nil {
+		switch {
+		case errors.Is(err, packageuc.ErrNotFound):
+			http.Error(w, `{"error":"package not found"}`, http.StatusNotFound)
+		case errors.Is(err, packageuc.ErrPackageNotAllowed):
+			http.Error(w, `{"error":"package is not on the allowlist"}`, http.StatusUnprocessableEntity)
+		default:
+			http.Error(w, `{"error":"upload failed"}`, http.StatusInternalServerError)
+		}
+		return
+	}
+	jsonOK(w, map[string]any{"data": f})
+}
+
+// pipSimpleIndex serves the PEP 503 simple-index root page: one link per
+// package name that has at least one admin-uploaded file. Deliberately
+// unauthenticated — see the plan this feature shipped from: packages are
+// non-secret and admin-curated, and `pip install --index-url` has no
+// mechanism to attach a bearer token (pip is a separate process edge-agent
+// shells out to, not an HTTP call edge-agent's own Client makes), the same
+// reasoning already used for plain, unsigned model-artifact download URLs
+// elsewhere in this handler. Reachable only because an Edge with no public
+// internet still reaches ai-service over its local network for
+// heartbeat/deployments — this is a new path on the same already-reachable
+// host, not new exposure.
+func (h *WorkflowHandler) pipSimpleIndex(w http.ResponseWriter, r *http.Request) {
+	names, err := h.packageUC.ListPackagesWithFiles(r.Context())
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	fmt.Fprint(w, "<!DOCTYPE html><html><body>\n")
+	for _, name := range names {
+		esc := html.EscapeString(name)
+		fmt.Fprintf(w, `<a href="%s/">%s</a><br>`+"\n", esc, esc)
+	}
+	fmt.Fprint(w, "</body></html>\n")
+}
+
+// pipSimplePackage serves the PEP 503 per-package page: one link per
+// uploaded file, pointing directly at its public MinIO URL (same
+// s3PublicBase + "/" + bucket + "/" + key pattern used for model artifact
+// downloads elsewhere in this handler — plain public URL, not presigned).
+// The #sha256=... fragment is PEP 503's optional integrity hash, which pip
+// verifies automatically when present.
+func (h *WorkflowHandler) pipSimplePackage(w http.ResponseWriter, r *http.Request) {
+	packageName := chi.URLParam(r, "package_name")
+	files, err := h.packageUC.ListPackageFiles(r.Context(), packageName)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	fmt.Fprint(w, "<!DOCTYPE html><html><body>\n")
+	for _, f := range files {
+		url := s3PublicBase + "/" + h.bucket + "/" + f.StorageKey
+		fmt.Fprintf(w, `<a href="%s#sha256=%s">%s</a><br>`+"\n",
+			html.EscapeString(url), html.EscapeString(f.SHA256), html.EscapeString(f.Filename))
+	}
+	fmt.Fprint(w, "</body></html>\n")
 }
 
 // ── Draft package helpers ─────────────────────────────────────────────────────

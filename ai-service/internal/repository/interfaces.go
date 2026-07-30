@@ -16,6 +16,15 @@ type PackageRepository interface {
 	AllowlistMap(ctx context.Context) (map[string]bool, error)
 	GetSettings(ctx context.Context) (map[string]string, error)
 	UpsertSetting(ctx context.Context, key, value, updatedBy string) error
+
+	// Admin-uploaded wheel files, served via the internal PEP 503 simple index.
+	ListPackageFiles(ctx context.Context, packageName string) ([]domain.PythonPackageFile, error)
+	// ListPackagesWithFiles returns the distinct package names that have at
+	// least one uploaded file — feeds the simple index root page.
+	ListPackagesWithFiles(ctx context.Context) ([]string, error)
+	CreatePackageFile(ctx context.Context, f *domain.PythonPackageFile) error
+	GetPackageFile(ctx context.Context, id string) (*domain.PythonPackageFile, error)
+	DeletePackageFile(ctx context.Context, id string) error
 }
 
 // DepartmentRepository handles the departments master list.

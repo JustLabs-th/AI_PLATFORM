@@ -33,3 +33,26 @@ func TestVerifyLock(t *testing.T) {
 		t.Fatal("verifyLock accepted modified content")
 	}
 }
+
+func TestResolveIndexURL_FallsBackToAllowedURLWhenSpecEmpty(t *testing.T) {
+	// Regression: ai-service never sets RuntimeInstallSpec.IndexURL today,
+	// so an edge's own configured PACKAGE_INDEX_URL (m.allowedURL) used to
+	// be silently ignored — pip always fell through to public PyPI even
+	// when an Edge had no internet access at all and an internal index was
+	// configured specifically for this.
+	if got := resolveIndexURL("", "https://ai-service.local/v1/pip/simple/"); got != "https://ai-service.local/v1/pip/simple/" {
+		t.Fatalf("expected fallback to allowedURL, got %q", got)
+	}
+}
+
+func TestResolveIndexURL_PrefersExplicitSpecValue(t *testing.T) {
+	if got := resolveIndexURL("https://explicit.example/simple/", "https://ai-service.local/v1/pip/simple/"); got != "https://explicit.example/simple/" {
+		t.Fatalf("expected explicit spec.IndexURL to win, got %q", got)
+	}
+}
+
+func TestResolveIndexURL_EmptyWhenNeitherConfigured(t *testing.T) {
+	if got := resolveIndexURL("", ""); got != "" {
+		t.Fatalf("expected empty (public PyPI, no --index-url), got %q", got)
+	}
+}

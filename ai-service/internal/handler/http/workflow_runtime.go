@@ -149,7 +149,8 @@ type fullGraphDef struct {
 		ID   string `json:"id"`
 		Type string `json:"type"`
 		Data struct {
-			ToolKey string `json:"tool_key"`
+			ToolKey  string `json:"tool_key"`
+			ToolType string `json:"toolType"`
 		} `json:"data"`
 	} `json:"nodes"`
 	Edges []struct {
@@ -181,17 +182,22 @@ func ResolveRuntime(defJSON []byte, allowlist map[string]bool) domain.ResolveRun
 	}
 
 	// ── 1. Collect connected tool nodes ──────────────────────────────────────
+	// Every tool node in the graph is "connected" simply by having its
+	// tool_key referenced from Python code text (configure_workflow() binds
+	// any node with a non-empty tool_key, with no graph-edge gating at
+	// runtime either) — the real Workflow editor never creates a
+	// "tool_binding" edge to the main node, so gating on one here always
+	// resolved zero packages for every real UI-authored workflow. Skip only
+	// the main node itself; every other node's resolved type (preferring
+	// data.toolType, since the editor always sets the top-level type to the
+	// generic "tool" wrapper) contributes its declared runtime packages.
 	mainID := def.MainNodeID
 	connectedTools := map[string]string{} // node_id → tool_type
-	for _, e := range def.Edges {
-		if e.Type == "tool_binding" && e.Target == mainID {
-			connectedTools[e.Source] = ""
-		}
-	}
 	for _, n := range def.Nodes {
-		if _, ok := connectedTools[n.ID]; ok {
-			connectedTools[n.ID] = n.Type
+		if n.ID == mainID || n.Type == "python_main" {
+			continue
 		}
+		connectedTools[n.ID] = graphNodeType(n.Type, n.Data.ToolType)
 	}
 
 	// ── 2. Gather all requirements ───────────────────────────────────────────

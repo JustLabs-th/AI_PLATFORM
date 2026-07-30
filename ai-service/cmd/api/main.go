@@ -77,7 +77,7 @@ func main() {
 	modelUC := modeluc.New(modelRepo)
 	workflowUC := workflowuc.New(workflowRepo)
 	workflowUC.SetDeploymentHub(hub.NewDeploymentHub())
-	pkgUC := packageuc.New(packageRepo)
+	pkgUC := packageuc.New(packageRepo, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
 	eventUC := eventuc.New(eventRepo, workflowRepo)
 	go eventUC.RunRetentionSweeper(context.Background(), getEnvDuration("EVENT_RETENTION_SWEEP_SECONDS", 1*time.Hour))
 	captureHub := hub.NewCaptureHub()

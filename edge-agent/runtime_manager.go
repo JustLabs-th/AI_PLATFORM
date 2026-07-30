@@ -61,6 +61,21 @@ func NewRuntimeManager(root, python, version, allowedIndexURL string) *RuntimeMa
 	}
 }
 
+// resolveIndexURL picks the pip --index-url to actually use. ai-service's
+// RuntimeLock has no per-deployment concept of "which index URL is
+// reachable from this particular Edge" — that's edge-local knowledge (an
+// Edge with no public internet needs its own configured internal index; one
+// that does have internet needs none at all, falling back to public PyPI).
+// specIndexURL (currently never set by ai-service) is only an optional
+// override — the edge's own PACKAGE_INDEX_URL (allowedURL) is the real
+// default whenever the caller didn't specify one.
+func resolveIndexURL(specIndexURL, allowedURL string) string {
+	if specIndexURL != "" {
+		return specIndexURL
+	}
+	return allowedURL
+}
+
 func (m *RuntimeManager) Prepare(
 	ctx context.Context,
 	spec RuntimeInstallSpec,
@@ -85,6 +100,7 @@ func (m *RuntimeManager) Prepare(
 	if spec.IndexURL != "" && strings.TrimSuffix(spec.IndexURL, "/") != m.allowedURL {
 		return fmt.Errorf("package index is not allowed")
 	}
+	effectiveIndexURL := resolveIndexURL(spec.IndexURL, m.allowedURL)
 
 	target := filepath.Join(m.root, runtimeID)
 	if metadata, err := readRuntimeMetadata(target); err == nil && metadata.Status == "ready" {
@@ -124,8 +140,8 @@ func (m *RuntimeManager) Prepare(
 	if lockHasHashes(spec.RequirementsLock) {
 		pipArgs = append(pipArgs, "--require-hashes")
 	}
-	if spec.IndexURL != "" {
-		pipArgs = append(pipArgs, "--index-url", spec.IndexURL)
+	if effectiveIndexURL != "" {
+		pipArgs = append(pipArgs, "--index-url", effectiveIndexURL)
 	}
 	pipArgs = append(pipArgs, "-r", lockPath)
 	if err := runCommand(ctx, venvPython(staging), pipArgs...); err != nil {

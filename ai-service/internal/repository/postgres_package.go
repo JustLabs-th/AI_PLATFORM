@@ -104,3 +104,41 @@ func (r *postgresPackageRepo) UpsertSetting(ctx context.Context, key, value, upd
 func normPkgName(name string) string {
 	return strings.ToLower(strings.NewReplacer("-", "_", ".", "_").Replace(name))
 }
+
+func (r *postgresPackageRepo) ListPackageFiles(ctx context.Context, packageName string) ([]domain.PythonPackageFile, error) {
+	var rows []domain.PythonPackageFile
+	err := r.db.SelectContext(ctx, &rows,
+		`SELECT * FROM python_package_files WHERE package_name = $1 ORDER BY filename ASC`, packageName)
+	return rows, err
+}
+
+func (r *postgresPackageRepo) ListPackagesWithFiles(ctx context.Context) ([]string, error) {
+	var names []string
+	err := r.db.SelectContext(ctx, &names,
+		`SELECT DISTINCT package_name FROM python_package_files ORDER BY package_name ASC`)
+	return names, err
+}
+
+func (r *postgresPackageRepo) CreatePackageFile(ctx context.Context, f *domain.PythonPackageFile) error {
+	return r.db.QueryRowContext(ctx,
+		`INSERT INTO python_package_files
+		     (package_name, filename, storage_key, size_bytes, sha256, uploaded_by)
+		 VALUES ($1, $2, $3, $4, $5, $6)
+		 RETURNING id, created_at`,
+		f.PackageName, f.Filename, f.StorageKey, f.SizeBytes, f.SHA256, f.UploadedBy,
+	).Scan(&f.ID, &f.CreatedAt)
+}
+
+func (r *postgresPackageRepo) GetPackageFile(ctx context.Context, id string) (*domain.PythonPackageFile, error) {
+	var f domain.PythonPackageFile
+	err := r.db.GetContext(ctx, &f, `SELECT * FROM python_package_files WHERE id = $1`, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &f, err
+}
+
+func (r *postgresPackageRepo) DeletePackageFile(ctx context.Context, id string) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM python_package_files WHERE id = $1`, id)
+	return err
+}

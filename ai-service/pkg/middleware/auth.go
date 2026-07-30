@@ -17,6 +17,13 @@ var workerPaths = []string{
 	"/v1/workers/",
 	"/internal/",
 	"/v1/edge/",
+	// /v1/pip/simple/ (the internal PEP 503 package index for Edges with no
+	// public internet) is genuinely unauthenticated, not SERVICE_TOKEN-gated
+	// like the rest of this list — pip itself makes the request, and
+	// `pip install --index-url` has no mechanism to attach a bearer token.
+	// See workflow_handler.go's pipSimpleIndex/pipSimplePackage doc comments
+	// for the full reasoning (packages are non-secret and admin-curated).
+	"/v1/pip/simple/",
 	"/docs",
 	"/openapi",
 	"/v1/auth/login",

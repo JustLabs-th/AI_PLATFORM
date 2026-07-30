@@ -27,6 +27,8 @@ import RefreshIcon from '@mui/icons-material/Refresh';
 import SearchIcon from '@mui/icons-material/Search';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import Inventory2OutlinedIcon from '@mui/icons-material/Inventory2Outlined';
+import FolderZipOutlinedIcon from '@mui/icons-material/FolderZipOutlined';
+import UploadFileOutlinedIcon from '@mui/icons-material/UploadFileOutlined';
 import ProtectedRoute from '@/components/ProtectedRoute';
 import { CenteredSpinner } from '@/components/CenteredSpinner';
 import { useAlertDialog } from '@/components/AlertDialog';
@@ -46,6 +48,16 @@ interface PythonPackage {
 interface PackageSettings {
   max_packages_per_workflow: number;
   allow_unlisted: boolean;
+}
+
+interface PythonPackageFile {
+  id: string;
+  package_name: string;
+  filename: string;
+  size_bytes: number;
+  sha256: string;
+  uploaded_by: string;
+  created_at: string;
 }
 
 interface PackageForm {
@@ -97,6 +109,10 @@ export default function PythonPackageRegistryPage() {
   const [editingName, setEditingName] = useState<string | null>(null);
   const [form, setForm] = useState<PackageForm>(emptyForm);
   const [settingsForm, setSettingsForm] = useState<PackageSettings>(settings);
+  const [filesPackage, setFilesPackage] = useState<PythonPackage | null>(null);
+  const [packageFiles, setPackageFiles] = useState<PythonPackageFile[]>([]);
+  const [filesLoading, setFilesLoading] = useState(false);
+  const [uploading, setUploading] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -210,6 +226,56 @@ export default function PythonPackageRegistryPage() {
     }
   };
 
+  const openFiles = async (item: PythonPackage) => {
+    setFilesPackage(item);
+    setFilesLoading(true);
+    try {
+      const files = await adminRequest<PythonPackageFile[]>(
+        `/admin/python-packages/${encodeURIComponent(item.name)}/files`,
+      );
+      setPackageFiles(files || []);
+    } catch (error) {
+      await showAlert(error instanceof Error ? error.message : 'Failed to load package files.');
+    } finally {
+      setFilesLoading(false);
+    }
+  };
+
+  const uploadFile = async (file: File) => {
+    if (!filesPackage) return;
+    setUploading(true);
+    try {
+      const body = new FormData();
+      body.append('file', file);
+      const uploaded = await adminRequest<PythonPackageFile>(
+        `/admin/python-packages/${encodeURIComponent(filesPackage.name)}/files`,
+        { method: 'POST', body },
+      );
+      setPackageFiles((current) => [...current, uploaded]);
+    } catch (error) {
+      await showAlert(error instanceof Error ? error.message : 'Failed to upload package file.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const deleteFile = async (file: PythonPackageFile) => {
+    if (!filesPackage) return;
+    if (!(await showConfirm(`Remove "${file.filename}"? Edges relying on it for offline installs will no longer find it.`))) return;
+    setUploading(true);
+    try {
+      await adminRequest(
+        `/admin/python-packages/${encodeURIComponent(filesPackage.name)}/files/${encodeURIComponent(file.id)}`,
+        { method: 'DELETE' },
+      );
+      setPackageFiles((current) => current.filter((entry) => entry.id !== file.id));
+    } catch (error) {
+      await showAlert(error instanceof Error ? error.message : 'Failed to remove package file.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const openSettings = () => {
     setSettingsForm(settings);
     setSettingsOpen(true);
@@ -310,6 +376,9 @@ export default function PythonPackageRegistryPage() {
                   sx={{ mt: 1, fontFamily: 'monospace' }}
                 />
                 <Stack direction="row" justifyContent="flex-end" mt={1}>
+                  <IconButton size="small" title="Uploaded files (internal package index)" onClick={() => void openFiles(item)}>
+                    <FolderZipOutlinedIcon fontSize="small" />
+                  </IconButton>
                   <IconButton size="small" title="Edit package" onClick={() => openEdit(item)}>
                     <EditOutlinedIcon fontSize="small" />
                   </IconButton>
@@ -352,6 +421,68 @@ export default function PythonPackageRegistryPage() {
           <DialogActions>
             <Button color="inherit" onClick={() => setPackageOpen(false)} disabled={saving}>Cancel</Button>
             <Button variant="contained" onClick={() => void savePackage()} disabled={saving || !form.name.trim()}>Save</Button>
+          </DialogActions>
+        </Dialog>
+
+        <Dialog open={Boolean(filesPackage)} onClose={() => !uploading && setFilesPackage(null)} fullWidth maxWidth="sm">
+          <DialogTitle component="div">
+            Uploaded files — {filesPackage?.display_name || filesPackage?.name}
+            <Typography variant="body2" color="text.secondary">
+              Served to Edges with no public internet as an internal PEP 503 package index
+              (<code>GET /v1/pip/simple/</code>). Upload the wheel file(s) this package needs.
+            </Typography>
+          </DialogTitle>
+          <DialogContent dividers>
+            <Stack gap={2}>
+              <Button
+                component="label"
+                variant="outlined"
+                startIcon={<UploadFileOutlinedIcon />}
+                disabled={uploading || filesLoading}
+              >
+                Upload wheel file
+                <input
+                  type="file"
+                  accept=".whl"
+                  hidden
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = '';
+                    if (file) void uploadFile(file);
+                  }}
+                />
+              </Button>
+
+              {filesLoading ? (
+                <CenteredSpinner />
+              ) : packageFiles.length === 0 ? (
+                <Typography variant="body2" color="text.secondary">
+                  No files uploaded yet — this package cannot be installed on an Edge with no
+                  internet access until at least one wheel file is uploaded here.
+                </Typography>
+              ) : (
+                <Stack gap={1}>
+                  {packageFiles.map((file) => (
+                    <Paper key={file.id} variant="outlined" sx={{ p: 1.25 }}>
+                      <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1}>
+                        <Box minWidth={0}>
+                          <Typography fontFamily="monospace" fontSize={13} noWrap>{file.filename}</Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            {(file.size_bytes / (1024 * 1024)).toFixed(2)} MB · uploaded by {file.uploaded_by}
+                          </Typography>
+                        </Box>
+                        <IconButton size="small" color="error" title="Remove file" disabled={uploading} onClick={() => void deleteFile(file)}>
+                          <DeleteOutlineIcon fontSize="small" />
+                        </IconButton>
+                      </Stack>
+                    </Paper>
+                  ))}
+                </Stack>
+              )}
+            </Stack>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setFilesPackage(null)} disabled={uploading}>Close</Button>
           </DialogActions>
         </Dialog>
 

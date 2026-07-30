@@ -1,0 +1,55 @@
+package middleware
+
+import (
+	"ai-service/pkg/jwt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+// Regression: /v1/pip/simple/ (the internal PEP 503 package index edge-agent's
+// pip points --index-url at) must bypass JWT entirely — pip itself makes the
+// request and has no mechanism to attach a bearer token. Without this
+// exemption every request 401'd with "missing authorization" before ever
+// reaching the handler, found live the first time an admin-uploaded package
+// was fetched through the real endpoint.
+func TestAuth_ExemptsPipSimpleIndexFromJWT(t *testing.T) {
+	mgr := jwt.NewManager("test-secret")
+	called := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	})
+	handler := Auth(mgr)(next)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/pip/simple/somepkg/", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if !called {
+		t.Fatalf("expected the handler to run without a token, got status %d", rec.Code)
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+}
+
+func TestAuth_StillRejectsUnauthenticatedAdminRoutes(t *testing.T) {
+	mgr := jwt.NewManager("test-secret")
+	called := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+	})
+	handler := Auth(mgr)(next)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/admin/python-packages/somepkg/files", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if called {
+		t.Fatal("expected the admin upload route to still require a token")
+	}
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rec.Code)
+	}
+}

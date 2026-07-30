@@ -744,10 +744,34 @@ func (s *DeploymentSupervisor) getVersion(client *Client, cfg *Config, versionID
 	return v, nil
 }
 
+// pipRequirementLine renders one package's resolved version into a pip
+// requirement line. ai-service's ResolveRuntime does not pin every package
+// to one exact version — a tool that only declares a range constraint (e.g.
+// Camera's opencv-python-headless ">=4.8,<5") with no exact/user override
+// keeps that raw constraint string in RuntimePackage.Version, for pip
+// itself to resolve. Only a bare version number (no leading comparison
+// operator) needs the "==" pip requires for an exact pin; a string that
+// already starts with an operator (>=, <=, ==, !=, ~=, >, <) must be
+// concatenated as-is, or pip sees a malformed requirement like
+// "name==>=4.8,<5" instead of "name>=4.8,<5".
+func pipRequirementLine(name, version string) string {
+	if version == "" {
+		return name
+	}
+	switch version[0] {
+	case '=', '>', '<', '!', '~':
+		return name + version
+	default:
+		return name + "==" + version
+	}
+}
+
 // translateRuntimeLock renders ai-service's WorkflowVersion.RuntimeLockJSON
-// (python_version + exact-pinned packages, no per-package hash field today)
-// into edge-agent's RuntimeInstallSpec. The resulting RequirementsSHA256 is
-// a self-consistency check only (computed from content we just derived
+// (python_version + resolved packages — exact-pinned where something pinned
+// them, otherwise the raw tool-declared constraint for pip to resolve
+// itself; no per-package hash field today) into edge-agent's
+// RuntimeInstallSpec. The resulting RequirementsSHA256 is a
+// self-consistency check only (computed from content we just derived
 // ourselves), not an independent transit-integrity signature from the
 // server — see runtime_manager.go's lockHasHashes comment for why
 // --require-hashes is skipped for hash-less locks like this one.
@@ -771,7 +795,7 @@ func translateRuntimeLock(version *WorkflowVersionDTO) (RuntimeInstallSpec, erro
 	}
 	var sb strings.Builder
 	for _, p := range lock.Packages {
-		fmt.Fprintf(&sb, "%s==%s\n", p.Name, p.Version)
+		fmt.Fprintf(&sb, "%s\n", pipRequirementLine(p.Name, p.Version))
 	}
 	content := sb.String()
 	sum := sha256.Sum256([]byte(content))
