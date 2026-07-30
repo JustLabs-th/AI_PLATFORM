@@ -64,6 +64,7 @@ import {
   keyFromName,
   newWorkflowDefinition,
   parseWorkflowDefinition,
+  toApiWorkflowDefinition,
 } from '@/components/workflow/definition';
 import {
   DEFAULT_TOOL_MANIFESTS,
@@ -189,13 +190,17 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
     }
   };
 
-  const definition = useMemo<WorkflowDefinition>(() => ({
+  const editorDefinition = useMemo<WorkflowDefinition>(() => ({
     schema_version: 1,
     nodes,
     edges,
     code_blocks: blocks,
     runtime,
   }), [nodes, edges, blocks, runtime]);
+  const definition = useMemo(
+    () => toApiWorkflowDefinition(editorDefinition),
+    [editorDefinition],
+  );
 
   useEffect(() => {
     if (!packagesOpen || packageName.trim().length < 2) {
@@ -236,7 +241,9 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
     if (!selected || !packageName.trim() || !packageVersion.trim()) return;
     setPackageBusy(true);
     try {
-      if (dirty && !(await saveDraft())) return;
+      // Persist the canonical runtime schema even when this is an old draft
+      // that was opened and published without another visual edit.
+      if (!(await saveDraft())) return;
       const packages = await workflowApi.addPackage(
         projectKey,
         selected.workflow_key,
@@ -336,7 +343,7 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
       setDeployVersionId(orderedVersions[0]?.id || '');
       const latestDefinition = orderedVersions[0]?.definition_json
         ? parseWorkflowDefinition(orderedVersions[0].definition_json as unknown as Workflow['draft_json'])
-        : definition;
+        : editorDefinition;
       const configuredCameras = latestDefinition.nodes.filter(
         (node) =>
           isCameraType(node.data.toolType) &&
@@ -436,7 +443,7 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
     setSaving(true);
     try {
       const saved = await workflowApi.saveDraft(projectKey, selected.workflow_key, {
-        draft_json: definition as unknown as JsonMap,
+        draft_json: definition,
         updated_at: selected.updated_at,
       });
       setSelected((current) => ({ ...current!, updated_at: saved.updated_at }));
@@ -459,7 +466,7 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
       const result = await workflowApi.validate(
         projectKey,
         selected.workflow_key,
-        definition as unknown as JsonMap,
+        definition,
       );
       const errors = Array.isArray(result?.errors)
         ? result.errors.map((item) => {
@@ -593,10 +600,16 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
 
     const isToolToMain = source.data?.kind === 'tool' && target.data?.kind === 'main';
     const isMainToTool = source.data?.kind === 'main' && target.data?.kind === 'tool';
-    const isToolToTool = source.data?.kind === 'tool' && target.data?.kind === 'tool';
 
-    if (isToolToMain || isMainToTool || isToolToTool) {
-      setEdges((current) => addEdge({ ...connection, animated: true }, current));
+    if (isToolToMain || isMainToTool) {
+      const toolNode = isToolToMain ? source : target;
+      const mainNode = isToolToMain ? target : source;
+      setEdges((current) => addEdge({
+        ...connection,
+        source: toolNode.id,
+        target: mainNode.id,
+        animated: true,
+      }, current));
       setDirty(true);
     }
   }, [nodes, setEdges]);

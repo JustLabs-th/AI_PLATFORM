@@ -56,6 +56,14 @@ export interface FlowData extends Record<string, unknown> {
   label: string;
   toolType?: string;
   nodeKey?: string;
+  tool_key?: string;
+  blocks?: Array<{
+    id: string;
+    name?: string;
+    order: number;
+    enabled: boolean;
+    code: string;
+  }>;
   config?: JsonMap;
   configComplete?: boolean;
 }

@@ -1,5 +1,5 @@
 import type { Node } from '@xyflow/react';
-import type { FlowData, Workflow, WorkflowDefinition } from './types';
+import type { FlowData, JsonMap, Workflow, WorkflowDefinition } from './types';
 
 const LEGACY_STARTER_CODE =
   '# Connected tools are available in this workflow.\n\ndef main():\n    pass\n';
@@ -44,6 +44,74 @@ export const newWorkflowDefinition = (): WorkflowDefinition => ({
   ],
 });
 
+// The editor keeps React Flow concerns (generic "main"/"tool" node types,
+// positions, animation) separate from the persisted runtime contract. Save,
+// validate, publish and Edge execution all consume this canonical shape.
+export const toApiWorkflowDefinition = (
+  definition: WorkflowDefinition,
+): JsonMap => {
+  const mainNode = definition.nodes.find(
+    (node) =>
+      node.data?.kind === 'main' ||
+      node.id === 'main' ||
+      node.type === 'main' ||
+      node.type === 'python_main',
+  );
+  const mainNodeId = mainNode?.id || 'main';
+
+  return {
+    schema_version: definition.schema_version || 1,
+    main_node_id: mainNodeId,
+    nodes: definition.nodes.map((node) => {
+      const isMain =
+        node.id === mainNodeId ||
+        node.data?.kind === 'main' ||
+        node.type === 'main' ||
+        node.type === 'python_main';
+      if (isMain) {
+        return {
+          ...node,
+          type: 'python_main',
+          data: {
+            ...node.data,
+            kind: 'main',
+            blocks: definition.code_blocks.map((block, index) => ({
+              id: block.id,
+              order: index + 1,
+              enabled: true,
+              code: block.code,
+            })),
+          },
+        };
+      }
+
+      const toolKey = String(node.data?.nodeKey || node.data?.tool_key || node.id);
+      return {
+        ...node,
+        type: 'tool',
+        data: {
+          ...node.data,
+          kind: 'tool',
+          tool_key: toolKey,
+          nodeKey: toolKey,
+        },
+      };
+    }),
+    edges: definition.edges.map((edge) => {
+      const sourceIsMain = edge.source === mainNodeId;
+      const targetIsMain = edge.target === mainNodeId;
+      return {
+        ...edge,
+        source: sourceIsMain && !targetIsMain ? edge.target : edge.source,
+        target: sourceIsMain && !targetIsMain ? mainNodeId : edge.target,
+        type: 'tool_binding',
+        animated: false,
+      };
+    }),
+    runtime: definition.runtime,
+  };
+};
+
 export const parseWorkflowDefinition = (
   value: Workflow['draft_json'],
 ): WorkflowDefinition => {
@@ -54,7 +122,11 @@ export const parseWorkflowDefinition = (
     }
 
     const hasMain = parsed.nodes.some(
-      (node: Node<FlowData>) => node.data?.kind === 'main' || node.id === 'main',
+      (node: Node<FlowData>) =>
+        node.data?.kind === 'main' ||
+        node.id === parsed.main_node_id ||
+        node.id === 'main' ||
+        node.type === 'python_main',
     );
     const sourceNodes: Node<FlowData>[] = hasMain
       ? parsed.nodes
@@ -66,33 +138,63 @@ export const parseWorkflowDefinition = (
     );
     const preservedKeys = new Set<string>();
     const normalizedNodes = sourceNodes.map((node) => {
-      const isMainNode = node.data?.kind === 'main' || node.id === 'main' || node.type === 'main';
+      const isMainNode =
+        node.data?.kind === 'main' ||
+        node.id === parsed.main_node_id ||
+        node.id === 'main' ||
+        node.type === 'main' ||
+        node.type === 'python_main';
       if (isMainNode) {
-        return { ...node, deletable: false };
+        return {
+          ...node,
+          type: 'main',
+          deletable: false,
+          data: { ...node.data, kind: 'main' as const, label: node.data?.label || 'Python Main' },
+        };
       }
-      if (node.data?.kind !== 'tool') return node;
-      const existingKey = String(node.data.nodeKey || '').trim();
+      const toolType = String(node.data?.toolType || (node.type !== 'tool' ? node.type : '') || 'tool');
+      const toolData = {
+        ...node.data,
+        kind: 'tool' as const,
+        toolType,
+        nodeKey: String(node.data?.nodeKey || node.data?.tool_key || '').trim(),
+      };
+      const normalizedToolNode = { ...node, type: 'tool', data: toolData };
+      const existingKey = toolData.nodeKey;
       if (existingKey && !preservedKeys.has(existingKey)) {
         preservedKeys.add(existingKey);
-        return node;
+        return normalizedToolNode;
       }
-      const type = node.data.toolType || 'tool';
+      const type = toolType;
       const prefix = keyFromName(type) || 'tool';
       let sequence = 1;
       while (usedKeys.has(`${prefix}-${sequence}`)) sequence += 1;
       const nodeKey = `${prefix}-${sequence}`;
       usedKeys.add(nodeKey);
       return {
-        ...node,
+        ...normalizedToolNode,
         data: {
-          ...node.data,
+          ...toolData,
           nodeKey,
         },
       };
     });
     const starter = newWorkflowDefinition().code_blocks;
-    const codeBlocks = Array.isArray(parsed.code_blocks) && parsed.code_blocks.length
-      ? parsed.code_blocks.map((block: { id: string; name: string; code: string }) =>
+    const persistedMain = parsed.nodes.find(
+      (node: Node<FlowData>) =>
+        node.id === parsed.main_node_id || node.type === 'python_main' || node.data?.kind === 'main',
+    );
+    const persistedBlocks = Array.isArray(persistedMain?.data?.blocks)
+      ? [...persistedMain.data.blocks]
+        .sort((a, b) => Number(a.order) - Number(b.order))
+        .filter((block) => block.enabled !== false)
+        .map((block) => ({ id: block.id, name: block.name || `Block ${block.order}`, code: block.code }))
+      : [];
+    const sourceBlocks = Array.isArray(parsed.code_blocks) && parsed.code_blocks.length
+      ? parsed.code_blocks
+      : persistedBlocks;
+    const codeBlocks = sourceBlocks.length
+      ? sourceBlocks.map((block: { id: string; name: string; code: string }) =>
         block.code === LEGACY_STARTER_CODE
           ? { ...block, name: 'Getting started', code: starter[0].code }
           : block)
@@ -101,7 +203,16 @@ export const parseWorkflowDefinition = (
     return {
       schema_version: Number(parsed.schema_version) || 1,
       nodes: normalizedNodes,
-      edges: parsed.edges,
+      edges: parsed.edges.map((edge: { source: string; target: string }) => {
+        const sourceIsMain = edge.source === parsed.main_node_id;
+        return {
+          ...edge,
+          source: sourceIsMain ? edge.target : edge.source,
+          target: sourceIsMain ? parsed.main_node_id : edge.target,
+          type: undefined,
+          animated: true,
+        };
+      }),
       code_blocks: codeBlocks,
       runtime: parsed.runtime && typeof parsed.runtime === 'object'
         ? {
