@@ -42,6 +42,12 @@ var toolRegistry = map[string]domain.ToolManifest{
 		Runtime: domain.ToolRuntime{Packages: []domain.RuntimePackageConstraint{
 			{Name: "opencv-python-headless", VersionConstraint: ">=4.8,<5"},
 			{Name: "Pillow", VersionConstraint: ">=10.0"},
+			// Needed by get_zones/in_zone/filter_by_zone (point-in-polygon
+			// checks against this node's own drawn Detection Zones/ROIs).
+			// Previously only declared by the standalone "zone" tool type,
+			// which duplicated this and has been removed — Camera's own
+			// zone functions are the real, actively-used implementation.
+			{Name: "shapely", VersionConstraint: ">=2.0"},
 		}},
 	},
 	"http": {
@@ -64,17 +70,6 @@ var toolRegistry = map[string]domain.ToolManifest{
 			{Name: "error", Label: "Log Error", Signature: "error(message: str, **kwargs)", Snippet: `tools.logs.error("{{message}}")`},
 		},
 		Runtime: domain.ToolRuntime{}, // built-in, no extra packages
-	},
-	"zone": {
-		Type: "zone", Name: "Zone / ROI", Category: "AI", Version: 1, Icon: "scan",
-		ConfigSchema: json.RawMessage(`{"type":"object","properties":{"zone_name":{"type":"string","default":"Zone 1"},"min_dwell_sec":{"type":"number","default":2.0}}}`),
-		Functions: []domain.ToolFunction{
-			{Name: "filter_detections", Label: "Filter Detections in Zone", Signature: "filter_detections(tool_key: str, detections: dict) -> dict", Snippet: `zone_matches = tools.zone.filter_detections("{{tool_key}}", result)`},
-			{Name: "contains", Label: "Check Point in Zone", Signature: "contains(tool_key: str, x: int, y: int) -> bool", Snippet: `in_zone = tools.zone.contains("{{tool_key}}", x, y)`},
-		},
-		Runtime: domain.ToolRuntime{Packages: []domain.RuntimePackageConstraint{
-			{Name: "shapely", VersionConstraint: ">=2.0"},
-		}},
 	},
 	"model": {
 		Type: "model", Name: "Model", Category: "AI", Version: 1, Icon: "cpu",

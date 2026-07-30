@@ -23,7 +23,7 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 | 2 | Dataset & Labeling | 🟡 | Labeling loop, AI-assist, job-linked annotations. Left: dataset snapshots, review states, quality reports. |
 | 3 | Model Training & Testing | 🟡 | Train/test/metrics/versions live. Left: reproducibility metadata, version compare, promotion/rollback. |
 | 4 | Workflow Builder | 🟡 | Editor, blocks, publish, optimistic lock. Left: hook extraction, migrations, undo/redo, autosave. |
-| 5 | Workflow Tool Nodes | 🟡 | Registry + typed editors + Python adapters authored. **2026-07-30: fixed a critical bug where no tool node authored through the real UI could ever publish or bind at runtime (`tool_key`/`toolType` shape mismatch) — live-verified for Event; shipped per-node Model version selection (published-with-workflow, no separate deploy-time step); fixed camera bindings crashing every deployment (`config_overrides` shape mismatch); Model tool: dropped the broken "Execution Device" control, added IoU/max-detections tunables, YOLO object tracking with persistent `track_id`, and track-based stability filtering/confidence smoothing.** Left: live-verify remaining tool types, custom-tool admin. |
+| 5 | Workflow Tool Nodes | 🟡 | Registry + typed editors + Python adapters authored. **2026-07-30: fixed a critical bug where no tool node authored through the real UI could ever publish or bind at runtime (`tool_key`/`toolType` shape mismatch) — live-verified for Event; shipped per-node Model version selection (published-with-workflow, no separate deploy-time step); fixed camera bindings crashing every deployment (`config_overrides` shape mismatch); Model tool: dropped the broken "Execution Device" control, added IoU/max-detections tunables, YOLO object tracking with persistent `track_id`, and track-based stability filtering/confidence smoothing; removed the standalone "Zone / ROI" tool node (duplicated Camera's own zone/ROI system, which is the real one).** Left: live-verify remaining tool types, custom-tool admin. |
 | 6 | Python Runtime & Packages | 🟡 | Admin registry, locks, isolated venvs. Left: install task contract, offline bundles, arch artifacts, scanning. |
 | 7 | Edge Deploy & Execution | 🟡 | Registration, heartbeat, deploy API, **process supervisor running published Workflows end-to-end with per-node model download/injection, revision reconcile, upgrade-in-place restart (2s backoff), automatic rollback on repeated post-upgrade crash-loop, and a memory resource limit**. Left: persistent local state across Edge restart. |
 | 8 | Interactive Sessions | ⬜ | Not started. Depends on Edge supervisor + sandbox. |
@@ -1976,6 +1976,31 @@ duration; stable error code; redacted error message; core resource metrics.
     `test_apply_track_stability_prunes_stale_tracks`,
     `test_predict_applies_stability_filter_when_configured`). Not live-deployed to a real Edge with
     ultralytics installed this round (same local-sandbox limitation as the entry above).
+
+- **Removed the standalone "Zone / ROI" tool node — duplicated Camera's own zone/ROI system
+  (user-directed).** The Camera tool node already owns Detection Zones/ROIs end-to-end: drawn on a
+  live camera frame in `CameraToolProperties.tsx`, stored in the Camera node's own `config.zones`
+  (multiple named zones per camera), and read at runtime by `tools.camera.get_zones/in_zone/
+  filter_by_zone`. The separate "Zone / ROI" tool type was a second, more primitive implementation
+  (single unnamed polygon via `config.polygon`, no real dwell-time logic despite declaring
+  `min_dwell_sec`) that was never wired into the frontend's property-editor dispatch (its
+  `ZoneToolProperties.tsx` was already dead code, unreachable from the real UI) — a duplicate,
+  confusing, and non-functional path with no reason to keep once flagged.
+  - **Removed:** ai-service's `toolRegistry["zone"]` entry (`workflow_handler.go`) — the node no
+    longer appears in `GET /workflow-tools` or the Add Tool palette. edge-agent's `ZoneTool` class,
+    its `zone = ZoneTool()` singleton, and its `__init__.py` export. Frontend's
+    `ZoneToolProperties.tsx` (already-dead file).
+  - **Follow-up fix:** Camera's own `Runtime.Packages` never declared `shapely`, even though
+    `CameraTool.in_zone`/`filter_by_zone` (the real, actively-used zone implementation) import it —
+    only the now-removed "zone" tool type declared it, so removing that tool type would have quietly
+    stopped `shapely` from ever being installed for the zone filtering that's actually in use. Added
+    `shapely>=2.0` to Camera's own `Runtime.Packages` instead.
+  - **Verification:** `go build`/`go vet`/`go test ./...` clean in ai-service and edge-agent;
+    `npx tsc --noEmit` clean in frontend; Python `pytest` clean (pre-existing, environment-specific
+    failure in `test_tools_event.py::test_emit_writes_atomic_spool_record` on Windows — a
+    POSIX-permission-bits assertion that Windows `chmod` can't satisfy — unrelated to this change,
+    not introduced by it). Confirmed via grep that no remaining reference to the removed tool exists
+    anywhere in any of the four repos.
 
 ---
 

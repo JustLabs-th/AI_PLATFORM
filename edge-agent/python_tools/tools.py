@@ -514,44 +514,6 @@ class VariablesTool:
         return name in _variable_store
 
 
-class ZoneTool:
-    def filter_detections(self, tool_key: str, detections: Any) -> Any:
-        cfg = _tool_configs.get(tool_key, {})
-        zone_name = cfg.get("zone_name", "Zone 1")
-        min_dwell = cfg.get("min_dwell_sec", 2.0)
-        logger.info(f"[tools.zone.filter_detections] Filtering detections for {tool_key} (zone={zone_name}, min_dwell={min_dwell}s)")
-        
-        try:
-            from shapely.geometry import Polygon, Point
-            polygon_coords = cfg.get("polygon")
-            if polygon_coords and isinstance(polygon_coords, list) and len(polygon_coords) >= 3:
-                poly = Polygon(polygon_coords)
-                filtered = []
-                if isinstance(detections, list):
-                    for det in detections:
-                        pt = Point(det.get("x", 0), det.get("y", 0)) if isinstance(det, dict) else Point(0, 0)
-                        if poly.contains(pt):
-                            filtered.append(det)
-                    return filtered
-        except ImportError:
-            logger.warning("[tools.zone] Shapely not installed, returning all detections")
-        
-        return detections
-
-    def contains(self, tool_key: str, x: float, y: float) -> bool:
-        cfg = _tool_configs.get(tool_key, {})
-        logger.info(f"[tools.zone.contains] Checking point ({x}, {y}) in {tool_key}")
-        try:
-            from shapely.geometry import Polygon, Point
-            polygon_coords = cfg.get("polygon")
-            if polygon_coords and isinstance(polygon_coords, list) and len(polygon_coords) >= 3:
-                poly = Polygon(polygon_coords)
-                return poly.contains(Point(x, y))
-        except ImportError:
-            pass
-        return True
-
-
 # ── 10. Event Output Tool ─────────────────────────────────────────────────────
 
 class EventTool:
@@ -704,7 +666,6 @@ def _write_event_quota(spool_dir: str, quota: Dict[str, Any]):
 camera = CameraTool()
 http = HTTPTool()
 logs = LogsTool()
-zone = ZoneTool()
 model = ModelTool()
 mqtt = MQTTTool()
 database = DatabaseTool()
