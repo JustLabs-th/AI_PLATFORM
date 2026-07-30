@@ -3,7 +3,15 @@ import types
 import unittest
 from unittest.mock import MagicMock, patch
 
-from tools import ModelTool, _model_cache, _normalize_detections, set_tool_configs
+from tools import (
+    ModelTool,
+    _apply_track_stability,
+    _frame_counters,
+    _model_cache,
+    _normalize_detections,
+    _track_state,
+    set_tool_configs,
+)
 
 
 class _FakeBoxes:
@@ -43,10 +51,14 @@ class ModelToolTests(unittest.TestCase):
     def setUp(self):
         set_tool_configs({})
         _model_cache.clear()
+        _track_state.clear()
+        _frame_counters.clear()
 
     def tearDown(self):
         set_tool_configs({})
         _model_cache.clear()
+        _track_state.clear()
+        _frame_counters.clear()
 
     def test_predict_raises_when_configured_model_key_missing_on_disk(self):
         # Regression: a configured (non-default) model_key that doesn't
@@ -181,6 +193,53 @@ class ModelToolTests(unittest.TestCase):
         with patch.dict(sys.modules, {"ultralytics": fake_yolo_module}):
             result = ModelTool().predict("model_1", image=object())
         self.assertNotIn("track_id", result["detections"][0])
+
+    def test_apply_track_stability_suppresses_until_min_frames_reached(self):
+        # A track_id below min_track_frames must be dropped; once it has
+        # appeared enough consecutive calls, it starts passing through.
+        det = {"track_id": 7, "confidence": 0.8}
+        r1 = _apply_track_stability("model_1", [det], min_track_frames=3, smoothing_window=1)
+        r2 = _apply_track_stability("model_1", [det], min_track_frames=3, smoothing_window=1)
+        r3 = _apply_track_stability("model_1", [det], min_track_frames=3, smoothing_window=1)
+        self.assertEqual(r1, [])
+        self.assertEqual(r2, [])
+        self.assertEqual(len(r3), 1)
+        self.assertEqual(r3[0]["track_id"], 7)
+
+    def test_apply_track_stability_smooths_confidence_across_calls(self):
+        r1 = _apply_track_stability(
+            "model_1", [{"track_id": 1, "confidence": 0.9}], min_track_frames=1, smoothing_window=2)
+        r2 = _apply_track_stability(
+            "model_1", [{"track_id": 1, "confidence": 0.5}], min_track_frames=1, smoothing_window=2)
+        self.assertEqual(r1[0]["confidence"], 0.9)
+        self.assertEqual(r2[0]["confidence"], 0.7)  # mean(0.9, 0.5)
+
+    def test_apply_track_stability_passes_through_detections_without_track_id(self):
+        det = {"confidence": 0.8}  # tracking off / no id assigned this frame
+        result = _apply_track_stability("model_1", [det], min_track_frames=5, smoothing_window=1)
+        self.assertEqual(result, [det])
+
+    def test_apply_track_stability_prunes_stale_tracks(self):
+        _apply_track_stability("model_1", [{"track_id": 1, "confidence": 0.9}], min_track_frames=1, smoothing_window=1)
+        self.assertIn(1, _track_state["model_1"])
+        for _ in range(31):
+            _apply_track_stability("model_1", [], min_track_frames=1, smoothing_window=1)
+        self.assertNotIn(1, _track_state["model_1"])
+
+    def test_predict_applies_stability_filter_when_configured(self):
+        set_tool_configs({"model_1": {"track": True, "min_track_frames": 2}})
+        boxes = _FakeBoxes([(50.0, 25.0, 150.0, 75.0, 0, 0.9)])
+        boxes.id = [_FakeBoxes._Tensor(3)]
+        fake_result = _FakeResult(boxes, orig_shape=(100, 200), names={0: "person"})
+        fake_yolo_module = types.ModuleType("ultralytics")
+        mock_model_instance = MagicMock()
+        mock_model_instance.track.return_value = [fake_result]
+        fake_yolo_module.YOLO = MagicMock(return_value=mock_model_instance)
+        with patch.dict(sys.modules, {"ultralytics": fake_yolo_module}):
+            first = ModelTool().predict("model_1", image=object())
+            second = ModelTool().predict("model_1", image=object())
+        self.assertEqual(first["detections"], [])
+        self.assertEqual(len(second["detections"]), 1)
 
 
 if __name__ == "__main__":

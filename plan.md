@@ -23,7 +23,7 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 | 2 | Dataset & Labeling | 🟡 | Labeling loop, AI-assist, job-linked annotations. Left: dataset snapshots, review states, quality reports. |
 | 3 | Model Training & Testing | 🟡 | Train/test/metrics/versions live. Left: reproducibility metadata, version compare, promotion/rollback. |
 | 4 | Workflow Builder | 🟡 | Editor, blocks, publish, optimistic lock. Left: hook extraction, migrations, undo/redo, autosave. |
-| 5 | Workflow Tool Nodes | 🟡 | Registry + typed editors + Python adapters authored. **2026-07-30: fixed a critical bug where no tool node authored through the real UI could ever publish or bind at runtime (`tool_key`/`toolType` shape mismatch) — live-verified for Event; shipped per-node Model version selection (published-with-workflow, no separate deploy-time step); fixed camera bindings crashing every deployment (`config_overrides` shape mismatch); Model tool: dropped the broken "Execution Device" control, added IoU/max-detections tunables and YOLO object tracking with persistent `track_id`.** Left: live-verify remaining tool types, custom-tool admin. |
+| 5 | Workflow Tool Nodes | 🟡 | Registry + typed editors + Python adapters authored. **2026-07-30: fixed a critical bug where no tool node authored through the real UI could ever publish or bind at runtime (`tool_key`/`toolType` shape mismatch) — live-verified for Event; shipped per-node Model version selection (published-with-workflow, no separate deploy-time step); fixed camera bindings crashing every deployment (`config_overrides` shape mismatch); Model tool: dropped the broken "Execution Device" control, added IoU/max-detections tunables, YOLO object tracking with persistent `track_id`, and track-based stability filtering/confidence smoothing.** Left: live-verify remaining tool types, custom-tool admin. |
 | 6 | Python Runtime & Packages | 🟡 | Admin registry, locks, isolated venvs. Left: install task contract, offline bundles, arch artifacts, scanning. |
 | 7 | Edge Deploy & Execution | 🟡 | Registration, heartbeat, deploy API, **process supervisor running published Workflows end-to-end with per-node model download/injection, revision reconcile, upgrade-in-place restart (2s backoff), automatic rollback on repeated post-upgrade crash-loop, and a memory resource limit**. Left: persistent local state across Edge restart. |
 | 8 | Interactive Sessions | ⬜ | Not started. Depends on Edge supervisor + sandbox. |
@@ -1948,6 +1948,34 @@ duration; stable error code; redacted error message; core resource metrics.
     `test_predict_omits_track_id_when_tracking_disabled`). Not live-deployed to a real Edge with
     ultralytics installed this round (same local-sandbox limitation noted in the entry above); the
     call-argument and output-shape assertions are the verification for this change.
+
+- **Model tool node: track-based stability filtering + confidence smoothing (follow-up to object
+  tracking, user-requested inference-time stability trick).** Two new config fields, only meaningful
+  when `track` is on (they key off `track_id`): `min_track_frames` (a track must appear this many
+  consecutive calls before its detections are reported — suppresses single-frame flicker/false
+  positives) and `confidence_smoothing_window` (reports the mean of the last N raw confidences for
+  that track instead of the current frame's alone).
+  - **Fix, edge-agent** (`python_tools/tools.py`): new module-level `_track_state`/`_frame_counters`
+    (per `tool_key`, per `track_id`: hit count, confidence history, last-seen frame) and
+    `_apply_track_stability(tool_key, detections, min_track_frames, smoothing_window)` — increments
+    each seen track's hit count and confidence history, drops detections whose track hasn't hit
+    `min_track_frames` yet, replaces `confidence` with the rolling mean when smoothing is on, and
+    prunes any track not seen for 30 calls so a long-running deployment's state doesn't grow
+    unbounded. Detections with no `track_id` (tracking off) pass through untouched. `ModelTool.predict()`
+    calls this after `_normalize_detections` only when `track` is on and at least one of the two
+    fields is non-default (`> 1`) — zero-config behavior is unchanged.
+  - **Fix, ai-service** (`workflow_handler.go`): Model tool's `ConfigSchema` gained
+    `min_track_frames` (1-30, default 1) and `confidence_smoothing_window` (1-10, default 1).
+  - **Fix, frontend** (`ModelToolProperties.tsx`): both fields render only while the "Enable Object
+    Tracking" switch is on, alongside the existing `track_id` explainer.
+  - **Verification:** `go build`/`go vet`/`go test ./...` clean in ai-service; `npx tsc --noEmit`
+    clean in frontend; Python `pytest` clean (14 tests total in `test_tools_model.py`, 5 new:
+    `test_apply_track_stability_suppresses_until_min_frames_reached`,
+    `test_apply_track_stability_smooths_confidence_across_calls`,
+    `test_apply_track_stability_passes_through_detections_without_track_id`,
+    `test_apply_track_stability_prunes_stale_tracks`,
+    `test_predict_applies_stability_filter_when_configured`). Not live-deployed to a real Edge with
+    ultralytics installed this round (same local-sandbox limitation as the entry above).
 
 ---
 

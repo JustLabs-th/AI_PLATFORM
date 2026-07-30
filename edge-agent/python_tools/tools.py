@@ -247,6 +247,70 @@ def _normalize_detections(results: Any) -> List[Dict[str, Any]]:
     return detections
 
 
+# Per-tool_key, per-track_id stability state: {tool_key: {track_id: {"hits",
+# "conf_history", "last_frame"}}}. Only meaningful when track=True, since
+# stability filtering/smoothing correlates detections by track_id across
+# calls. A track's state is dropped once it hasn't appeared for
+# _TRACK_STATE_STALE_FRAMES calls (ByteTrack itself may have already retired
+# it, or reassigned a new id after a gap) — otherwise a long-running
+# deployment with objects constantly entering/leaving frame would leak state
+# for every track_id ever seen.
+_track_state: Dict[str, Dict[int, Dict[str, Any]]] = {}
+_frame_counters: Dict[str, int] = {}
+_TRACK_STATE_STALE_FRAMES = 30
+
+
+def _apply_track_stability(
+    tool_key: str,
+    detections: List[Dict[str, Any]],
+    min_track_frames: int,
+    smoothing_window: int,
+) -> List[Dict[str, Any]]:
+    """Filters/smooths track-carrying detections using per-track_id history.
+
+    min_track_frames: a track must have appeared this many consecutive calls
+    (including this one) before its detections are kept — suppresses
+    single-frame flicker/false-positives that never form a real track.
+    smoothing_window: "confidence" is replaced with the mean of the last N
+    raw confidences seen for that track_id — smooths per-frame confidence
+    jitter without changing which detections pass min_track_frames.
+    Detections with no "track_id" (tracking off, or this frame's box wasn't
+    assigned one) pass through unchanged — this filter only ever applies to
+    tracked detections.
+    """
+    frame = _frame_counters.get(tool_key, 0) + 1
+    _frame_counters[tool_key] = frame
+    state_by_track = _track_state.setdefault(tool_key, {})
+
+    kept: List[Dict[str, Any]] = []
+    seen_this_frame = set()
+    for det in detections:
+        track_id = det.get("track_id")
+        if track_id is None:
+            kept.append(det)
+            continue
+        seen_this_frame.add(track_id)
+        state = state_by_track.setdefault(track_id, {"hits": 0, "conf_history": []})
+        state["hits"] += 1
+        state["last_frame"] = frame
+        state["conf_history"].append(det["confidence"])
+        if smoothing_window > 1:
+            state["conf_history"] = state["conf_history"][-smoothing_window:]
+            det = {**det, "confidence": round(sum(state["conf_history"]) / len(state["conf_history"]), 6)}
+        if state["hits"] >= min_track_frames:
+            kept.append(det)
+
+    # Prune stale tracks (not seen this frame, and idle past the threshold)
+    # so memory doesn't grow unbounded over a long-running deployment.
+    for track_id in list(state_by_track.keys()):
+        if track_id in seen_this_frame:
+            continue
+        if frame - state_by_track[track_id]["last_frame"] > _TRACK_STATE_STALE_FRAMES:
+            del state_by_track[track_id]
+
+    return kept
+
+
 class ModelTool:
     def predict(self, tool_key: str, image: Any, confidence: Optional[float] = None) -> Any:
         cfg = _tool_configs.get(tool_key, {})
@@ -254,6 +318,8 @@ class ModelTool:
         iou_thresh = cfg.get("iou", 0.45)
         max_det = cfg.get("max_det", 300)
         track = bool(cfg.get("track", False))
+        min_track_frames = max(1, int(cfg.get("min_track_frames", 1)))
+        smoothing_window = max(1, int(cfg.get("confidence_smoothing_window", 1)))
         model_key = cfg.get("model_key", "default_model")
         logger.info(
             f"[tools.model.predict] Running inference (model={model_key}, conf={conf_thresh}, "
@@ -306,10 +372,13 @@ class ModelTool:
             results = model.track(image, conf=conf_thresh, iou=iou_thresh, max_det=max_det, persist=True)
         else:
             results = model.predict(image, conf=conf_thresh, iou=iou_thresh, max_det=max_det)
+        detections = _normalize_detections(results)
+        if track and (min_track_frames > 1 or smoothing_window > 1):
+            detections = _apply_track_stability(tool_key, detections, min_track_frames, smoothing_window)
         return {
             "model_key": resolved_model_key,
             "confidence_threshold": conf_thresh,
-            "detections": _normalize_detections(results),
+            "detections": detections,
         }
 
 

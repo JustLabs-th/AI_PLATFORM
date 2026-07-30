@@ -116,10 +116,38 @@ export const ModelToolProperties: React.FC<ToolPropertyEditorProps> = ({
         label="Enable Object Tracking"
       />
       {Boolean(safeConfig.track) && (
-        <Alert severity="info" sx={{ mt: -1 }}>
-          Each detection gets a persistent <code>track_id</code> that follows the same object across
-          frames on this node (ByteTrack), useful for counting or dwell-time logic.
-        </Alert>
+        <>
+          <Alert severity="info" sx={{ mt: -1 }}>
+            Each detection gets a persistent <code>track_id</code> that follows the same object
+            across frames on this node (ByteTrack), useful for counting or dwell-time logic.
+          </Alert>
+
+          <TextField
+            size="small"
+            label="Min Consecutive Frames"
+            type="number"
+            value={safeConfig.min_track_frames ?? 1}
+            onChange={(e) => {
+              const val = Math.max(1, Math.min(30, Math.round(Number(e.target.value)) || 1));
+              setField('min_track_frames', val);
+            }}
+            inputProps={{ min: 1, max: 30, step: 1 }}
+            helperText="A tracked object must appear this many frames in a row before it's reported — filters out single-frame flicker/false positives (1 = report immediately)"
+          />
+
+          <TextField
+            size="small"
+            label="Confidence Smoothing Window"
+            type="number"
+            value={safeConfig.confidence_smoothing_window ?? 1}
+            onChange={(e) => {
+              const val = Math.max(1, Math.min(10, Math.round(Number(e.target.value)) || 1));
+              setField('confidence_smoothing_window', val);
+            }}
+            inputProps={{ min: 1, max: 10, step: 1 }}
+            helperText="Reports the average confidence over the last N frames for each tracked object, instead of just the current frame (1 = no smoothing)"
+          />
+        </>
       )}
     </Stack>
   );
