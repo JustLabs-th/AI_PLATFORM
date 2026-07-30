@@ -1,6 +1,6 @@
 services:
   ai-service:
-    image: 192.168.89.20/sumitomorubber_thailand/ai-service:latest
+    image: ${AI_SERVICE_IMAGE:-192.168.89.12:5000/sumitomorubber_thailand/ai-service:latest}
     restart: unless-stopped
     env_file: [.env]
     ports:
@@ -10,7 +10,7 @@ services:
         condition: service_healthy
 
   frontend:
-    image: 192.168.89.20/sumitomorubber_thailand/ai-frontend:latest
+    image: ${FRONTEND_IMAGE:-192.168.89.12:5000/sumitomorubber_thailand/ai-frontend:latest}
     restart: unless-stopped
     env_file: [.env]
     environment:

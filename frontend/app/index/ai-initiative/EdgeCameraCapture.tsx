@@ -1,0 +1,154 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { Alert, Box, Button, CircularProgress, MenuItem, TextField, Typography } from '@mui/material';
+import PhotoCameraIcon from '@mui/icons-material/PhotoCamera';
+import PlayArrowIcon from '@mui/icons-material/PlayArrow';
+import StopIcon from '@mui/icons-material/Stop';
+import { workflowApi, type EdgeCamera, type WorkflowEdge } from '@/lib/workflowApi';
+import { cameraCaptureApi, type CaptureStatus } from '@/lib/cameraCaptureApi';
+import { useCameraLivePreview } from '@/app/hooks/useCameraLivePreview';
+
+const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+export default function EdgeCameraCapture({
+  projectKey,
+  datasetId,
+  onCaptured,
+}: {
+  projectKey: string;
+  datasetId: string;
+  onCaptured: () => void | Promise<void>;
+}) {
+  const [edges, setEdges] = useState<WorkflowEdge[]>([]);
+  const [cameras, setCameras] = useState<Array<EdgeCamera & { edgeName: string }>>([]);
+  const [cameraId, setCameraId] = useState('');
+  const [capturing, setCapturing] = useState(false);
+  const [captureError, setCaptureError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const cancelled = useRef(false);
+
+  const { previewState, previewError, frameUrl, startLive: startLiveFor, stopLive } = useCameraLivePreview(projectKey);
+
+  useEffect(() => {
+    cancelled.current = false;
+    setLoadError('');
+    void workflowApi.listEdges(projectKey)
+      .then(async (rows) => {
+        const details = await Promise.all(rows.map((edge) => workflowApi.getEdge(projectKey, edge.edge_key)));
+        if (cancelled.current) return;
+        setEdges(details);
+        const next = Array.from(new Map(details.flatMap((edge) =>
+          (edge.cameras || []).filter((camera) => camera.enabled)
+            .map((camera) => ({ ...camera, edgeName: edge.name })))
+          .map((camera) => [`${camera.edge_id}:${camera.camera_key}`, camera])).values());
+        setCameras(next);
+        // Camera rows can be replaced when the backend cleans up duplicate
+        // heartbeat records. Do not retain a now-deleted UUID just because
+        // this dialog/component is still mounted.
+        setCameraId((current) =>
+          current && next.some((camera) => camera.id === current)
+            ? current
+            : next[0]?.id || '',
+        );
+      })
+      .catch((cause) => setLoadError(cause instanceof Error ? cause.message : 'Failed to load Edge cameras.'));
+    return () => { cancelled.current = true; };
+  }, [projectKey]);
+
+  // Reset any live session whenever the camera selection changes, and on
+  // unmount (component cleanup, dialog close, navigation away).
+  useEffect(() => () => stopLive('idle'), [cameraId, stopLive]);
+
+  const startLive = () => void startLiveFor(cameraId);
+
+  const pollCaptureStatus = async (id: string): Promise<CaptureStatus> => {
+    for (let attempt = 0; attempt < 45 && !cancelled.current; attempt += 1) {
+      const result = await cameraCaptureApi.getCaptureRequest(projectKey, id);
+      if (result?.status === 'failed' || result?.status === 'timeout') {
+        throw new Error(result.error_message || result.error_code || `Capture ${result.status}.`);
+      }
+      // Dataset-capture success returns the Image DTO directly (no status field).
+      if (result?.status === 'succeeded' || (result?.id && result?.dataset_id)) return result;
+      await wait(1000);
+    }
+    throw new Error('Capture timed out while waiting for the Edge.');
+  };
+
+  // Capture to Dataset is independent of live preview — it opens its own
+  // one-shot capture-requests session server-side and must keep working
+  // whether or not a live session is currently streaming.
+  const captureToDataset = async () => {
+    if (!cameraId || capturing) return;
+    setCapturing(true);
+    setCaptureError('');
+    try {
+      const accepted = await cameraCaptureApi.createCaptureRequest(projectKey, cameraId, { kind: 'dataset_capture', dataset_id: datasetId });
+      if (!accepted?.id) throw new Error('Capture request was accepted without a request ID.');
+      await pollCaptureStatus(accepted.id);
+      await onCaptured();
+    } catch (cause) {
+      setCaptureError(cause instanceof Error ? cause.message : 'Camera capture failed.');
+    } finally {
+      if (!cancelled.current) setCapturing(false);
+    }
+  };
+
+  const selectedCamera = cameras.find((camera) => camera.id === cameraId);
+  const cameraOffline = selectedCamera?.status === 'no_signal';
+  const isLiveBusy = previewState === 'connecting' || previewState === 'live' || previewState === 'reconnecting';
+
+  return (
+    <Box sx={{ height: 390, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+      <TextField select size="small" label="Edge Camera" value={cameraId}
+        onChange={(event) => setCameraId(event.target.value)} disabled={capturing || isLiveBusy}>
+        {cameras.map((camera) => (
+          <MenuItem key={camera.id} value={camera.id}>
+            {camera.edgeName} / {camera.camera_key}{camera.status ? ` (${camera.status})` : ''}
+          </MenuItem>
+        ))}
+      </TextField>
+      {edges.length > 0 && cameras.length === 0 && <Alert severity="warning">No enabled cameras are reported by this Project&apos;s Edges.</Alert>}
+      {loadError && <Alert severity="error">{loadError}</Alert>}
+      {captureError && <Alert severity="error">{captureError}</Alert>}
+      {previewState === 'error' && previewError && <Alert severity="warning">{previewError}</Alert>}
+
+      <Box sx={{ flex: 1, minHeight: 0, bgcolor: '#000', borderRadius: 1.5, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', position: 'relative' }}>
+        {previewState === 'connecting' && !frameUrl && <CircularProgress sx={{ color: '#fff' }} />}
+        {frameUrl && (
+          <Box component="img" src={frameUrl} alt="Live camera preview" sx={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
+        )}
+        {!frameUrl && previewState !== 'connecting' && (
+          <Typography color="rgba(255,255,255,.55)">
+            {previewState === 'stopped' ? 'Live preview stopped' :
+              previewState === 'error' ? 'Live preview unavailable' :
+                'Select a camera and press Start Live'}
+          </Typography>
+        )}
+        {previewState === 'reconnecting' && (
+          <Box sx={{ position: 'absolute', top: 8, right: 8, display: 'flex', alignItems: 'center', gap: 0.5, bgcolor: 'rgba(0,0,0,.6)', px: 1, py: 0.5, borderRadius: 1 }}>
+            <CircularProgress size={12} sx={{ color: '#fff' }} />
+            <Typography variant="caption" color="#fff">Reconnecting…</Typography>
+          </Box>
+        )}
+      </Box>
+
+      <Box sx={{ display: 'flex', gap: 1 }}>
+        {isLiveBusy ? (
+          <Button variant="outlined" color="error" startIcon={<StopIcon />} onClick={() => stopLive('stopped')}>
+            Stop
+          </Button>
+        ) : (
+          <Button variant="outlined" startIcon={<PlayArrowIcon />} disabled={!cameraId || cameraOffline}
+            onClick={() => void startLive()}>
+            Start Live
+          </Button>
+        )}
+        <Button variant="contained" startIcon={capturing ? <CircularProgress size={16} color="inherit" /> : <PhotoCameraIcon />}
+          disabled={!cameraId || capturing} onClick={() => void captureToDataset()}>
+          {capturing ? 'Capturing…' : 'Capture to Dataset'}
+        </Button>
+      </Box>
+    </Box>
+  );
+}

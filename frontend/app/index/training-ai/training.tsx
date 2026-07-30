@@ -30,7 +30,7 @@ import {
 import FolderIcon from "@mui/icons-material/Folder";
 import { aiFetch } from "@/lib/aiAuth";
 import { subscribeToJobProgress } from "@/lib/jobProgressStream";
-import { Play, Square, Terminal, Database, RefreshCw, Eye, X } from "lucide-react";
+import { Play, Square, Database, RefreshCw, Eye, X } from "lucide-react";
 import { showSnackbar } from "@/components/snackbar";
 import { CenteredSpinner } from "@/components/CenteredSpinner";
 import { useDatasetOptions, formatDatasetBytes } from "../ai-initiative/useDatasetOptions";

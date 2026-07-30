@@ -24,7 +24,6 @@ import {
   Dialog,
   DialogTitle,
   DialogContent,
-  DialogActions,
   Fab, 
   Popover
 } from "@mui/material";
@@ -39,10 +38,7 @@ import {
   Undo,
   X
 } from "lucide-react";
-import { Label as LabelIcon } from "@mui/icons-material";
-import JSZip from "jszip";
 import ModelTrainingTab from "./training";
-import ScadaAiMapping from "./scada";
 import ModelTesting from "./test_model";
 import FatoryMapping from "./factory_mapping";
 import {exportZipModule} from "../../callback/index";
@@ -52,7 +48,7 @@ import { showSnackbar } from "@/components/snackbar";
 // can deep-link straight into a specific tab (?tab=<slug>) instead of only
 // landing on tab 0 and forcing a click through the in-page Tabs bar. Order
 // matches the Tab components below 1:1.
-const TRAINING_AI_TAB_SLUGS = ["training", "testing", "labeling", "mimic", "factory", "deploy"];
+const TRAINING_AI_TAB_SLUGS = ["training", "testing", "labeling", "factory"];
 // Same event name the sidebar dispatches on submenu click — lets an already-
 // mounted instance of this page switch tabs without a full navigation/remount
 // (Next.js doesn't remount this page for a same-route query-string change, so
@@ -141,7 +137,6 @@ const VisionLabSystem: React.FC = () => {
   }, []);
 
   const greenPrimary = "#00e676";
-  const [isEditorMode, setIsEditorMode] = useState(false);
   // Drawing states
   const [drawMode, setDrawMode] = useState<"bbox" | "polygon">("bbox");
   const [isDrawing, setIsDrawing] = useState(false);
@@ -168,14 +163,13 @@ const VisionLabSystem: React.FC = () => {
   const autoLabelBtnRef = useRef<HTMLButtonElement>(null);
   const [autoLabelPanelOpen, setAutoLabelPanelOpen] = useState(false);
   
-  const [userData, setUserData] = useState<any>(null);
     useEffect(()=>{
       try{
           // New AI Service API's User object — a single object (not an array),
           // written by saveSession() in lib/aiAuth.ts at login.
           const raw = localStorage.getItem("userData");
           if (raw) {
-            setUserData(JSON.parse(raw));
+            JSON.parse(raw);
           }
       }catch(e){
         console.log(e)
@@ -229,7 +223,7 @@ const VisionLabSystem: React.FC = () => {
   const fetchAutoLabelModels = useCallback(async () => {
     setAutoLabelLoading(true);
     try {
-      const SERVER_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://192.168.97.79:8000';
+      const SERVER_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://192.168.89.15:8000';
       const treeRes = await fetch(`${SERVER_BASE}/api/files/tree?root_path=runs`);
       if (!treeRes.ok) return;
       const tree = await treeRes.json();
@@ -277,7 +271,7 @@ const VisionLabSystem: React.FC = () => {
 const runAutoLabel = async () => {
   if (!selectedAutoModel || Object.keys(imageFiles).length === 0) return;
   
-  const SERVER_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://192.168.97.79:8000';
+  const SERVER_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://192.168.89.15:8000';
   setAutoLabelRunning(true);
   setAutoLabelProgress(0);
 
@@ -390,7 +384,7 @@ const runAutoLabel = async () => {
         setImageFiles(updatedFiles);
       };
       reader.readAsText(file);
-    } catch (err) {
+    } catch {
       showSnackbar("Invalid .gt format","error");
     }
     e.target.value = "";
@@ -799,7 +793,7 @@ const runAutoLabel = async () => {
   };
 
   return (
-    <ProtectedRoute isEditor={isEditorMode} requireSystemAdmin={activeTab === 4}>
+    <ProtectedRoute requireSystemAdmin={activeTab === 3}>
       <Box sx={{ bgcolor: "background.default" }}>
         {/* Tab 0: Training — unscoped legacy path (no ai-initiative project
             context here), so "Select Dataset" mode has nothing to list;
@@ -1521,18 +1515,11 @@ const runAutoLabel = async () => {
           </Box>
         </Box>
 
-        {/* Tab 3: Scada Mapping */}
-        <Box sx={{ display: activeTab === 3 ? "block" : "none" }}>
-        <ScadaAiMapping onViewChange={(isEditor) => {
-          setIsEditorMode(isEditor);
-        }} />
-        </Box>
-      </Box>
-      <Box sx={{ display: activeTab === 4 ? "block" : "none" }}>
+      <Box sx={{ display: activeTab === 3 ? "block" : "none" }}>
           <FatoryMapping />
         </Box>
         {/* ====== Help FAB Button ====== */}
-  <Tooltip title="Document for EdgeVision AI Platform" placement="left" arrow>
+  <Tooltip title="TIANYAN documentation" placement="left" arrow>
     <Fab
       onClick={() => setHelpOpen(true)}
       sx={{
@@ -1575,7 +1562,7 @@ const runAutoLabel = async () => {
       <DialogTitle>
         <Stack direction="row" justifyContent="space-between" alignItems="center">
           <Typography fontWeight={700} variant="h6">
-            Documentation for EdgeVision AI Platform
+            TIANYAN Documentation
           </Typography>
           <IconButton onClick={() => setHelpOpen(false)} size="small">
             <X size={20} />
@@ -1593,6 +1580,7 @@ const runAutoLabel = async () => {
         />
       </DialogContent>
     </Dialog>
+    </Box>
     </ProtectedRoute>
   );
 };

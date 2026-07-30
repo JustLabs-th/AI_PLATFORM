@@ -130,7 +130,7 @@ async function refreshTokens(): Promise<string | null> {
     };
 
     if (typeof navigator !== "undefined" && navigator.locks) {
-      return navigator.locks.request("pmis-ai-token-refresh", performRefresh);
+      return navigator.locks.request("tianyan-token-refresh", performRefresh);
     }
     return performRefresh();
   })();
@@ -174,7 +174,10 @@ const MAX_CONSECUTIVE_DEAD_TOKEN_FAILURES = 3;
  * once and retrying on a 401 (covers a token that
  * expired in the gap between the pre-check above and the actual call).
  */
-export async function aiFetch(path: string, init: { method?: string; body?: unknown } = {}): Promise<Response> {
+export async function aiFetch(
+  path: string,
+  init: { method?: string; body?: unknown; signal?: AbortSignal } = {},
+): Promise<Response> {
   // FormData bodies (image/model file uploads) must be passed through as-is
   // — no JSON.stringify, and no manual Content-Type header, since fetch
   // needs to generate the multipart boundary itself from the FormData.
@@ -197,6 +200,7 @@ export async function aiFetch(path: string, init: { method?: string; body?: unkn
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: isFormData ? (init.body as FormData) : (init.body !== undefined ? JSON.stringify(init.body) : undefined),
+      signal: init.signal,
     });
 
     // Some upstream errors (notably a router-level 404) are plain text.

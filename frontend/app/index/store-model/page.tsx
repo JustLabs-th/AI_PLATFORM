@@ -40,7 +40,7 @@ import { showSnackbar } from "@/components/snackbar";
 // ─────────────────────────────────────────────
 // CONFIG
 // ─────────────────────────────────────────────
-const SERVER_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://192.168.97.79:8000';
+const SERVER_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://192.168.89.15:8000';
 
 // ─────────────────────────────────────────────
 // TYPES

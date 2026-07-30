@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -39,6 +40,12 @@ type Config struct {
 	ConfigFile         string
 
 	HeartbeatDuration time.Duration
+
+	// DeploymentMemoryLimitMB caps a single deployment's resident memory
+	// before the supervisor kills and restarts it — a safety net so one
+	// runaway Workflow can't take down the whole device. Linux-only
+	// enforcement (see resource_limits.go); 0 disables the check.
+	DeploymentMemoryLimitMB int
 }
 
 // gConfig is the live config, hot-reloadable from the web UI.
@@ -103,8 +110,9 @@ func loadConfig() *Config {
 		PythonVersion:      getEnv("PYTHON_VERSION", "3.12"),
 		PackageIndexURL:    getEnv("PACKAGE_INDEX_URL", ""),
 		EventSpoolDir:      getEnv("EVENT_SPOOL_DIR", "/var/lib/edge-agent/event-spool"),
-		RegistrationSecret: os.Getenv("REGISTRATION_SECRET"),
-		HeartbeatDuration:  time.Duration(fc.HeartbeatInterval) * time.Second,
+		RegistrationSecret:      os.Getenv("REGISTRATION_SECRET"),
+		HeartbeatDuration:       time.Duration(fc.HeartbeatInterval) * time.Second,
+		DeploymentMemoryLimitMB: getEnvInt("DEPLOYMENT_MEMORY_LIMIT_MB", 1024),
 	}
 
 	// Load token: env first, then token file
@@ -154,6 +162,18 @@ func getEnv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func getEnvInt(key string, fallback int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return fallback
+	}
+	return n
 }
 
 func dirOf(path string) string {

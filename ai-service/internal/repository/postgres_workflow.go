@@ -127,7 +127,8 @@ func (r *postgresWorkflowRepo) GetWorkflowVersion(ctx context.Context, workflowI
 func (r *postgresWorkflowRepo) GetWorkflowVersionByID(ctx context.Context, id string) (*domain.WorkflowVersion, error) {
 	var v domain.WorkflowVersion
 	err := r.db.GetContext(ctx, &v,
-		`SELECT id, workflow_id, version_num, definition_json, change_note, definition_sha256, created_by, created_at
+		`SELECT id, workflow_id, version_num, definition_json, change_note, definition_sha256,
+		        runtime_lock_json, runtime_hash, runtime_status, created_by, created_at
 		 FROM workflow_versions WHERE id = $1`,
 		id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -262,8 +263,20 @@ func (r *postgresWorkflowRepo) CreateDeployment(ctx context.Context, d *domain.W
 }
 
 func (r *postgresWorkflowRepo) GetDeployment(ctx context.Context, id string) (*domain.WorkflowDeployment, error) {
+	// Explicit columns, not SELECT * — the table also carries
+	// install_progress/install_message (ReportDeploymentProgress), which
+	// domain.WorkflowDeployment has no fields for; SELECT * made sqlx's
+	// GetContext fail with a "missing destination name" scan error on every
+	// call, silently surfacing as a generic "not found" wherever the caller
+	// (like edgeReportDeploymentStatus's ownership check) maps any error to
+	// 404 without distinguishing the cause.
 	var d domain.WorkflowDeployment
-	err := r.db.GetContext(ctx, &d, `SELECT * FROM workflow_deployments WHERE id = $1`, id)
+	err := r.db.GetContext(ctx, &d,
+		`SELECT id, project_id, workflow_version_id, edge_id, model_version_id,
+		        desired_revision, deployed_revision, status, config_overrides,
+		        deployed_at, last_heartbeat_at, last_error, created_by, created_at, updated_at
+		 FROM workflow_deployments WHERE id = $1`,
+		id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -278,6 +291,17 @@ func (r *postgresWorkflowRepo) ListDeployments(ctx context.Context, projectID st
 		        deployed_at, last_heartbeat_at, last_error, created_by, created_at, updated_at
 		 FROM workflow_deployments WHERE project_id = $1 ORDER BY created_at DESC`,
 		projectID)
+	return rows, err
+}
+
+func (r *postgresWorkflowRepo) ListDeploymentsByEdge(ctx context.Context, edgeID string) ([]domain.WorkflowDeployment, error) {
+	var rows []domain.WorkflowDeployment
+	err := r.db.SelectContext(ctx, &rows,
+		`SELECT id, project_id, workflow_version_id, edge_id, model_version_id,
+		        desired_revision, deployed_revision, status, config_overrides,
+		        deployed_at, last_heartbeat_at, last_error, created_by, created_at, updated_at
+		 FROM workflow_deployments WHERE edge_id = $1 AND status <> $2 ORDER BY created_at ASC`,
+		edgeID, domain.DeployStatusRemoved)
 	return rows, err
 }
 
@@ -410,7 +434,7 @@ func (r *postgresWorkflowRepo) ClaimNextInstallation(ctx context.Context, edgeID
 	return &inst, err
 }
 
-func (r *postgresWorkflowRepo) ReportDeploymentProgress(ctx context.Context, id, status string, progress int, message, errMsg string) error {
+func (r *postgresWorkflowRepo) ReportDeploymentProgress(ctx context.Context, id, status string, progress int, message, errMsg string, deployedRevision *int) error {
 	var errPtr *string
 	if errMsg != "" {
 		errPtr = &errMsg
@@ -418,8 +442,8 @@ func (r *postgresWorkflowRepo) ReportDeploymentProgress(ctx context.Context, id,
 	_, err := r.db.ExecContext(ctx,
 		`UPDATE workflow_deployments
 		 SET status = $2, install_progress = $3, install_message = $4,
-		     last_error = $5, updated_at = NOW()
+		     last_error = $5, deployed_revision = COALESCE($6, deployed_revision), updated_at = NOW()
 		 WHERE id = $1`,
-		id, status, progress, message, errPtr)
+		id, status, progress, message, errPtr, deployedRevision)
 	return err
 }

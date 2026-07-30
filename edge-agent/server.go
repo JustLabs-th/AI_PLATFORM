@@ -5,9 +5,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"time"
 )
 
@@ -124,34 +121,18 @@ func handleCaptureImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Grab a frame from RTSP stream using ffmpeg
-	// Save to a temporary file
-	tmpDir := os.TempDir()
-	filename := fmt.Sprintf("capture_%s_%d.jpg", cameraKey, time.Now().Unix())
-	tmpFilepath := filepath.Join(tmpDir, filename)
-	defer os.Remove(tmpFilepath) // ensure clean up
-
-	// Exec command: ffmpeg -y -rtsp_transport tcp -i <rtspURL> -vframes 1 -f image2 <tmpFilepath>
-	// We set timeout to 8 seconds using cmd context or ffmpeg timeout parameter
-	log.Printf("[web] capturing frame from %s to %s...", rtspURL, tmpFilepath)
-	cmd := exec.Command("ffmpeg", "-y", "-rtsp_transport", "tcp", "-stimeout", "5000000", "-i", rtspURL, "-vframes", "1", "-f", "image2", tmpFilepath)
-	
-	// Run command
-	output, err := cmd.CombinedOutput()
+	// Grab a frame from the RTSP stream via ffmpeg (shared with the remote
+	// capture long-poll loop in capture_poll.go).
+	log.Printf("[web] capturing frame from camera %s...", cameraKey)
+	imgBytes, err := CaptureFrame(rtspURL, cameraKey)
 	if err != nil {
-		log.Printf("[web] ffmpeg error: %v, output: %s", err, string(output))
-		writeError(w, fmt.Sprintf("ffmpeg failed: %v (make sure ffmpeg is installed and stream is online)", err), http.StatusInternalServerError)
-		return
-	}
-
-	// Read captured file bytes
-	imgBytes, err := os.ReadFile(tmpFilepath)
-	if err != nil {
-		writeError(w, "failed to read captured image: "+err.Error(), http.StatusInternalServerError)
+		log.Printf("[web] capture failed for camera %s: %v", cameraKey, err)
+		writeError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
 	// Upload to server
+	filename := fmt.Sprintf("capture_%s_%d.jpg", cameraKey, time.Now().Unix())
 	client := NewClient(cfg.ServerURL)
 	result, err := client.UploadImage(cfg, datasetID, filename, imgBytes)
 	if err != nil {
@@ -447,21 +428,41 @@ function renderCfgCameras() {
   }
   list.innerHTML = cfgCameras.map(function(c, i) {
     return '<div style="display:grid;grid-template-columns:120px 1fr auto;gap:8px;align-items:center">' +
-      '<input type="text" value="' + esc(c.key) + '" style="height:34px;font-size:12px;font-family:monospace" onchange="cfgCameras[' + i + '].key=this.value">' +
-      '<input type="text" value="' + esc(c.rtsp_url) + '" style="height:34px;font-size:12px;font-family:monospace" onchange="cfgCameras[' + i + '].rtsp_url=this.value">' +
+      '<input type="text" value="' + esc(c.key) + '" style="height:34px;font-size:12px;font-family:monospace" oninput="cfgCameras[' + i + '].key=this.value">' +
+      '<input type="text" value="' + esc(c.rtsp_url) + '" style="height:34px;font-size:12px;font-family:monospace" oninput="cfgCameras[' + i + '].rtsp_url=this.value">' +
       '<button class="remove" onclick="removeCam(' + i + ')" title="Remove">&#x2715;</button>' +
     '</div>';
   }).join('');
 }
 
-function addCam() {
+function commitPendingCamera(showEmptyError) {
   var key = document.getElementById('newCamKey').value.trim();
   var url = document.getElementById('newCamUrl').value.trim();
-  if (!key || !url) { showToast('Enter camera key and RTSP URL', 'err'); return; }
+
+  // Both blank means there is no draft camera to commit. Save Settings may
+  // call this even when the user only edited existing settings.
+  if (!key && !url) {
+    if (showEmptyError) showToast('Enter camera key and RTSP URL', 'err');
+    return !showEmptyError;
+  }
+  if (!key || !url) {
+    showToast('Camera key and RTSP URL are both required', 'err');
+    return false;
+  }
+  if (cfgCameras.some(function(c) { return c.key.trim().toLowerCase() === key.toLowerCase(); })) {
+    showToast('Camera key "' + key + '" already exists', 'err');
+    return false;
+  }
+
   cfgCameras.push({ key: key, rtsp_url: url });
   document.getElementById('newCamKey').value = '';
   document.getElementById('newCamUrl').value = '';
   renderCfgCameras();
+  return true;
+}
+
+function addCam() {
+  commitPendingCamera(true);
 }
 
 function removeCam(i) {
@@ -470,6 +471,11 @@ function removeCam(i) {
 }
 
 function saveSettings() {
+  // Users naturally type a new camera and press Save Settings without first
+  // pressing the smaller "+ Add" button. Commit that pending row here so it
+  // is included in the request instead of silently disappearing on reload.
+  if (!commitPendingCamera(false)) return;
+
   var btn = document.getElementById('btnSave');
   btn.disabled = true; btn.textContent = 'Saving...';
   var body = {

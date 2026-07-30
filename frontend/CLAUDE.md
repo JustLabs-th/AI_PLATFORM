@@ -1,8 +1,8 @@
-# PMIS SMART AI SRT - Engineering Guide
+# TIANYAN Frontend - Engineering Guide
 
 ## Purpose
 
-This repository is the frontend for the PMIS SMART AI platform. It uses Next.js App Router, React 19, TypeScript, Material UI, React Flow, and Recharts.
+This repository is the frontend for the TIANYAN Industrial Vision & Edge AI Platform. It uses Next.js App Router, React 19, TypeScript, Material UI, React Flow, and Recharts.
 
 All new work and refactoring must prioritize clean architecture, clear ownership, and maintainability. A feature is not complete merely because it renders or compiles.
 

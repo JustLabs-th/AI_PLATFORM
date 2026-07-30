@@ -17,7 +17,7 @@ export function useMarkerStatus(
     if (cached && Date.now() - cached.ts < CACHE_TTL) return cached.online;
     return null;
   });
-  const timerRef = useRef<ReturnType<typeof setInterval>>();
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
     if (!projectName) return;
@@ -47,7 +47,9 @@ export function useMarkerStatus(
     if (!isFresh) check();
 
     timerRef.current = setInterval(check, intervalMs);
-    return () => clearInterval(timerRef.current);
+    return () => {
+      if (timerRef.current !== null) clearInterval(timerRef.current);
+    };
   }, [projectName, ipAddress, cacheKey, intervalMs]);
 
   return online;

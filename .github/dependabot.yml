@@ -1,0 +1,22 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+  - package-ecosystem: gomod
+    directory: /ai-service
+    schedule:
+      interval: weekly
+  - package-ecosystem: gomod
+    directory: /edge-agent
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directory: /ai-worker/python-worker
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

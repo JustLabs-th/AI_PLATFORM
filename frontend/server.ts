@@ -6,7 +6,7 @@ import { Server as SocketIOServer } from 'socket.io';
 import { attachWorkerLogRelay } from './lib/workerLogRelay';
 
 const dev = process.env.NODE_ENV !== 'production';
-const hostname = process.env.NEXT_PUBLIC_HOST_SERVER_IP || '192.168.97.79';
+const hostname = process.env.NEXT_PUBLIC_HOST_SERVER_IP || '0.0.0.0';
 const port = parseInt(process.env.NEXT_PUBLIC_HOST_SERVER_PORT || '6789');
 
 const app = next({

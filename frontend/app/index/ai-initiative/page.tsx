@@ -2,7 +2,6 @@
 
 import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import Image from 'next/image';
 import ProtectedRoute from '../../../components/ProtectedRoute';
 import { useAlertDialog } from '@/components/AlertDialog';
 import { aiFetch, type AiUser } from '@/lib/aiAuth';
@@ -26,7 +25,6 @@ import {
   MenuItem,
   Chip,
   useTheme,
-  useMediaQuery,
   Divider
 } from '@mui/material';
 import { CenteredSpinner } from '@/components/CenteredSpinner';
@@ -138,7 +136,6 @@ interface DeviceInfo {
 const AiInitiativePage: React.FC = () => {
   const theme = useTheme();
   const router = useRouter();
-  const isSmallMobile = useMediaQuery(theme.breakpoints.down('sm'));
   const { showAlert, showConfirm, dialog: alertDialogEl } = useAlertDialog();
   const [deviceInfo, setDeviceInfo] = useState<DeviceInfo | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);

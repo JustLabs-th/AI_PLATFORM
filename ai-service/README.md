@@ -1,45 +1,70 @@
-# {service-name}
+# AI Service
 
-> Backend Service - part of the DX_FA platform.
+Go control plane for authentication, projects, datasets, models, Workflows, workers, Edges,
+capture, Events, and object-storage coordination.
 
-## Getting Started
+## Requirements
 
-```bash
-make install   # Install dependencies
-make run       # Run locally
-make test      # Run tests
+- Go 1.24.1
+- PostgreSQL 15+
+- S3-compatible storage (MinIO in local development)
+- Docker Engine and Compose v2 for the complete local stack
+
+## Configure
+
+```powershell
+Copy-Item .env.example .env
 ```
 
-## Project Structure
+Replace every `change-me` value. The API reads individual environment variables; secrets must come
+from the deployment environment and must not be committed.
+
+## Run locally
+
+Complete stack, including PostgreSQL, MinIO, and a local `/api/ai` gateway:
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.local.yml up --build
 ```
-.
-├── cmd/            # Entry points
-├── internal/
-│   ├── handler/    # HTTP handlers
-│   ├── service/    # Business logic
-│   └── repository/ # Data access
-├── pkg/
-└── docs/
+
+Run only the Go service against already-running dependencies:
+
+```powershell
+go mod download
+go run ./cmd/api
 ```
 
-## Environment Variables
-| Variable | Description | Default |
-|----------|-------------|---------|
-| PORT     | HTTP port   | 8080    |
-| DB_URL   | Database URL| -       |
+Health: `GET http://localhost:8084/health`. OpenAPI: `GET /openapi.json`.
 
-## Local mock data
+## Database migrations
 
-The local Docker Compose override loads `seeds/local_mock_data.sql` when it
-creates a new PostgreSQL data volume. The seed contains:
+Migrations are forward-only files under `migrations/`. Production deployment applies every
+unapplied file in lexical order before starting the new API. Back up the database before a
+destructive schema transition and document recovery in release notes.
 
-- one active project (`smart-factory-demo`);
-- five online Edge devices;
-- five connected cameras per Edge (25 cameras total).
+The local Compose initialization applies migrations on a fresh volume. Mock data is optional:
 
-To apply the seed to an existing local database:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.local.yml exec -T postgres \
-  psql -U jmadmindb -d ai_db < seeds/local_mock_data.sql
+```powershell
+Get-Content seeds/local_mock_data.sql |
+  docker compose -f docker-compose.yml -f docker-compose.local.yml exec -T postgres `
+  psql -U jmadmindb -d ai_db
 ```
+
+## Verify and build
+
+```powershell
+go test ./...
+go test -race ./...
+go vet ./...
+go build ./...
+docker build -t ai-service:local .
+```
+
+## Routing and deployment
+
+Huma and Chi routes include `/v1`. The external gateway strips `/api/ai/` before proxying to this
+service. Browser-facing S3 URLs must use a host reachable by browsers; internal uploads use
+`S3_ENDPOINT`.
+
+Deploy migrations, then AI Service, then Edge/worker components requiring new contracts, and
+frontend last. See [environment topology](../docs/environments.md).

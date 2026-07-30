@@ -12,8 +12,9 @@ import (
 )
 
 var (
-	ErrNotFound     = errors.New("edge not found")
-	ErrUnauthorized = errors.New("invalid edge token")
+	ErrNotFound       = errors.New("edge not found")
+	ErrCameraNotFound = errors.New("camera not found")
+	ErrUnauthorized   = errors.New("invalid edge token")
 )
 
 // OfflineAfter — edge ที่ไม่ส่ง heartbeat เกินนี้ถือว่า offline
@@ -215,6 +216,23 @@ func (uc *UseCase) ListAllWithDetails(ctx context.Context, limit int) ([]domain.
 		}
 	}
 	return results, nil
+}
+
+// GetCamera fetches a single camera by ID.
+func (uc *UseCase) GetCamera(ctx context.Context, id string) (*domain.Camera, error) {
+	c, err := uc.repo.GetCameraByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if c == nil {
+		return nil, ErrCameraNotFound
+	}
+	return c, nil
+}
+
+// ListCameras returns every non-deleted camera registered under edgeID.
+func (uc *UseCase) ListCameras(ctx context.Context, edgeID string) ([]domain.Camera, error) {
+	return uc.repo.ListCameras(ctx, edgeID)
 }
 
 func (uc *UseCase) ValidateToken(ctx context.Context, plainToken string) (*domain.Edge, error) {

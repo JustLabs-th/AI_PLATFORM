@@ -1,0 +1,30 @@
+schema_version: 1
+platform_version: 0.1.0
+released: false
+
+components:
+  frontend: 0.1.0
+  ai_service: 0.1.0
+  ai_worker: 0.1.0
+  edge_agent: 1.0.0
+
+contracts:
+  browser_api: v1
+  worker_api: v1
+  edge_api: v1
+  runtime_api: v1
+  event_envelope: v1
+
+rolling_compatibility:
+  policy: previous_and_current_minor
+  deploy_order:
+    - migrations
+    - ai_service
+    - ai_worker_and_edge_agent
+    - frontend
+
+artifacts:
+  frontend_image: null
+  ai_service_image: null
+  ai_worker_image: null
+  edge_agent_linux_arm64_sha256: null

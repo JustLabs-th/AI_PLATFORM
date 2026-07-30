@@ -18,7 +18,7 @@
 
 services:
   python-worker:
-    image: ${REGISTRY:-localhost:5000}/just-mango/python-worker:latest
+    image: ${WORKER_IMAGE:-localhost:5000/just-mango/python-worker:latest}
     deploy:
       resources:
         reservations:

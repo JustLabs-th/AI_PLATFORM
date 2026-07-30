@@ -13,12 +13,10 @@ import ListItemText from "@mui/material/ListItemText";
 import Typography from "@mui/material/Typography";
 import Avatar from "@mui/material/Avatar";
 import Button from "@mui/material/Button";
-import IconButton from "@mui/material/IconButton";
 import { usePathname, useRouter } from "next/navigation";
 import { pageRouterSafety } from "../../router/index";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import Collapse from "@mui/material/Collapse";
-import Image from "next/image";
 import LightModeIcon from "@mui/icons-material/LightMode";
 import DarkModeIcon from "@mui/icons-material/DarkMode";
 import LogoutIcon from "@mui/icons-material/Logout";
@@ -33,7 +31,6 @@ import SearchIcon from "@mui/icons-material/Search";
 import Popover from "@mui/material/Popover";
 import TextField from "@mui/material/TextField";
 import InputAdornment from "@mui/material/InputAdornment";
-import NodeIcon from "../../public/pmis_white.png";
 
 interface TemporaryDrawerProps {
   drawerWidth?: number;
@@ -85,9 +82,7 @@ const ResponsiveDrawer: React.FC<TemporaryDrawerProps> = ({
       training: 0,
       testing: 1,
       labeling: 2,
-      mimic: 3,
-      factory: 4,
-      deploy: 5,
+      factory: 3,
     };
     setActiveSubTab(slug ? (tabBySlug[slug] ?? 0) : 0);
   }, [currentPath]);
@@ -241,13 +236,6 @@ const ResponsiveDrawer: React.FC<TemporaryDrawerProps> = ({
     );
   };
 
-  const handleToggleCollapse = () => {
-    const newCollapsed = !collapsed;
-    setCollapsed(newCollapsed);
-    localStorage.setItem("drawerCollapsed", newCollapsed.toString());
-    onCollapseChange?.(newCollapsed); // Notify parent
-  };
-
   // Compute initials safely
   const initials = React.useMemo(() => {
     if (!userData?.name) return "";
@@ -337,13 +325,10 @@ const ResponsiveDrawer: React.FC<TemporaryDrawerProps> = ({
                 }}
               >
                 <Box component="span" sx={{ color: textColor }}>
-                  PMIS
+                  TIAN
                 </Box>{" "}
                 <Box component="span" sx={{ color: accent, fontWeight: 800 }}>
-                  SMART AI
-                </Box>
-                <Box component="span" sx={{ color: mutedText, fontWeight: 800 }}>
-                  {" "}SRT
+                  YAN
                 </Box>
               </Typography>
             </Box>
@@ -555,7 +540,7 @@ const ResponsiveDrawer: React.FC<TemporaryDrawerProps> = ({
               const isAdmin = isSystemAdmin;
               const trainingTab = item.path.match(/[?&]tab=([^&]+)/)?.[1];
               const trainingTabIndex =
-                trainingTab === "mimic" ? 3 : trainingTab === "factory" ? 4 : null;
+                trainingTab === "factory" ? 3 : null;
               const isActive = trainingTabIndex !== null
                 ? currentPath === "/index/training-ai" && activeSubTab === trainingTabIndex
                 : currentPath === item.path;

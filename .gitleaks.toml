@@ -1,0 +1,11 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Generated and local dependency directories"
+paths = [
+  '''(^|/)node_modules/''',
+  '''(^|/)\.next/''',
+  '''(^|/)(dist|build|out)/''',
+  '''frontend/frontend-dev\.(stdout|stderr)\.log''',
+]

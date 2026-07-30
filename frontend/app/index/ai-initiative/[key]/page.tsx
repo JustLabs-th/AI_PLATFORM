@@ -12,6 +12,7 @@ import DatasetsTab from '../DatasetsTab';
 import ModelVersionsTab from '../ModelVersionsTab';
 import EdgeTab from '../EdgeTab';
 import WorkflowTab from '../WorkflowTab';
+import EventHistoryTab from '../EventHistoryTab';
 import { useAlertDialog } from '@/components/AlertDialog';
 import {
   Box,
@@ -36,6 +37,7 @@ import BugReportIcon from '@mui/icons-material/BugReport';
 import StorageIcon from '@mui/icons-material/Storage';
 import ModelTrainingIcon from '@mui/icons-material/ModelTraining';
 import MemoryIcon from '@mui/icons-material/Memory';
+import HistoryIcon from '@mui/icons-material/History';
 import { BrainCircuit, GitBranch, Tag } from 'lucide-react';
 
 interface Project {
@@ -236,6 +238,7 @@ const ProjectDetailPage: React.FC = () => {
               <Tab icon={<BrainCircuit size={17} />} iconPosition="start" label="Model" />
               <Tab icon={<MemoryIcon sx={{ fontSize: 17 }} />} iconPosition="start" label="Edge" />
               <Tab icon={<GitBranch size={17} />} iconPosition="start" label="Workflow" />
+              <Tab icon={<HistoryIcon sx={{ fontSize: 17 }} />} iconPosition="start" label="Event History" />
             </Tabs>
 
           {/* Panels use the exact same unchanged components as the old
@@ -312,6 +315,9 @@ const ProjectDetailPage: React.FC = () => {
           </Box>
           <Box sx={{ display: activeTab === 4 ? 'block' : 'none' }}>
             <WorkflowTab key={projectKey} projectKey={projectKey} visible={activeTab === 4} />
+          </Box>
+          <Box sx={{ display: activeTab === 5 ? 'block' : 'none' }}>
+            <EventHistoryTab key={projectKey} projectKey={projectKey} visible={activeTab === 5} />
           </Box>
         </>
       )}

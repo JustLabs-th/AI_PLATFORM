@@ -92,7 +92,8 @@ interface SavedDiagram {
   edges: Edge[];
 }
 
-const STORAGE_KEY = 'pmis-project-monitoring-big-picture-v1';
+const STORAGE_KEY = 'tianyan-project-monitoring-big-picture-v1';
+const LEGACY_STORAGE_KEY = 'pmis-project-monitoring-big-picture-v1';
 
 const assetCatalog: Array<{ type: AssetType; label: string }> = [
   { type: 'server', label: 'Server' },
@@ -307,7 +308,12 @@ const edgeTypes = { pipeline: PipelineEdge };
 function readDiagram(): SavedDiagram {
   if (typeof window === 'undefined') return { nodes: [], edges: [] };
   try {
-    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+    const saved = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (saved && !localStorage.getItem(STORAGE_KEY)) {
+      localStorage.setItem(STORAGE_KEY, saved);
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
+    }
+    const parsed = JSON.parse(saved || '{}');
     return {
       nodes: Array.isArray(parsed.nodes) ? parsed.nodes : [],
       edges: Array.isArray(parsed.edges)
@@ -510,14 +516,14 @@ export default function ProjectMonitoringPage() {
   );
 
   const beginPaletteDrag = (event: React.DragEvent, itemType: AssetType | 'zone') => {
-    event.dataTransfer.setData('application/x-pmis-monitoring-node', itemType);
+    event.dataTransfer.setData('application/x-tianyan-monitoring-node', itemType);
     event.dataTransfer.effectAllowed = 'copy';
   };
 
   const handleCanvasDrop = (event: React.DragEvent) => {
     event.preventDefault();
     if (!reactFlowInstance || mode !== 'edit') return;
-    const itemType = event.dataTransfer.getData('application/x-pmis-monitoring-node') as AssetType | 'zone';
+    const itemType = event.dataTransfer.getData('application/x-tianyan-monitoring-node') as AssetType | 'zone';
     if (!itemType) return;
     const position = reactFlowInstance.screenToFlowPosition({ x: event.clientX, y: event.clientY });
     if (itemType === 'zone') {

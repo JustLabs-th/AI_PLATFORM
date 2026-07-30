@@ -21,7 +21,7 @@ VALUES (
     'Mock project for Workflow, Edge, and camera development.',
     'active',
     'object_detection',
-    'AI Platform',
+    'TIANYAN',
     '10000000-0000-0000-0000-000000000099'
 )
 ON CONFLICT (project_key) DO UPDATE SET

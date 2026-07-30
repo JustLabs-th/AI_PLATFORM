@@ -49,3 +49,11 @@ desktop.ini
 .vscode/
 *.swp
 *.swo
+
+
+# Local
+memory.md
+deploy/config.psd1
+artifacts/
+frontend/frontend-dev.stdout.log
+frontend/frontend-dev.stderr.log

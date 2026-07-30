@@ -65,6 +65,14 @@ type EventRepository interface {
 	InsertEvent(ctx context.Context, event *domain.WorkflowEvent, expiresAt *time.Time) (created bool, err error)
 	GetEvent(ctx context.Context, eventID string) (*domain.WorkflowEvent, error)
 	ListEvents(ctx context.Context, projectID, eventType string, limit, offset int) ([]domain.WorkflowEvent, int, error)
+	// ListEventTypeSummaries powers the schema catalog: one row per distinct
+	// (event_type, schema_version, workflow_version_id) that has actually
+	// been ingested for the project.
+	ListEventTypeSummaries(ctx context.Context, projectID string) ([]domain.EventTypeSummary, error)
+	// PurgeExpiredEvents deletes every retained-payload Event whose
+	// expires_at has passed. Events with a nil expires_at (none-mode,
+	// never persisted a payload) are never touched.
+	PurgeExpiredEvents(ctx context.Context) (int64, error)
 }
 
 // EdgeRepository handles edge nodes and cameras.
@@ -88,6 +96,22 @@ type EdgeRepository interface {
 	UpdateCamera(ctx context.Context, c *domain.Camera) error
 	UpdateCameraStatus(ctx context.Context, id, status string) error
 	DeleteCamera(ctx context.Context, id string) error
+}
+
+// CaptureRequestRepository handles Edge-initiated camera capture jobs.
+type CaptureRequestRepository interface {
+	Create(ctx context.Context, cr *domain.CaptureRequest) error
+	GetByID(ctx context.Context, id string) (*domain.CaptureRequest, error)
+	// ClaimNextPending atomically claims the oldest unexpired pending request
+	// for edgeID and marks it in_progress, or returns nil if none is pending.
+	ClaimNextPending(ctx context.Context, edgeID string, now time.Time) (*domain.CaptureRequest, error)
+	MarkSucceededImage(ctx context.Context, id, imageID string) error
+	MarkSucceededSnapshot(ctx context.Context, id, storageKey string) error
+	MarkFailed(ctx context.Context, id, code, message string) error
+	// MarkTimeoutIfExpired flips a still-pending/in_progress row past
+	// expiresAt to timeout and returns the updated row; returns the row
+	// unchanged if it wasn't eligible.
+	MarkTimeoutIfExpired(ctx context.Context, id string, now time.Time) (*domain.CaptureRequest, error)
 }
 
 // ExportImage is used for dataset export sent to the training worker.
@@ -210,11 +234,17 @@ type WorkflowRepository interface {
 	CreateDeployment(ctx context.Context, d *domain.WorkflowDeployment) error
 	GetDeployment(ctx context.Context, id string) (*domain.WorkflowDeployment, error)
 	ListDeployments(ctx context.Context, projectID string) ([]domain.WorkflowDeployment, error)
+	// ListDeploymentsByEdge returns every non-removed deployment desired for
+	// edgeID — includes stopped/remove_pending so the Edge can discover it
+	// must tear something down, not just what should be running.
+	ListDeploymentsByEdge(ctx context.Context, edgeID string) ([]domain.WorkflowDeployment, error)
 	UpdateDeploymentStatus(ctx context.Context, id, status string, revision *int, deployedAt *time.Time, lastError *string) error
 	BumpDesiredRevision(ctx context.Context, id string) (newRevision int, err error)
 	RemoveDeployment(ctx context.Context, id string) error
 	// ReportDeploymentProgress is called by the edge to report installation status.
-	ReportDeploymentProgress(ctx context.Context, id, status string, progress int, message, errMsg string) error
+	// deployedRevision is nil except on the "running" report, where the Edge
+	// sends the DesiredRevision it just converged to.
+	ReportDeploymentProgress(ctx context.Context, id, status string, progress int, message, errMsg string, deployedRevision *int) error
 
 	// ── Workflow Runtimes ─────────────────────────────────────────────────────
 	// GetOrCreateRuntime upserts a workflow_runtimes record by runtime_hash.

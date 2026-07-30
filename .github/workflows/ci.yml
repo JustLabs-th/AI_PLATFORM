@@ -1,0 +1,161 @@
+name: Platform CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend typecheck and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run build
+        env:
+          NEXT_PUBLIC_AI_API_BASE_URL: http://127.0.0.1:8080/api/ai
+
+  ai-service:
+    name: AI Service test, vet, and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ai-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ai-service/go.mod
+          cache-dependency-path: ai-service/go.sum
+      - run: go test -race ./...
+      - run: go vet ./...
+      - run: go build ./...
+      - run: docker build -t ai-service:${{ github.sha }} .
+
+  migrations:
+    name: PostgreSQL migrations from empty database
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ai_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d ai_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGPASSWORD: ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply migrations in lexical order
+        run: |
+          set -euo pipefail
+          for migration in ai-service/migrations/*.sql; do
+            echo "Applying ${migration}"
+            psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U ci -d ai_ci -f "${migration}"
+          done
+      - name: Verify migration-owned tables
+        run: |
+          psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U ci -d ai_ci \
+            -c "SELECT to_regclass('public.projects'), to_regclass('public.workflow_events'), to_regclass('public.capture_requests');"
+
+  edge-agent:
+    name: Edge Agent test, vet, and ARM64 build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: edge-agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: edge-agent/go.mod
+      - run: go test -race ./...
+      - run: go vet ./...
+      - run: go build ./...
+      - name: Build Linux ARM64 artifact
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o edge-agent-linux-arm64 .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: edge-agent-linux-arm64
+          path: edge-agent/edge-agent-linux-arm64
+          if-no-files-found: error
+
+  ai-worker:
+    name: AI Worker source and image build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m compileall -q ai-worker/python-worker
+      - name: Build worker image
+        run: docker build --build-arg APP_VERSION=${{ github.sha }} -t ai-worker:${{ github.sha }} ai-worker/python-worker
+
+  release-manifest:
+    name: Release manifest and documentation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install --disable-pip-version-check pyyaml
+      - name: Validate platform-version.yaml
+        run: |
+          python - <<'PY'
+          import pathlib, yaml
+          data = yaml.safe_load(pathlib.Path("platform-version.yaml").read_text())
+          required_components = {"frontend", "ai_service", "ai_worker", "edge_agent"}
+          required_contracts = {"browser_api", "worker_api", "edge_api", "runtime_api", "event_envelope"}
+          assert data["schema_version"] == 1
+          assert required_components == set(data["components"])
+          assert required_contracts == set(data["contracts"])
+          assert data["rolling_compatibility"]["deploy_order"][0] == "migrations"
+          PY
+      - name: Verify required runbooks
+        run: |
+          test -f README.md
+          test -f frontend/README.md
+          test -f ai-service/README.md
+          test -f ai-worker/README.md
+          test -f edge-agent/README.md
+          test -f docs/environments.md
+          test -f docs/compatibility.md
+          test -f docs/releasing.md
+
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

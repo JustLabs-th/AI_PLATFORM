@@ -52,6 +52,23 @@ func NewEventHandler(api huma.API, router chi.Router, events *eventuc.UseCase, p
 		Description: "Lists Event metadata visible to the project caller. Payload is present only when the published Event Output contract uses full_payload.",
 		Middlewares: huma.Middlewares{requireAuth},
 	}, h.list)
+	huma.Register(api, huma.Operation{
+		OperationID: "list-event-catalog",
+		Method:      http.MethodGet,
+		Path:        "/v1/projects/{project_key}/events/catalog",
+		Summary:     "List the project's Event schema catalog",
+		Tags:        []string{"Events"},
+		Description: "Every distinct (event_type, schema_version) actually ingested for the project, with discoverable fields resolved from the owning published Workflow version.",
+		Middlewares: huma.Middlewares{requireAuth},
+	}, h.listCatalog)
+	huma.Register(api, huma.Operation{
+		OperationID: "discover-event-fields",
+		Method:      http.MethodGet,
+		Path:        "/v1/projects/{project_key}/events/catalog/{event_type}/fields",
+		Summary:     "Discover the fields of one Event type",
+		Tags:        []string{"Events"},
+		Middlewares: huma.Middlewares{requireAuth},
+	}, h.discoverFields)
 }
 
 func (h *EventHandler) ingest(w http.ResponseWriter, r *http.Request) {
@@ -125,5 +142,77 @@ func (h *EventHandler) list(ctx context.Context, input *EventListInput) (*EventL
 	out.Body.Total = total
 	out.Body.Limit = limit
 	out.Body.Offset = offset
+	return out, nil
+}
+
+type EventCatalogListInput struct {
+	ProjectKey string `path:"project_key"`
+}
+
+type EventCatalogListOutput struct {
+	Body struct {
+		Data []eventuc.CatalogEntry `json:"data"`
+	}
+}
+
+func (h *EventHandler) listCatalog(ctx context.Context, input *EventCatalogListInput) (*EventCatalogListOutput, error) {
+	claims := middleware.ClaimsFrom(ctx)
+	if claims == nil {
+		return nil, huma.Error401Unauthorized("unauthorized")
+	}
+	caller := projectuc.Caller{UserID: claims.UserID, IsAdmin: claims.IsAdmin}
+	project, err := h.projects.GetByKey(ctx, input.ProjectKey, caller)
+	if err != nil {
+		return nil, projectErr(err)
+	}
+	entries, err := h.events.ListEventTypeCatalog(ctx, project.ID)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("failed to list event catalog")
+	}
+	out := &EventCatalogListOutput{}
+	out.Body.Data = entries
+	return out, nil
+}
+
+type DiscoverEventFieldsInput struct {
+	ProjectKey    string `path:"project_key"`
+	EventType     string `path:"event_type"`
+	SchemaVersion int    `query:"schema_version" default:"1"`
+}
+
+// eventFieldsDTO is explicitly named — an anonymous inline struct here
+// gets a synthesized schema name ("DataStruct") that can collide with an
+// unrelated handler's own anonymous Body.Data struct and panic at server
+// startup (`panic: duplicate name: DataStruct`) — a known huma v2.36.0 bug
+// class hit multiple times already this session.
+type eventFieldsDTO struct {
+	Fields []domain.EventField `json:"fields"`
+}
+
+type DiscoverEventFieldsOutput struct {
+	Body struct {
+		Data eventFieldsDTO `json:"data"`
+	}
+}
+
+func (h *EventHandler) discoverFields(ctx context.Context, input *DiscoverEventFieldsInput) (*DiscoverEventFieldsOutput, error) {
+	claims := middleware.ClaimsFrom(ctx)
+	if claims == nil {
+		return nil, huma.Error401Unauthorized("unauthorized")
+	}
+	caller := projectuc.Caller{UserID: claims.UserID, IsAdmin: claims.IsAdmin}
+	project, err := h.projects.GetByKey(ctx, input.ProjectKey, caller)
+	if err != nil {
+		return nil, projectErr(err)
+	}
+	fields, err := h.events.DiscoverFields(ctx, project.ID, input.EventType, input.SchemaVersion)
+	if err != nil {
+		if errors.Is(err, eventuc.ErrContractMissing) {
+			return nil, huma.Error404NotFound("event type not found")
+		}
+		return nil, huma.Error500InternalServerError("failed to discover fields")
+	}
+	out := &DiscoverEventFieldsOutput{}
+	out.Body.Data.Fields = fields
 	return out, nil
 }

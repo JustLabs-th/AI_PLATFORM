@@ -1,7 +1,9 @@
 package domain
 
 import (
+	"database/sql/driver"
 	"encoding/json"
+	"fmt"
 	"time"
 )
 
@@ -50,7 +52,35 @@ type WorkflowEvent struct {
 	PersistenceMode   string          `db:"persistence_mode" json:"persistence_mode"`
 	Source            json.RawMessage `db:"source" json:"source"`
 	Trace             json.RawMessage `db:"trace" json:"trace"`
-	Payload           json.RawMessage `db:"payload" json:"payload,omitempty"`
+	Payload           NullableJSON    `db:"payload" json:"payload,omitempty"`
+}
+
+// NullableJSON is a json.RawMessage that scans a SQL NULL column as nil
+// instead of erroring — plain json.RawMessage has no Scanner, so scanning a
+// none-mode Event's NULL payload column into it fails with "unsupported
+// Scan, storing driver.Value type <nil>". none-mode Events never retain a
+// payload (see PersistenceMode), so this is the expected, common case, not
+// an edge case.
+type NullableJSON json.RawMessage
+
+func (n *NullableJSON) Scan(src any) error {
+	if src == nil {
+		*n = nil
+		return nil
+	}
+	b, ok := src.([]byte)
+	if !ok {
+		return fmt.Errorf("NullableJSON: unsupported scan type %T", src)
+	}
+	*n = append(NullableJSON(nil), b...)
+	return nil
+}
+
+func (n NullableJSON) Value() (driver.Value, error) {
+	if len(n) == 0 {
+		return nil, nil
+	}
+	return []byte(n), nil
 }
 
 type EventContract struct {
@@ -60,6 +90,32 @@ type EventContract struct {
 	OutputSchema    map[string]any
 	PersistenceMode string
 	RetentionDays   int
+}
+
+// EventTypeSummary is one row of the project-wide schema catalog: a
+// distinct (event_type, schema_version, workflow_version_id) combination
+// that has actually been ingested, with aggregate counts/timestamps.
+// Grouped by workflow_version_id too (not just event_type+schema_version)
+// because the field schema is resolved per-version — if two versions ever
+// share an event_type+schema_version with different output_schemas,
+// callers see both as separate catalog entries rather than one silently
+// picking a schema.
+type EventTypeSummary struct {
+	EventType         string    `db:"event_type" json:"event_type"`
+	SchemaVersion     int       `db:"schema_version" json:"schema_version"`
+	WorkflowVersionID string    `db:"workflow_version_id" json:"workflow_version_id"`
+	Count             int64     `db:"count" json:"count"`
+	FirstSeen         time.Time `db:"first_seen" json:"first_seen"`
+	LastSeen          time.Time `db:"last_seen" json:"last_seen"`
+}
+
+// EventField is one discoverable field of an Event's output_schema, derived
+// from JSON Schema's flat "properties"/"required" shape (the only shape
+// Event Output authoring produces today — see validatePayload).
+type EventField struct {
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Required bool   `json:"required"`
 }
 
 const (

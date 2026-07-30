@@ -99,6 +99,35 @@ type RegisterEdgeOutput struct {
 	}
 }
 
+// EdgeCameraDTO is the redacted, browser-facing shape of a Camera — it
+// deliberately omits RtspURL (and anything else credential-bearing), unlike
+// domain.Camera which carries the raw RTSP URL for server-side use.
+type EdgeCameraDTO struct {
+	ID        string  `json:"id"`
+	EdgeID    string  `json:"edge_id"`
+	CameraKey string  `json:"camera_key"`
+	Name      string  `json:"name"`
+	Enabled   bool    `json:"enabled"`
+	Status    *string `json:"status,omitempty"`
+}
+
+// EdgeWithCamerasDTO is a named type (not an inline anonymous struct) so
+// huma's OpenAPI schema registry doesn't synthesize a name for it — an
+// earlier anonymous "Body.Data struct{...}" elsewhere in this package
+// already collided with another handler's synthesized "DataStruct" name and
+// crashed the service at startup; naming every such type explicitly avoids
+// a repeat.
+type EdgeWithCamerasDTO struct {
+	domain.Edge
+	Cameras []EdgeCameraDTO `json:"cameras"`
+}
+
+type EdgeWithCamerasOutput struct {
+	Body struct {
+		Data EdgeWithCamerasDTO `json:"data"`
+	}
+}
+
 type EdgeKeyInput struct {
 	ProjectKey string `path:"project_key"`
 	EdgeKey    string `path:"edge_key"`
@@ -237,6 +266,16 @@ Online/offline here is the edge's raw stored ` + "`status`" + ` column, not the 
 ` + "`edge_key`" + ` is the device's stable identifier, chosen by the caller and used by the physical device to authenticate — it cannot be changed later. The response includes a freshly generated API ` + "`token`" + ` in plaintext **exactly once** — it's stored only as a hash server-side, so this response is the only chance to see/copy it. If it's lost, the only recovery is rotate-edge-token, which invalidates the old one and issues a new one.`,
 		Middlewares: huma.Middlewares{requireAuth},
 	}, h.registerEdge)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "get-edge",
+		Method:      http.MethodGet,
+		Path:        "/v1/projects/{project_key}/edges/{edge_key}",
+		Summary:     "Get one edge with its cameras",
+		Tags:        []string{"Edges"},
+		Description: `Fetches a single edge device by its edge_key, with its full camera list inlined — the project-scoped, non-admin equivalent of admin-list-edges' per-edge shape, used wherever a caller needs to pick a camera_id (e.g. the capture-requests flow) without already knowing the camera's ID. Camera entries never include rtsp_url or any credential — only id, camera_key, name, enabled, and status.`,
+		Middlewares: huma.Middlewares{requireAuth},
+	}, h.getEdge)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "delete-edge",
@@ -510,6 +549,39 @@ func (h *DashboardHandler) registerEdge(ctx context.Context, input *RegisterEdge
 	out := &RegisterEdgeOutput{}
 	out.Body.Data = edge
 	out.Body.Token = token
+	return out, nil
+}
+
+func (h *DashboardHandler) getEdge(ctx context.Context, input *EdgeKeyInput) (*EdgeWithCamerasOutput, error) {
+	claims := middleware.ClaimsFrom(ctx)
+	if claims == nil {
+		return nil, huma.Error401Unauthorized("unauthorized")
+	}
+	caller := projectuc.Caller{UserID: claims.UserID, IsAdmin: claims.IsAdmin}
+	project, err := h.projectUC.GetByKey(ctx, input.ProjectKey, caller)
+	if err != nil {
+		if err == projectuc.ErrForbidden {
+			return nil, huma.Error403Forbidden("access denied")
+		}
+		return nil, huma.Error404NotFound("project not found")
+	}
+	edge, err := h.edgeUC.GetByKey(ctx, input.EdgeKey)
+	if err != nil || edge == nil || edge.ProjectID != project.ID {
+		return nil, huma.Error404NotFound("edge not found")
+	}
+	cameras, err := h.edgeUC.ListCameras(ctx, edge.ID)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("failed to list cameras")
+	}
+
+	out := &EdgeWithCamerasOutput{}
+	out.Body.Data.Edge = *edge
+	out.Body.Data.Cameras = make([]EdgeCameraDTO, len(cameras))
+	for i, c := range cameras {
+		out.Body.Data.Cameras[i] = EdgeCameraDTO{
+			ID: c.ID, EdgeID: c.EdgeID, CameraKey: c.CameraKey, Name: c.Name, Enabled: c.Enabled, Status: c.Status,
+		}
+	}
 	return out, nil
 }
 

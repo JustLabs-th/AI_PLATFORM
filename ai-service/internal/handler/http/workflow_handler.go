@@ -2,17 +2,19 @@ package http
 
 import (
 	"ai-service/internal/domain"
+	"ai-service/internal/rtspsafe"
 	edgeuc "ai-service/internal/usecase/edge"
+	modeluc "ai-service/internal/usecase/model"
 	packageuc "ai-service/internal/usecase/packages"
 	projectuc "ai-service/internal/usecase/project"
 	workflowuc "ai-service/internal/usecase/workflow"
 	"ai-service/pkg/middleware"
+	"ai-service/pkg/storage"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +23,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 // ── Tool Registry (static manifests) ─────────────────────────────────────────
@@ -168,9 +171,10 @@ type graphDef struct {
 		ID   string `json:"id"`
 		Type string `json:"type"`
 		Data struct {
-			ToolKey string         `json:"tool_key"`
-			Config  map[string]any `json:"config"`
-			Blocks  []struct {
+			ToolType string         `json:"toolType"`
+			ToolKey  string         `json:"tool_key"`
+			Config   map[string]any `json:"config"`
+			Blocks   []struct {
 				ID      string `json:"id"`
 				Order   int    `json:"order"`
 				Enabled bool   `json:"enabled"`
@@ -184,6 +188,101 @@ type graphDef struct {
 		Target string `json:"target"`
 		Type   string `json:"type"`
 	} `json:"edges"`
+}
+
+// graphNodeType returns a node's *specific* tool type (e.g. "camera",
+// "event") — never the React Flow wrapper type. The real Workflow editor UI
+// always sets the top-level node.type to the generic "tool" (one React
+// component renders every tool type) and puts the real type in
+// data.toolType; only hand-authored test/API definitions set node.type
+// directly to the specific type. Preferring data.toolType, falling back to
+// the top-level type, makes both shapes work. Without this, every real
+// UI-authored tool node fails "unknown tool type: tool" and its
+// event/camera-specific validation never runs.
+func graphNodeType(topLevelType, dataToolType string) string {
+	if dataToolType != "" {
+		return dataToolType
+	}
+	return topLevelType
+}
+
+// backfillNodeToolKeys copies data.nodeKey into data.tool_key for any tool
+// node that has the former but not the latter. The frontend Workflow editor
+// (frontend/components/workflow/) only ever writes data.nodeKey — every
+// runtime binding mechanism (configure_workflow() in
+// edge-agent/python_tools/tools.py, event/camera contract lookups in this
+// package) keys off data.tool_key. Best-effort: on any parse error, returns
+// input unchanged so the caller's own JSON validation reports the real
+// error rather than this silently swallowing it.
+func backfillNodeToolKeys(definitionJSON json.RawMessage) json.RawMessage {
+	var generic map[string]any
+	if json.Unmarshal(definitionJSON, &generic) != nil {
+		return definitionJSON
+	}
+	nodes, _ := generic["nodes"].([]any)
+	changed := false
+	for _, n := range nodes {
+		node, ok := n.(map[string]any)
+		if !ok {
+			continue
+		}
+		data, ok := node["data"].(map[string]any)
+		if !ok {
+			continue
+		}
+		if tk, _ := data["tool_key"].(string); tk != "" {
+			continue
+		}
+		if nk, _ := data["nodeKey"].(string); nk != "" {
+			data["tool_key"] = nk
+			changed = true
+		}
+	}
+	if !changed {
+		return definitionJSON
+	}
+	out, err := json.Marshal(generic)
+	if err != nil {
+		return definitionJSON
+	}
+	return out
+}
+
+// nestParameterValues converts a deployment's flat parameter_values map
+// ({"<nodeKey>.<field>": <value>, ...}, the shape the Workflow editor's
+// deploy dialog sends — see frontend WorkflowTab.tsx's createDeployment)
+// into the nested per-node shape edge-agent's mergeConfigOverrides expects
+// ({"<nodeKey>": {"<field>": <value>, ...}, ...}, workflow_source.go). A
+// nodeKey never contains a "." (frontend's keyFromName replaces every
+// non-alphanumeric run with "-"), so splitting each flat key on its first
+// "." unambiguously recovers (nodeKey, field). Keys with no "." are dropped
+// (malformed — nothing in the platform produces them). Returns "{}" for
+// empty/absent input; on malformed JSON, returns the input unchanged so the
+// caller's own error handling surfaces the real problem.
+func nestParameterValues(flat json.RawMessage) json.RawMessage {
+	if len(flat) == 0 {
+		return json.RawMessage("{}")
+	}
+	var values map[string]any
+	if json.Unmarshal(flat, &values) != nil {
+		return flat
+	}
+	nested := map[string]map[string]any{}
+	for key, val := range values {
+		nodeKey, field, ok := strings.Cut(key, ".")
+		if !ok || nodeKey == "" || field == "" {
+			continue
+		}
+		if nested[nodeKey] == nil {
+			nested[nodeKey] = map[string]any{}
+		}
+		nested[nodeKey][field] = val
+	}
+	out, err := json.Marshal(nested)
+	if err != nil {
+		return flat
+	}
+	return out
 }
 
 func validateWorkflowGraph(defJSON []byte) ValidationResult {
@@ -270,14 +369,15 @@ func validateWorkflowGraph(defJSON []byte) ValidationResult {
 			} else {
 				toolKeys[n.Data.ToolKey] = n.ID
 			}
-			if _, ok := toolRegistry[n.Type]; !ok {
+			nodeType := graphNodeType(n.Type, n.Data.ToolType)
+			if _, ok := toolRegistry[nodeType]; !ok {
 				res.Errors = append(res.Errors, ValidationError{
 					NodeID: ptr(n.ID), Field: "type", Code: "unknown_tool_type",
-					Message: "unknown tool type: " + n.Type,
+					Message: "unknown tool type: " + nodeType,
 				})
-			} else if n.Type == "event" {
+			} else if nodeType == "event" {
 				res.Errors = append(res.Errors, validateEventToolConfig(n.ID, n.Data.Config)...)
-			} else if n.Type == "camera" {
+			} else if nodeType == "camera" {
 				res.Errors = append(res.Errors, validateCameraToolConfig(n.ID, n.Data.Config)...)
 			}
 		}
@@ -358,47 +458,18 @@ func validateWorkflowGraph(defJSON []byte) ValidationResult {
 	return res
 }
 
-var secretReferencePattern = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*\}`)
-
 func validateCameraToolConfig(nodeID string, config map[string]any) []ValidationError {
 	if mode, _ := config["connection_mode"].(string); mode != "direct_rtsp" {
 		return nil
 	}
 	rtspURL, _ := config["rtsp_url"].(string)
-	if !hasPlaintextRTSPCredentials(rtspURL) {
+	if !rtspsafe.HasPlaintextCredentials(rtspURL) {
 		return nil
 	}
 	return []ValidationError{{
 		NodeID: ptr(nodeID), Field: "data.config.rtsp_url", Code: "plaintext_secret",
 		Message: "embedded RTSP credentials must use ${SECRET_KEY} bindings",
 	}}
-}
-
-func hasPlaintextRTSPCredentials(value string) bool {
-	lower := strings.ToLower(strings.TrimSpace(value))
-	schemeEnd := 0
-	switch {
-	case strings.HasPrefix(lower, "rtsp://"):
-		schemeEnd = len("rtsp://")
-	case strings.HasPrefix(lower, "rtsps://"):
-		schemeEnd = len("rtsps://")
-	default:
-		return false
-	}
-	remainder := value[schemeEnd:]
-	pathStart := strings.IndexByte(remainder, '/')
-	authority := remainder
-	if pathStart >= 0 {
-		authority = remainder[:pathStart]
-	}
-	at := strings.LastIndexByte(authority, '@')
-	if at < 0 {
-		return false
-	}
-	credentials := authority[:at]
-	plain := secretReferencePattern.ReplaceAllString(credentials, "")
-	plain = strings.ReplaceAll(plain, ":", "")
-	return plain != ""
 }
 
 func validateDraftSecrets(definition []byte) []ValidationError {
@@ -765,12 +836,15 @@ type WorkflowHandler struct {
 	projectUC   *projectuc.UseCase
 	edgeUC      *edgeuc.UseCase
 	packageUC   *packageuc.UseCase
+	modelUC     *modeluc.UseCase
+	storage     *storage.S3
+	bucket      string
 	allowlistMu sync.RWMutex
 	allowlist   map[string]bool
 }
 
-func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.UseCase, projectUC *projectuc.UseCase, edgeUC *edgeuc.UseCase, pkgUC *packageuc.UseCase) {
-	h := &WorkflowHandler{workflowUC: workflowUC, projectUC: projectUC, edgeUC: edgeUC, packageUC: pkgUC}
+func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.UseCase, projectUC *projectuc.UseCase, edgeUC *edgeuc.UseCase, pkgUC *packageuc.UseCase, modelUC *modeluc.UseCase, s3 *storage.S3, bucket string) {
+	h := &WorkflowHandler{workflowUC: workflowUC, projectUC: projectUC, edgeUC: edgeUC, packageUC: pkgUC, modelUC: modelUC, storage: s3, bucket: bucket}
 
 	// Load allowlist from DB; fall back to built-in defaults on error.
 	if al, err := pkgUC.AllowlistMap(context.Background()); err == nil {
@@ -780,11 +854,15 @@ func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.
 	}
 
 	// ── Edge callbacks (per-device bearer token, not user JWT) ──────────────────
-	router.Post("/v1/internal/deployments/{deployment_id}/status", h.edgeReportDeploymentStatus)
-	router.Get("/v1/internal/edges/{edge_id}/runtime-installations/next", h.edgeNextInstallation)
-	router.Post("/v1/internal/runtime-installations/{id}/progress", h.edgeInstallProgress)
-	router.Post("/v1/internal/runtime-installations/{id}/complete", h.edgeInstallComplete)
-	router.Post("/v1/internal/runtime-installations/{id}/failed", h.edgeInstallFailed)
+	router.Post("/v1/edge/deployments/{deployment_id}/status", h.edgeReportDeploymentStatus)
+	router.Get("/v1/edge/runtime-installations/next", h.edgeNextInstallation)
+	router.Post("/v1/edge/runtime-installations/{id}/progress", h.edgeInstallProgress)
+	router.Post("/v1/edge/runtime-installations/{id}/complete", h.edgeInstallComplete)
+	router.Post("/v1/edge/runtime-installations/{id}/failed", h.edgeInstallFailed)
+	// ── Edge deployment discovery (process supervisor) ──────────────────────────
+	router.Get("/v1/edge/deployments", h.edgePollDeployments)
+	router.Get("/v1/edge/workflow-versions/{id}", h.edgeGetWorkflowVersion)
+	router.Get("/v1/edge/deployments/{deployment_id}/model", h.edgeGetDeploymentModel)
 
 	// ── Tool Registry (no auth) ───────────────────────────────────────────────
 	huma.Register(api, huma.Operation{
@@ -1260,6 +1338,7 @@ func (h *WorkflowHandler) validateWorkflow(ctx context.Context, input *ValidateI
 	if _, _, err := h.resolveWorkflow(ctx, input.ProjectKey, input.WorkflowKey, caller); err != nil {
 		return nil, err
 	}
+	input.Body.DefinitionJSON = backfillNodeToolKeys(input.Body.DefinitionJSON)
 	result := validateWorkflowGraph([]byte(input.Body.DefinitionJSON))
 	out := &ValidateOutput{}
 	out.Body.Data = result
@@ -1282,6 +1361,7 @@ func (h *WorkflowHandler) publishVersion(ctx context.Context, input *PublishVers
 	}
 
 	// 1. Validate graph structure.
+	input.Body.DefinitionJSON = backfillNodeToolKeys(input.Body.DefinitionJSON)
 	graphResult := validateWorkflowGraph([]byte(input.Body.DefinitionJSON))
 	if !graphResult.Valid {
 		errDetail, _ := json.Marshal(graphResult.Errors)
@@ -1440,28 +1520,222 @@ func (h *WorkflowHandler) edgeReportDeploymentStatus(w http.ResponseWriter, r *h
 		jsonError(w, "missing authorization", http.StatusUnauthorized)
 		return
 	}
-	if _, err := h.edgeUC.ValidateToken(r.Context(), token); err != nil {
+	edge, err := h.edgeUC.ValidateToken(r.Context(), token)
+	if err != nil {
 		jsonError(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
 	deploymentID := chi.URLParam(r, "deployment_id")
+	dep, err := h.workflowUC.GetDeployment(r.Context(), deploymentID)
+	if err != nil || dep == nil || dep.EdgeID != edge.ID {
+		jsonError(w, "not found", http.StatusNotFound)
+		return
+	}
 	var body struct {
-		Status   string `json:"status"`
-		Progress int    `json:"progress"`
-		Message  string `json:"message"`
-		Error    string `json:"error"`
+		Status           string `json:"status"`
+		Progress         int    `json:"progress"`
+		Message          string `json:"message"`
+		Error            string `json:"error"`
+		DeployedRevision *int   `json:"deployed_revision,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		jsonError(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	if err := h.workflowUC.ReportDeploymentProgress(r.Context(), deploymentID,
-		body.Status, body.Progress, body.Message, body.Error); err != nil {
+		body.Status, body.Progress, body.Message, body.Error, body.DeployedRevision); err != nil {
 		jsonError(w, "failed to update deployment status", http.StatusInternalServerError)
 		return
 	}
 	jsonOK(w, map[string]bool{"ok": true})
+}
+
+// edgePollDeployments is the Edge process supervisor's discovery endpoint:
+// long-polls (~18s) for the authenticated Edge's current desired-deployment
+// snapshot. Always returns 200 with (possibly empty) data — there is no
+// 204/"nothing changed" case, since the supervisor's reconciliation is
+// idempotent and a resend costs little.
+func (h *WorkflowHandler) edgePollDeployments(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if token == "" {
+		jsonError(w, "missing authorization", http.StatusUnauthorized)
+		return
+	}
+	edge, err := h.edgeUC.ValidateToken(r.Context(), token)
+	if err != nil {
+		jsonError(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	since := r.URL.Query().Get("since")
+	deployments, cursor, err := h.workflowUC.LongPollDeploymentsForEdge(r.Context(), edge.ID, since)
+	if err != nil {
+		jsonError(w, "failed to query deployments", http.StatusInternalServerError)
+		return
+	}
+	if deployments == nil {
+		deployments = []domain.WorkflowDeployment{}
+	}
+	jsonOK(w, map[string]any{"data": deployments, "cursor": cursor})
+}
+
+// edgeGetWorkflowVersion returns a published version's definition + runtime
+// lock to an authenticated Edge, scoped to versions the Edge actually has a
+// (non-removed) deployment referencing — never an arbitrary version ID.
+func (h *WorkflowHandler) edgeGetWorkflowVersion(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if token == "" {
+		jsonError(w, "missing authorization", http.StatusUnauthorized)
+		return
+	}
+	edge, err := h.edgeUC.ValidateToken(r.Context(), token)
+	if err != nil {
+		jsonError(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	versionID := chi.URLParam(r, "id")
+	v, err := h.workflowUC.GetWorkflowVersionForEdge(r.Context(), versionID, edge.ID)
+	if err != nil {
+		if errors.Is(err, workflowuc.ErrNotFound) {
+			jsonError(w, "not found", http.StatusNotFound)
+			return
+		}
+		jsonError(w, "failed to get workflow version", http.StatusInternalServerError)
+		return
+	}
+	jsonOK(w, map[string]any{"data": v})
+}
+
+// modelKeyForNode parses a published Workflow definition and returns the
+// raw (pre-resolution) model_key configured on the Model node identified by
+// nodeKey — "" if that node left it unset (meaning: use the project's
+// latest trained model version). ok is false if no Model node with that
+// nodeKey exists in the definition at all.
+func modelKeyForNode(definitionJSON []byte, nodeKey string) (modelKey string, ok bool) {
+	var generic map[string]any
+	if json.Unmarshal(definitionJSON, &generic) != nil {
+		return "", false
+	}
+	nodes, _ := generic["nodes"].([]any)
+	for _, n := range nodes {
+		node, isMap := n.(map[string]any)
+		if !isMap {
+			continue
+		}
+		data, _ := node["data"].(map[string]any)
+		nt := graphNodeType(stringField(node, "type"), stringField(data, "toolType"))
+		if nt != "model" {
+			continue
+		}
+		tk := stringField(data, "tool_key")
+		nk := stringField(data, "nodeKey")
+		if tk != nodeKey && nk != nodeKey {
+			continue
+		}
+		config, _ := data["config"].(map[string]any)
+		return stringField(config, "model_key"), true
+	}
+	return "", false
+}
+
+func stringField(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	v, _ := m[key].(string)
+	return v
+}
+
+// edgeGetDeploymentModel returns a presigned download URL for one Model
+// node's resolved model version, scoped to the deployment + node_key (as
+// opposed to EdgeHandler.heartbeat's project-wide "latest model" mechanism,
+// which this does not replace). Each Model node picks its own model
+// version directly in its node config (published as part of the Workflow
+// definition) — an empty model_key means "use this project's latest
+// trained version" (resolved fresh on every call, so a newly trained model
+// is picked up without republishing); a non-empty model_key is a pinned
+// model_version_id. Authorization: a pinned model_version_id must belong to
+// the deployment's own project — model_key is author-controlled data
+// embedded in a published Workflow, so without this check a workflow author
+// could reference (and exfiltrate) another project's private model by UUID.
+func (h *WorkflowHandler) edgeGetDeploymentModel(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if token == "" {
+		jsonError(w, "missing authorization", http.StatusUnauthorized)
+		return
+	}
+	edge, err := h.edgeUC.ValidateToken(r.Context(), token)
+	if err != nil {
+		jsonError(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	deploymentID := chi.URLParam(r, "deployment_id")
+	dep, err := h.workflowUC.GetDeployment(r.Context(), deploymentID)
+	if err != nil || dep == nil || dep.EdgeID != edge.ID {
+		jsonError(w, "not found", http.StatusNotFound)
+		return
+	}
+	nodeKey := r.URL.Query().Get("node_key")
+	if nodeKey == "" {
+		jsonError(w, "node_key is required", http.StatusBadRequest)
+		return
+	}
+	version, err := h.workflowUC.GetWorkflowVersionForEdge(r.Context(), dep.WorkflowVersionID, edge.ID)
+	if err != nil || version == nil {
+		jsonError(w, "workflow version not found", http.StatusNotFound)
+		return
+	}
+	modelKey, found := modelKeyForNode(version.DefinitionJSON, nodeKey)
+	if !found {
+		jsonError(w, "model node not found", http.StatusNotFound)
+		return
+	}
+
+	var mv *domain.ModelVersion
+	if modelKey == "" {
+		versions, err := h.modelUC.ListModelVersions(r.Context(), dep.ProjectID)
+		if err != nil || len(versions) == 0 {
+			jsonError(w, "no trained model versions in this project", http.StatusNotFound)
+			return
+		}
+		mv = &versions[0] // ListModelVersions orders by version_num DESC — [0] is latest
+	} else if _, uuidErr := uuid.Parse(modelKey); uuidErr != nil {
+		// Not a project model reference at all — an author-typed fixed
+		// value like an Ultralytics built-in name ("yolov8n.pt"). Nothing
+		// for this service to resolve or download; 404 tells the caller
+		// (edge-agent) to leave the node's config untouched so
+		// tools.py's own built-in-name fallback can use it as-is.
+		jsonError(w, "model_key is not a project model reference", http.StatusNotFound)
+		return
+	} else {
+		m, err := h.modelUC.GetModelVersion(r.Context(), modelKey)
+		if err != nil || m == nil || m.ProjectID != dep.ProjectID {
+			// Same 404 whether the model doesn't exist or belongs to
+			// another project — never confirm existence of a UUID the
+			// caller isn't authorized to see.
+			jsonError(w, "model not available", http.StatusNotFound)
+			return
+		}
+		mv = m
+	}
+	if mv.StorageKey == nil {
+		jsonError(w, "model not available", http.StatusNotFound)
+		return
+	}
+	downloadURL := s3PublicBase + "/" + h.bucket + "/" + *mv.StorageKey
+	onnxURL := ""
+	if mv.OnnxKey != nil {
+		onnxURL = s3PublicBase + "/" + h.bucket + "/" + *mv.OnnxKey
+	}
+	info := domain.ModelDownloadInfo{
+		ModelVersionID: mv.ID,
+		VersionNum:     mv.VersionNum,
+		DownloadURL:    downloadURL,
+		OnnxURL:        onnxURL,
+		ExpiresAt:      time.Now().Add(24 * time.Hour).Format(time.RFC3339),
+		DeviceType:     edge.DeviceType,
+	}
+	jsonOK(w, map[string]any{"data": info})
 }
 
 // ── Package management handlers ───────────────────────────────────────────────
@@ -1639,11 +1913,6 @@ func (h *WorkflowHandler) edgeNextInstallation(w http.ResponseWriter, r *http.Re
 	}
 	edge, err := h.edgeUC.ValidateToken(r.Context(), token)
 	if err != nil {
-		jsonError(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	edgeID := chi.URLParam(r, "edge_id")
-	if edgeID != edge.ID {
 		jsonError(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -2151,7 +2420,7 @@ func (h *WorkflowHandler) createDeployment(ctx context.Context, input *CreateDep
 		WorkflowVersionID: input.Body.WorkflowVersionID,
 		EdgeID:            input.Body.EdgeID,
 		ModelVersionID:    modelVerID,
-		ConfigOverrides:   []byte(input.Body.ParameterValues),
+		ConfigOverrides:   nestParameterValues(input.Body.ParameterValues),
 		SecretBindings:    []byte(input.Body.SecretBindings),
 		CreatedBy:         claims.UserID,
 	})

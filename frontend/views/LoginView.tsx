@@ -94,7 +94,7 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin, error }) => {
                 },
               }}
             >
-              PMIS SMART AI SRT
+              TIANYAN
               <br />
               <Box
                 component="span"
@@ -193,7 +193,7 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin, error }) => {
                     filter: "drop-shadow(0 4px 12px rgba(37,99,235,.4))",
                   },
                 }}>
-                PMIS SMART AI SRT
+                TIANYAN
               </Typography>
 
               <form onSubmit={handleSubmit}>

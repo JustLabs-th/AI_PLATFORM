@@ -1,0 +1,210 @@
+[CmdletBinding()]
+param(
+    [ValidateSet("all", "ai-service", "frontend", "ai-worker", "edge-agent")]
+    [string]$Component = "all",
+    [string]$Config = "$PSScriptRoot/config.psd1",
+    [string]$Version,
+    [switch]$Execute,
+    [switch]$SkipBuild,
+    [switch]$SkipPush
+)
+
+$ErrorActionPreference = "Stop"
+$workspace = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+
+if (-not (Test-Path -LiteralPath $Config)) {
+    throw "Deployment config not found: $Config. Copy deploy/config.example.psd1 to deploy/config.psd1 and edit it."
+}
+$settings = Import-PowerShellDataFile -LiteralPath $Config
+
+if (-not $Version) {
+    $manifest = Get-Content -LiteralPath (Join-Path $workspace "platform-version.yaml")
+    $line = $manifest | Where-Object { $_ -match "^platform_version:\s*(\S+)" } | Select-Object -First 1
+    if (-not $line -or $line -notmatch "^platform_version:\s*(\S+)") {
+        throw "platform_version is missing from platform-version.yaml"
+    }
+    $Version = $Matches[1]
+}
+if ($Version -notmatch "^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$") {
+    throw "Version must be SemVer, got: $Version"
+}
+
+$selected = if ($Component -eq "all") {
+    # Frontend is temporarily excluded until the npmmirror-based image build is configured.
+    @("ai-service", "ai-worker", "edge-agent")
+} else {
+    @($Component)
+}
+
+$requiredCommands = @()
+if ("edge-agent" -in $selected) {
+    $requiredCommands += "go"
+}
+if (@("ai-service", "ai-worker", "frontend") | Where-Object { $_ -in $selected }) {
+    $requiredCommands += @("docker", "ssh", "scp")
+}
+foreach ($command in ($requiredCommands | Select-Object -Unique)) {
+    if (-not (Get-Command $command -ErrorAction SilentlyContinue)) {
+        throw "Required command is not installed or not on PATH: $command"
+    }
+}
+
+function Format-Command([string[]]$Parts) {
+    return ($Parts | ForEach-Object {
+        if ($_ -match "[\s'`"]") { "'" + ($_ -replace "'", "''") + "'" } else { $_ }
+    }) -join " "
+}
+
+function Invoke-Step {
+    param(
+        [string]$Title,
+        [string]$File,
+        [string[]]$Arguments,
+        [string]$WorkingDirectory = $workspace,
+        [switch]$Mutates
+    )
+    Write-Host "[$Title] $(Format-Command (@($File) + $Arguments))" -ForegroundColor Cyan
+    if ($Mutates -and -not $Execute) {
+        Write-Host "  DRY-RUN: skipped (pass -Execute to run)" -ForegroundColor Yellow
+        return
+    }
+    Push-Location $WorkingDirectory
+    try {
+        & $File @Arguments
+        if ($LASTEXITCODE -ne 0) {
+            throw "$Title failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Pop-Location
+    }
+}
+
+function Require-Setting([object]$Value, [string]$Name) {
+    if ([string]::IsNullOrWhiteSpace([string]$Value) -or [string]$Value -match "change-me|x\.x\.x\.x") {
+        throw "Missing deployment setting: $Name"
+    }
+}
+
+$registry = ([string]$settings.Registry).TrimEnd("/")
+$namespace = ([string]$settings.Namespace).Trim("/")
+Require-Setting $registry "Registry"
+Require-Setting $namespace "Namespace"
+
+$images = @{
+    "ai-service" = "$registry/$namespace/ai-service:$Version"
+    "frontend"   = "$registry/$namespace/ai-frontend:$Version"
+    "ai-worker"  = "$registry/$namespace/ai-worker:$Version"
+}
+
+function Build-And-Push([string]$Name, [string]$Context, [string[]]$BuildArgs = @()) {
+    $image = $images[$Name]
+    if (-not $SkipBuild) {
+        Invoke-Step -Title "build $Name" -File "docker" `
+            -Arguments (@("build", "-t", $image) + $BuildArgs + @(".")) `
+            -WorkingDirectory (Join-Path $workspace $Context)
+    }
+    if (-not $SkipPush) {
+        Invoke-Step -Title "push $Name" -File "docker" -Arguments @("push", $image) -Mutates
+    }
+}
+
+function Deploy-PlatformService([string]$Service) {
+    $target = "$($settings.Platform.User)@$($settings.Platform.Host)"
+    Require-Setting $settings.Platform.Host "Platform.Host"
+    Require-Setting $settings.Platform.User "Platform.User"
+    Require-Setting $settings.Platform.RemoteDir "Platform.RemoteDir"
+
+    Invoke-Step -Title "prepare platform directory" -File "ssh" -Arguments @(
+        $target, "mkdir -p '$($settings.Platform.RemoteDir)'"
+    ) -Mutates
+    Invoke-Step -Title "upload platform compose" -File "scp" -Arguments @(
+        (Join-Path $workspace "ai-service/docker-compose.prod.yml"),
+        "${target}:$($settings.Platform.RemoteDir)/docker-compose.prod.yml"
+    ) -Mutates
+
+    $envPrefix = "AI_SERVICE_IMAGE='$($images["ai-service"])' FRONTEND_IMAGE='$($images["frontend"])'"
+    $remote = "cd '$($settings.Platform.RemoteDir)' && $envPrefix docker compose -f docker-compose.prod.yml pull $Service && $envPrefix docker compose -f docker-compose.prod.yml up -d --no-deps $Service"
+    Invoke-Step -Title "deploy $Service" -File "ssh" -Arguments @($target, $remote) -Mutates
+}
+
+function Deploy-Worker {
+    $target = "$($settings.Worker.User)@$($settings.Worker.Host)"
+    Require-Setting $settings.Worker.Host "Worker.Host"
+    Require-Setting $settings.Worker.User "Worker.User"
+    Require-Setting $settings.Worker.RemoteDir "Worker.RemoteDir"
+
+    Invoke-Step -Title "prepare worker directory" -File "ssh" -Arguments @(
+        $target, "mkdir -p '$($settings.Worker.RemoteDir)'"
+    ) -Mutates
+    Invoke-Step -Title "upload worker compose" -File "scp" -Arguments @(
+        (Join-Path $workspace "ai-worker/python-worker/docker-compose.yml"),
+        "${target}:$($settings.Worker.RemoteDir)/docker-compose.yml"
+    ) -Mutates
+    $remote = "cd '$($settings.Worker.RemoteDir)' && WORKER_IMAGE='$($images["ai-worker"])' docker compose pull python-worker && WORKER_IMAGE='$($images["ai-worker"])' docker compose up -d --no-deps python-worker"
+    Invoke-Step -Title "deploy ai-worker" -File "ssh" -Arguments @($target, $remote) -Mutates
+}
+
+function Build-EdgeArtifact {
+    $artifactDir = Join-Path $workspace "artifacts"
+    $artifact = Join-Path $artifactDir "edge-agent-linux-arm64-$Version"
+    if (-not $SkipBuild) {
+        New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
+        $oldCgo = $env:CGO_ENABLED
+        $oldOs = $env:GOOS
+        $oldArch = $env:GOARCH
+        try {
+            $env:CGO_ENABLED = "0"
+            $env:GOOS = "linux"
+            $env:GOARCH = "arm64"
+            Invoke-Step -Title "build edge-agent" -File "go" `
+                -Arguments @("build", "-trimpath", "-ldflags=-s -w", "-o", $artifact, ".") `
+                -WorkingDirectory (Join-Path $workspace "edge-agent")
+        } finally {
+            $env:CGO_ENABLED = $oldCgo
+            $env:GOOS = $oldOs
+            $env:GOARCH = $oldArch
+        }
+    }
+    if (-not (Test-Path -LiteralPath $artifact)) {
+        throw "Edge artifact not found: $artifact"
+    }
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $artifact).Hash.ToLowerInvariant()
+    Set-Content -LiteralPath "$artifact.sha256" -Value "$hash  $(Split-Path -Leaf $artifact)"
+    Write-Host "Edge artifact ready for manual deployment:" -ForegroundColor Green
+    Write-Host "  $artifact"
+    Write-Host "  SHA256: $hash"
+}
+
+Write-Host "Platform deploy version $Version; components: $($selected -join ', ')" -ForegroundColor Green
+if (-not $Execute) {
+    Write-Host "DRY-RUN mode. Builds/checks run locally; push and remote mutations are skipped." -ForegroundColor Yellow
+}
+
+if ("ai-service" -in $selected) {
+    Build-And-Push "ai-service" "ai-service"
+    Deploy-PlatformService "ai-service"
+}
+if ("ai-worker" -in $selected) {
+    Build-And-Push "ai-worker" "ai-worker/python-worker" @("--build-arg", "APP_VERSION=$Version")
+    Deploy-Worker
+}
+if ("edge-agent" -in $selected) {
+    Build-EdgeArtifact
+}
+if ("frontend" -in $selected) {
+    Require-Setting $settings.Platform.ApiBaseUrl "Platform.ApiBaseUrl"
+    $apiBase = $settings.Platform.ApiBaseUrl
+    Build-And-Push "frontend" "frontend" @("--build-arg", "NEXT_PUBLIC_AI_API_BASE_URL=$apiBase")
+    Deploy-PlatformService "frontend"
+}
+
+if ($Execute) {
+    if ("ai-service" -in $selected -and $settings.Platform.HealthUrl) {
+        Invoke-Step -Title "AI Service health" -File "curl.exe" -Arguments @("-k", "-f", "-sS", $settings.Platform.HealthUrl)
+    }
+    if ("frontend" -in $selected -and $settings.Platform.FrontendUrl) {
+        Invoke-Step -Title "frontend health" -File "curl.exe" -Arguments @("-k", "-f", "-sS", "-o", "NUL", $settings.Platform.FrontendUrl)
+    }
+}
+
+Write-Host "Deployment workflow completed." -ForegroundColor Green

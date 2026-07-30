@@ -11,8 +11,6 @@ import {
   Grid,
   CircularProgress,
   Card,
-  IconButton,
-  Tooltip,
   Chip,
   Divider,
   alpha,
@@ -89,13 +87,10 @@ const ModelTesting: React.FC<{ projectKey: string; visible?: boolean }> = ({ pro
   const [projectModels, setProjectModels] = useState<ProjectModelVersion[]>([]);
   const { datasets: projectDatasets, loading: datasetsLoading } = useDatasetOptions(projectKey);
   const [projectModelsLoading, setProjectModelsLoading] = useState(false);
-  const projectOptionsLoading = projectModelsLoading || datasetsLoading;
   const [selectedModelVersionId, setSelectedModelVersionId] = useState("");
   const [selectedTestDatasetId, setSelectedTestDatasetId] = useState("");
   const [confidence, setConfidence] = useState(0.5);
 
-  const [predictJobId, setPredictJobId] = useState<string | null>(null);
-  const [predictStatus, setPredictStatus] = useState<string | null>(null);
   const [predictLog, setPredictLog] = useState<string[]>([]);
   const [predictRunning, setPredictRunning] = useState(false);
   const predictPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -191,17 +186,14 @@ const ModelTesting: React.FC<{ projectKey: string; visible?: boolean }> = ({ pro
     stopPredictPolling();
     predictStreamCleanupRef.current = subscribeToJobProgress(id, (event) => {
       if (event.type === "progress") {
-        setPredictStatus("running");
         setPredictLog((prev) => [...prev, `[RUNNING] ${event.progress}% ${event.message}`]);
       } else if (event.type === "complete") {
         stopPredictPolling();
-        setPredictStatus("completed");
         setPredictRunning(false);
         setPredictLog((prev) => [...prev, "Detection complete — loading results..."]);
         void loadPredictResults(datasetId, id);
       } else {
         stopPredictPolling();
-        setPredictStatus("failed");
         setPredictRunning(false);
         setPredictLog((prev) => [...prev, `ERROR: ${event.error}`]);
       }
@@ -231,7 +223,6 @@ const ModelTesting: React.FC<{ projectKey: string; visible?: boolean }> = ({ pro
           : null) as PredictJob | null;
         if (!job) return;
         const statusLc = (job.status || "").toLowerCase();
-        setPredictStatus(statusLc);
         const isInProgress = statusLc === "queued" || statusLc === "running";
         const isFailed = !isInProgress && (statusLc.includes("fail") || statusLc.includes("error") || statusLc.includes("cancel"));
 
@@ -272,8 +263,6 @@ const ModelTesting: React.FC<{ projectKey: string; visible?: boolean }> = ({ pro
       return;
     }
     setPredictRunning(true);
-    setPredictJobId(null);
-    setPredictStatus(null);
     setResultImages([]);
     setResultAnnotations({});
     setVideoResultUrl(null); // switching back to the image-grid result view
@@ -291,8 +280,6 @@ const ModelTesting: React.FC<{ projectKey: string; visible?: boolean }> = ({ pro
       const body = await res.json();
       if (!res.ok) throw new Error(body?.detail || body?.title || "Failed to start predict job");
       const job: PredictJob = body.data;
-      setPredictJobId(job.id);
-      setPredictStatus(job.status);
       setPredictLog((prev) => [...prev, `Job queued (id: ${job.id}). Waiting for a GPU worker...`]);
       pollPredictJob(job.id, selectedTestDatasetId);
     } catch (error: any) {
@@ -313,7 +300,7 @@ const ModelTesting: React.FC<{ projectKey: string; visible?: boolean }> = ({ pro
       const formData = new FormData();
       formData.append("model_version_id", selectedModelVersionId);
       formData.append("confidence", String(confidence));
-      formData.append("video", videoFile);
+      formData.append("file", videoFile);
       const res = await aiFetch(`/projects/${projectKey}/videos/predict`, {
         method: "POST",
         body: formData,

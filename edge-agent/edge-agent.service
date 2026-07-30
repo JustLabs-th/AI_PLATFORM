@@ -1,5 +1,5 @@
 [Unit]
-Description=Edge Vision AI Agent
+Description=TIANYAN Edge Agent
 After=network.target
 
 [Service]

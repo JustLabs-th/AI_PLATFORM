@@ -1,12 +1,11 @@
 "use client";
 
 import React from "react";
-import { Box, Typography, useTheme } from "@mui/material";
+import { Box, Typography } from "@mui/material";
 import Image from "next/image";
 import { useInView } from "../../hooks/useInView";
 
 export const AnimatedFeatureRow = ({ f, i }: { f: any, i: number }) => {
-  const theme = useTheme();
   const { ref, inView } = useInView(0.15);
   const isEven = i % 2 === 0;
   const imgSlideFrom = isEven ? "-60px" : "60px";

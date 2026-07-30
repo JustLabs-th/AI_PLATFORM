@@ -114,7 +114,16 @@ func (m *RuntimeManager) Prepare(
 	}
 
 	report(RuntimeProgress{Status: "installing", Progress: 30, Message: "installing locked packages"})
-	pipArgs := []string{"-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--require-hashes"}
+	pipArgs := []string{"-m", "pip", "install", "--disable-pip-version-check", "--no-input"}
+	// --require-hashes only when the lock actually carries per-package
+	// hashes: ai-service's current RuntimeLock (workflow deployments) pins
+	// exact versions but has no per-package hash field yet, so a lock
+	// rendered from it can't satisfy pip's all-or-nothing hash requirement.
+	// Version-pinned-but-unhashed installs are still reproducible by
+	// version; hash pinning stays enforced wherever the lock does supply it.
+	if lockHasHashes(spec.RequirementsLock) {
+		pipArgs = append(pipArgs, "--require-hashes")
+	}
 	if spec.IndexURL != "" {
 		pipArgs = append(pipArgs, "--index-url", spec.IndexURL)
 	}
@@ -199,6 +208,25 @@ func verifyLock(content, expected string) error {
 		return errors.New("requirements lock checksum mismatch")
 	}
 	return nil
+}
+
+// lockHasHashes reports whether every non-blank, non-comment line of a
+// requirements.lock carries a pip --hash= entry — pip's --require-hashes
+// mode rejects the install outright if even one dependency line lacks one,
+// so this must be all-or-nothing, not "at least one."
+func lockHasHashes(content string) bool {
+	found := false
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if !strings.Contains(line, "--hash=") {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 func venvPython(runtimeDir string) string {

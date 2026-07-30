@@ -96,7 +96,7 @@ export const FiltersPanel: React.FC<FiltersPanelProps> = ({
       const year = parseInt(dateFilter.year) - 543; // แปลง พ.ศ. เป็น ค.ศ.
       const month = parseInt(dateFilter.month);
       return new Date(year, month, 0).getDate();
-    } catch (e) {
+    } catch {
       return 31; // fallback
     }
   };

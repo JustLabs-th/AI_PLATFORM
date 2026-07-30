@@ -13,6 +13,7 @@ export interface WorkflowSession { id: string; status: string; workflow_id?: str
 export interface RuntimeInstallation { id: string; runtime_id: string; edge_id: string; status: string; progress: number; message?: string; error?: string; created_at?: string; updated_at?: string }
 export interface WorkflowDeployment { id: string; workflow_version_id: string; edge_id: string; model_version_id?: string; status: string; progress?: number; message?: string; error?: string; desired_revision?: number; created_at?: string; updated_at?: string }
 export interface EdgeCamera { id: string; edge_id: string; camera_key: string; enabled: boolean; status?: string; last_seen_at?: string }
+export interface ProjectModelVersion { id: string; project_id: string; version_num: number; is_pretrained: boolean; job_id?: string; name?: string; created_at?: string }
 export interface WorkflowEdge { id: string; edge_key: string; name: string; status: string; platform?: string; cameras?: EdgeCamera[] }
 export interface WorkflowEvent {
   event_id: string;
@@ -30,6 +31,16 @@ export interface WorkflowEvent {
   payload?: WorkflowJson;
 }
 export interface WorkflowEventPage { data: WorkflowEvent[]; total: number; limit: number; offset: number }
+export interface EventField { name: string; type: string; required: boolean }
+export interface EventCatalogEntry {
+  event_type: string;
+  schema_version: number;
+  workflow_version_id: string;
+  count: number;
+  first_seen: string;
+  last_seen: string;
+  fields: EventField[];
+}
 
 export class WorkflowApiError extends Error {
   constructor(message: string, public status: number) {
@@ -145,6 +156,12 @@ export const workflowApi = {
     request<void>(`${project(projectKey)}/workflow-deployments/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   listEdges: (projectKey: string) =>
     request<WorkflowEdge[]>(`${project(projectKey)}/edges`),
+  // Every row here is a completed, trained model version — model_versions
+  // rows are only ever created once a training job finishes successfully
+  // (see ai-service's CreateModelVersion call site), so there is no
+  // separate "succeeded" filter to apply.
+  listModelVersions: (projectKey: string) =>
+    request<ProjectModelVersion[]>(`${project(projectKey)}/models`),
   getEdge: (projectKey: string, edgeKey: string) =>
     request<WorkflowEdge>(`${project(projectKey)}/edges/${encodeURIComponent(edgeKey)}`),
   listEvents: (projectKey: string, options: { eventType?: string; limit?: number; offset?: number } = {}) => {
@@ -155,4 +172,10 @@ export const workflowApi = {
     const query = params.toString();
     return requestEnvelope<WorkflowEventPage>(`${project(projectKey)}/events${query ? `?${query}` : ''}`);
   },
+  getEventCatalog: (projectKey: string) =>
+    request<EventCatalogEntry[]>(`${project(projectKey)}/events/catalog`),
+  getEventCatalogFields: (projectKey: string, eventType: string, schemaVersion = 1) =>
+    request<{ fields: EventField[] }>(
+      `${project(projectKey)}/events/catalog/${encodeURIComponent(eventType)}/fields?schema_version=${schemaVersion}`,
+    ),
 };

@@ -1,11 +1,12 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useMemo } from 'react';
 import {
   Alert,
   Box,
   Button,
   Chip,
+  CircularProgress,
   IconButton,
   MenuItem,
   Paper,
@@ -17,10 +18,12 @@ import AddIcon from '@mui/icons-material/Add';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import CropFreeIcon from '@mui/icons-material/CropFree';
 import CameraAltIcon from '@mui/icons-material/CameraAlt';
+import RefreshIcon from '@mui/icons-material/Refresh';
 import UndoIcon from '@mui/icons-material/Undo';
 import DeleteIcon from '@mui/icons-material/Delete';
 import { ToolPropertyEditorProps } from './types';
 import { SecretBindingInput } from './SecretBindingInput';
+import { useCameraLivePreview } from '@/app/hooks/useCameraLivePreview';
 
 export interface CameraZone {
   id: string;
@@ -37,6 +40,7 @@ export const CameraToolProperties: React.FC<ToolPropertyEditorProps> = ({
   config,
   onChange,
   errors,
+  projectKey,
   edges,
   edgeDetail,
   isLoadingEdge = false,
@@ -49,6 +53,29 @@ export const CameraToolProperties: React.FC<ToolPropertyEditorProps> = ({
   const zones: CameraZone[] = Array.isArray(safeConfig.zones) ? safeConfig.zones : [];
 
   const cameraKeyLabel = safeConfig.camera_key || safeConfig.rtsp_url || nodeKey;
+
+  // Live preview for the ROI drawer's frame canvas — only resolvable in
+  // edge_camera mode, where camera_key maps to a real registered Edge
+  // camera. direct_rtsp has no camera_id in this system (it's an
+  // author-supplied URL, not a registered camera), so there's nothing to
+  // start a Live Preview session against; zones there are still fully
+  // drawable, just without a visual reference frame.
+  const liveCameraId = useMemo(() => {
+    if (mode !== 'edge_camera' || !safeConfig.camera_key) return '';
+    const match = camerasList.find((c: any) => c.camera_key === safeConfig.camera_key);
+    return match?.id || '';
+  }, [mode, safeConfig.camera_key, camerasList]);
+
+  const { previewState, previewError, frameUrl, startLive, stopLive } = useCameraLivePreview(projectKey);
+
+  useEffect(() => {
+    if (liveCameraId) void startLive(liveCameraId);
+    else stopLive('idle');
+    // startLive/stopLive intentionally excluded — they're stable across a
+    // given projectKey (see useCameraLivePreview) and including them would
+    // re-run this effect on every render of the hook's own internal state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveCameraId]);
 
   const setField = (field: string, value: any) => {
     onChange({
@@ -283,6 +310,31 @@ export const CameraToolProperties: React.FC<ToolPropertyEditorProps> = ({
           </Button>
         </Stack>
 
+        {mode === 'edge_camera' && !liveCameraId && (
+          <Alert severity="warning" sx={{ mb: 1.5 }}>
+            Select an Edge and Camera above to load a live frame for drawing zones.
+          </Alert>
+        )}
+        {mode === 'edge_camera' && liveCameraId && previewState === 'error' && (
+          <Alert
+            severity="warning"
+            sx={{ mb: 1.5 }}
+            action={
+              <Button size="small" startIcon={<RefreshIcon />} onClick={() => void startLive(liveCameraId)}>
+                Retry
+              </Button>
+            }
+          >
+            {previewError || 'Live preview unavailable.'} Zones can still be drawn using the grid below.
+          </Alert>
+        )}
+        {mode === 'direct_rtsp' && (
+          <Alert severity="info" sx={{ mb: 1.5 }}>
+            Live preview isn&apos;t available for Direct RTSP mode. Draw zones on the grid using normalized
+            coordinates.
+          </Alert>
+        )}
+
         {zones.length === 0 ? (
           <Paper variant="outlined" sx={{ p: 2.5, textAlign: 'center', bgcolor: 'background.default' }}>
             <Typography variant="body2" color="text.secondary" mb={1}>
@@ -380,16 +432,47 @@ export const CameraToolProperties: React.FC<ToolPropertyEditorProps> = ({
                       userSelect: 'none',
                     }}
                   >
-                    {/* Camera Frame Grid Overlay */}
-                    <Box
-                      sx={{
-                        position: 'absolute',
-                        inset: 0,
-                        backgroundImage: 'radial-gradient(#334155 1px, transparent 1px)',
-                        backgroundSize: '20px 20px',
-                        opacity: 0.6,
-                      }}
-                    />
+                    {/* Live Camera Frame (edge_camera mode) — falls back to a
+                        decorative dot grid when no frame is available yet
+                        (loading, offline, or direct_rtsp mode with nothing
+                        to preview) so the canvas is never a blank box. */}
+                    {frameUrl ? (
+                      <Box
+                        component="img"
+                        src={frameUrl}
+                        alt="Live camera frame"
+                        sx={{
+                          position: 'absolute',
+                          inset: 0,
+                          width: '100%',
+                          height: '100%',
+                          objectFit: 'cover',
+                        }}
+                      />
+                    ) : (
+                      <Box
+                        sx={{
+                          position: 'absolute',
+                          inset: 0,
+                          backgroundImage: 'radial-gradient(#334155 1px, transparent 1px)',
+                          backgroundSize: '20px 20px',
+                          opacity: 0.6,
+                        }}
+                      />
+                    )}
+                    {!frameUrl && mode === 'edge_camera' && liveCameraId && previewState !== 'error' && (
+                      <Box
+                        sx={{
+                          position: 'absolute',
+                          inset: 0,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <CircularProgress size={22} sx={{ color: '#fff' }} />
+                      </Box>
+                    )}
 
                     {/* Camera Info Watermark Overlay */}
                     <Box
@@ -430,10 +513,11 @@ export const CameraToolProperties: React.FC<ToolPropertyEditorProps> = ({
                       {polygon.length > 0 && (
                         <polygon
                           points={svgPointsStr}
-                          fill={`${zoneColor}33`}
+                          fill={`${zoneColor}26`}
                           stroke={zoneColor}
-                          strokeWidth="1.2"
-                          strokeDasharray={polygon.length < 3 ? '2 2' : undefined}
+                          strokeWidth="0.5"
+                          vectorEffect="non-scaling-stroke"
+                          strokeDasharray={polygon.length < 3 ? '1.5 1.5' : undefined}
                         />
                       )}
 
@@ -443,17 +527,21 @@ export const CameraToolProperties: React.FC<ToolPropertyEditorProps> = ({
                           <circle
                             cx={x * 100}
                             cy={y * 100}
-                            r="2.5"
+                            r="1.4"
                             fill={zoneColor}
                             stroke="#ffffff"
-                            strokeWidth="0.8"
+                            strokeWidth="0.35"
+                            vectorEffect="non-scaling-stroke"
                           />
                           <text
-                            x={x * 100 + 3}
-                            y={y * 100 - 3}
+                            x={x * 100 + 1.8}
+                            y={y * 100 - 1.8}
                             fill="#ffffff"
-                            fontSize="4.2"
+                            fontSize="2.6"
                             fontWeight="bold"
+                            paintOrder="stroke"
+                            stroke="#00000099"
+                            strokeWidth="0.5"
                           >
                             {pIdx + 1}
                           </text>

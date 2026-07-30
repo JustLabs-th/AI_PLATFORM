@@ -2,6 +2,7 @@
 
 import logging
 import os
+import shutil
 import tempfile
 from typing import Any, Callable, Optional
 
@@ -32,7 +33,20 @@ def predict_video_job(
 
     confidence = float(payload.get("confidence") or 0.5)
 
-    with tempfile.TemporaryDirectory() as tmpdir:
+    # A `with tempfile.TemporaryDirectory()` block deletes tmpdir the instant
+    # this function returns — but the returned artifact's file path is only
+    # read AFTER return, by job_runner.py's `_upload_artifacts` (see
+    # `cleanup_dirs` in the JobRunner contract, e.g. train_yolo.py/
+    # train_verify.py). Using an auto-deleting context manager here made
+    # every predict_video job fail the upload with
+    # `FileNotFoundError: .../annotated.mp4` — confirmed live, the output
+    # video was already gone by the time the uploader tried to open it. Using
+    # plain mkdtemp() + returning it in "cleanup_dirs" lets job_runner.py
+    # clean it up only after the upload finishes; a raised exception cleans
+    # up immediately here instead, since job_runner.py's cleanup only reads
+    # cleanup_dirs from a *successful* handler return.
+    tmpdir = tempfile.mkdtemp(prefix="predict_video_")
+    try:
         model_path = os.path.join(tmpdir, "model.pt")
         video_path = os.path.join(tmpdir, "input.mp4")
         output_path = os.path.join(tmpdir, "annotated.mp4")
@@ -98,8 +112,12 @@ def predict_video_job(
                     "name": "annotated.mp4",
                     "contentType": "video/mp4",
                 }
-            ]
+            ],
+            "cleanup_dirs": [tmpdir],
         }
+    except Exception:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        raise
 
 
 def _download_file(url: str, dest: str) -> None:

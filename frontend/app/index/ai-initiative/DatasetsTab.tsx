@@ -11,7 +11,6 @@ import {
   Grid,
   Card,
   CardContent,
-  CardActions,
   CardMedia,
   Dialog,
   DialogTitle,
@@ -21,7 +20,6 @@ import {
   Autocomplete,
   CircularProgress,
   Pagination,
-  useTheme,
 } from '@mui/material';
 import { CenteredSpinner } from '@/components/CenteredSpinner';
 import AddIcon from '@mui/icons-material/Add';
@@ -126,7 +124,6 @@ interface ModelVersionOption {
 }
 
 const DatasetsTab: React.FC<DatasetsTabProps> = ({ projectKey, visible, onOpenInLabeling }) => {
-  const theme = useTheme();
   const { showAlert, showConfirm, dialog: alertDialogEl } = useAlertDialog();
 
   const [datasets, setDatasets] = useState<Dataset[]>([]);
@@ -667,7 +664,18 @@ const DatasetsTab: React.FC<DatasetsTabProps> = ({ projectKey, visible, onOpenIn
             Add Media
           </Button>
         </Box>
-        <AddMediaDialog open={addMediaOpen} onClose={() => setAddMediaOpen(false)} onAdd={handleAddStagedMedia} />
+        <AddMediaDialog
+          open={addMediaOpen}
+          onClose={() => setAddMediaOpen(false)}
+          onAdd={handleAddStagedMedia}
+          projectKey={projectKey}
+          datasetId={openDataset.id}
+          onDatasetCaptured={async () => {
+            setDatasets((prev) => prev.map((dataset) =>
+              dataset.id === openDataset.id ? { ...dataset, image_count: dataset.image_count + 1 } : dataset));
+            await loadImagesPage(openDataset, imagesPage);
+          }}
+        />
         <Dialog
           open={autoLabelOpen}
           onClose={() => !autoLabelRunning && setAutoLabelOpen(false)}

@@ -132,7 +132,7 @@ export async function middleware(req: NextRequest) {
             }
           }
         }
-      } catch (err) {
+  } catch {
         console.log(`Middleware: Could not parse body as JSON for ${pathname}, allowing through`);
       }
     }

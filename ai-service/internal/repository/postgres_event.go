@@ -30,7 +30,7 @@ func (r *postgresEventRepo) InsertEvent(ctx context.Context, event *domain.Workf
 		event.EventID, event.EventType, event.OccurredAt, event.ProjectID,
 		event.WorkflowVersionID, event.DeploymentID, event.EdgeID,
 		event.SchemaVersion, event.PersistenceMode, []byte(event.Source),
-		[]byte(event.Trace), nullableJSON(event.Payload), expiresAt,
+		[]byte(event.Trace), nullableJSON([]byte(event.Payload)), expiresAt,
 	)
 	if err != nil {
 		return false, err
@@ -79,6 +79,29 @@ func (r *postgresEventRepo) ListEvents(ctx context.Context, projectID, eventType
 		return nil, 0, err
 	}
 	return events, total, nil
+}
+
+func (r *postgresEventRepo) ListEventTypeSummaries(ctx context.Context, projectID string) ([]domain.EventTypeSummary, error) {
+	var out []domain.EventTypeSummary
+	err := r.db.SelectContext(ctx, &out, `
+		SELECT event_type, schema_version, workflow_version_id,
+		       COUNT(*) AS count, MIN(occurred_at) AS first_seen, MAX(occurred_at) AS last_seen
+		FROM workflow_events
+		WHERE project_id = $1
+		GROUP BY event_type, schema_version, workflow_version_id
+		ORDER BY event_type, schema_version`,
+		projectID)
+	return out, err
+}
+
+func (r *postgresEventRepo) PurgeExpiredEvents(ctx context.Context) (int64, error) {
+	result, err := r.db.ExecContext(ctx, `
+		DELETE FROM workflow_events
+		WHERE expires_at IS NOT NULL AND expires_at <= NOW()`)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 func nullableJSON(value []byte) any {

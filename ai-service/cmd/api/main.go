@@ -4,9 +4,12 @@ import (
 	httphandler "ai-service/internal/handler/http"
 	"ai-service/internal/hub"
 	"ai-service/internal/repository"
+	"ai-service/internal/rtspsafe"
 	authuc "ai-service/internal/usecase/auth"
+	captureuc "ai-service/internal/usecase/capture"
 	edgeuc "ai-service/internal/usecase/edge"
 	eventuc "ai-service/internal/usecase/event"
+	livepreviewuc "ai-service/internal/usecase/livepreview"
 	mediauc "ai-service/internal/usecase/media"
 	modeluc "ai-service/internal/usecase/model"
 	packageuc "ai-service/internal/usecase/packages"
@@ -15,10 +18,13 @@ import (
 	"ai-service/pkg/jwt"
 	apimiddleware "ai-service/pkg/middleware"
 	"ai-service/pkg/storage"
+	"context"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"strconv"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
@@ -61,6 +67,7 @@ func main() {
 	workflowRepo := repository.NewPostgresWorkflowRepo(db)
 	packageRepo := repository.NewPostgresPackageRepo(db)
 	eventRepo := repository.NewPostgresEventRepo(db)
+	captureRepo := repository.NewPostgresCaptureRequestRepo(db)
 
 	// usecases
 	authUC := authuc.New(authRepo, deptRepo, jwtManager)
@@ -69,8 +76,51 @@ func main() {
 	mediaUC := mediauc.New(mediaRepo, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
 	modelUC := modeluc.New(modelRepo)
 	workflowUC := workflowuc.New(workflowRepo)
+	workflowUC.SetDeploymentHub(hub.NewDeploymentHub())
 	pkgUC := packageuc.New(packageRepo)
 	eventUC := eventuc.New(eventRepo, workflowRepo)
+	go eventUC.RunRetentionSweeper(context.Background(), getEnvDuration("EVENT_RETENTION_SWEEP_SECONDS", 1*time.Hour))
+	captureHub := hub.NewCaptureHub()
+	captureUC := captureuc.New(
+		captureRepo, mediaUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"), captureHub,
+		getEnvDuration("RTSP_CAPTURE_TIMEOUT_SECONDS", 25*time.Second),
+		getEnvDuration("RTSP_LONGPOLL_SECONDS", 18*time.Second),
+		getEnvInt64("RTSP_SNAPSHOT_MAX_BYTES", 8<<20),
+	)
+	// Backend-direct RTSP capture: disabled by default (RTSP_ALLOWED_CIDRS
+	// empty) — an operator must explicitly opt in per the deployment's real
+	// network. See internal/rtspsafe for the SSRF defense this feeds.
+	if allowedCIDRs, err := rtspsafe.ParseCIDRs(getEnv("RTSP_ALLOWED_CIDRS", "")); err != nil {
+		log.Fatalf("invalid RTSP_ALLOWED_CIDRS: %v", err)
+	} else if allowedPorts, err := rtspsafe.ParsePorts(getEnv("RTSP_ALLOWED_PORTS", "554,8554")); err != nil {
+		log.Fatalf("invalid RTSP_ALLOWED_PORTS: %v", err)
+	} else {
+		captureUC.EnableDirectCapture(
+			allowedCIDRs, allowedPorts,
+			getEnvDuration("RTSP_FFMPEG_TIMEOUT_SECONDS", 10*time.Second),
+			getEnvInt("RTSP_CAPTURE_MAX_CONCURRENT", 4),
+		)
+		if len(allowedCIDRs) == 0 {
+			log.Printf("[capture] backend-direct RTSP capture disabled (RTSP_ALLOWED_CIDRS not set)")
+		} else {
+			log.Printf("[capture] backend-direct RTSP capture enabled: %d allowed CIDR(s)", len(allowedCIDRs))
+		}
+	}
+
+	// Edge-camera live preview (plan.md §7.1): entirely in-memory, no
+	// Postgres table — a backend restart ends every session and the
+	// frontend simply reconnects.
+	livePreviewHub := hub.NewLivePreviewHub(getEnvInt("LIVE_PREVIEW_MAX_SESSIONS_PER_EDGE", 1))
+	go livePreviewHub.RunSweeper(context.Background(), 10*time.Second)
+	livePreviewUC := livepreviewuc.New(livePreviewHub, livepreviewuc.Config{
+		IdleTimeout:    getEnvDuration("LIVE_PREVIEW_IDLE_SECONDS", 120*time.Second),
+		MaxSessionTime: getEnvDuration("LIVE_PREVIEW_MAX_SESSION_SECONDS", 900*time.Second),
+		LongPollWait:   getEnvDuration("LIVE_PREVIEW_LONGPOLL_SECONDS", 18*time.Second),
+		MaxFrameBytes:  getEnvInt64("LIVE_PREVIEW_MAX_FRAME_BYTES", 2<<20),
+		FPS:            getEnvInt("LIVE_PREVIEW_FPS", 5),
+		MaxWidth:       getEnvInt("LIVE_PREVIEW_MAX_WIDTH", 1280),
+		JPEGQuality:    getEnvInt("LIVE_PREVIEW_JPEG_QUALITY", 5),
+	})
 
 	// router
 	router := chi.NewMux()
@@ -85,6 +135,13 @@ func main() {
 				w.Header().Set("Access-Control-Allow-Credentials", "false")
 				w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
 				w.Header().Set("Access-Control-Allow-Headers", "Authorization,Content-Type")
+				// Custom response headers are invisible to browser JS
+				// (response.headers.get(...) silently returns null) unless
+				// explicitly exposed here — the Live Preview frame poll
+				// depends on reading X-Session-Status/X-Frame-Sequence from
+				// the browser to detect a terminal session and to advance
+				// its "after" cursor.
+				w.Header().Set("Access-Control-Expose-Headers", "X-Frame-Sequence,X-Session-Status")
 			}
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
@@ -123,8 +180,10 @@ func main() {
 	workerH := httphandler.NewWorkerHandler(api, router, modelUC, mediaUC, projectUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"), jobHub, jwtManager)
 	workerH.RegisterImportRoute(router)
 	httphandler.NewEdgeHandler(router, edgeUC, modelUC, mediaUC, projectUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
-	httphandler.NewWorkflowHandler(api, router, workflowUC, projectUC, edgeUC, pkgUC)
+	httphandler.NewWorkflowHandler(api, router, workflowUC, projectUC, edgeUC, pkgUC, modelUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
 	httphandler.NewEventHandler(api, router, eventUC, projectUC, edgeUC)
+	httphandler.NewCaptureHandler(api, router, captureUC, edgeUC, mediaUC, projectUC)
+	httphandler.NewLivePreviewHandler(api, router, livePreviewUC, edgeUC, mediaUC, projectUC)
 
 	router.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 		if err := db.Ping(); err != nil {
@@ -190,6 +249,42 @@ func getEnv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func getEnvDuration(key string, fallback time.Duration) time.Duration {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	secs, err := strconv.Atoi(v)
+	if err != nil || secs <= 0 {
+		return fallback
+	}
+	return time.Duration(secs) * time.Second
+}
+
+func getEnvInt(key string, fallback int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
+}
+
+func getEnvInt64(key string, fallback int64) int64 {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
 }
 
 func stripScheme(endpoint string) string {

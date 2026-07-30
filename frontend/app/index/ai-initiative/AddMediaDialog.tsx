@@ -30,6 +30,7 @@ import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import DeleteSweepIcon from '@mui/icons-material/DeleteSweep';
+import EdgeCameraCapture from './EdgeCameraCapture';
 
 export interface CapturedMedia {
   file: File;
@@ -40,6 +41,9 @@ interface AddMediaDialogProps {
   open: boolean;
   onClose: () => void;
   onAdd: (items: CapturedMedia[]) => void;
+  projectKey: string;
+  datasetId: string;
+  onDatasetCaptured: () => void | Promise<void>;
 }
 
 interface PendingCapture {
@@ -58,7 +62,7 @@ const RTSP_TEST_URL = 'rtsp://192.168.98.247:554/profile1';
 // Upload Image / Upload Video / Connect RTSP never resizes the dialog.
 const MODE_CONTENT_HEIGHT = 390;
 
-const AddMediaDialog: React.FC<AddMediaDialogProps> = ({ open, onClose, onAdd }) => {
+const AddMediaDialog: React.FC<AddMediaDialogProps> = ({ open, onClose, onAdd, projectKey, datasetId, onDatasetCaptured }) => {
   const [mode, setMode] = useState<'image' | 'video' | 'rtsp'>('image');
   const [captures, setCaptures] = useState<PendingCapture[]>([]);
   const objectUrlsRef = useRef<string[]>([]);
@@ -357,7 +361,9 @@ const AddMediaDialog: React.FC<AddMediaDialogProps> = ({ open, onClose, onAdd })
 
         {/* ── RTSP mode ── */}
         {mode === 'rtsp' && (
-          <Box sx={{ height: MODE_CONTENT_HEIGHT, display: 'flex', flexDirection: 'column' }}>
+          <>
+          <EdgeCameraCapture projectKey={projectKey} datasetId={datasetId} onCaptured={onDatasetCaptured} />
+          {false && <Box sx={{ height: MODE_CONTENT_HEIGHT, display: 'flex', flexDirection: 'column' }}>
             <Box sx={{ display: 'flex', gap: 1, mb: 1.5 }}>
               <TextField
                 size="small"
@@ -404,7 +410,7 @@ const AddMediaDialog: React.FC<AddMediaDialogProps> = ({ open, onClose, onAdd })
                   {rtspStreamSrc && !rtspError && (
                     <img
                       ref={rtspImgRef}
-                      src={rtspStreamSrc}
+                      src={rtspStreamSrc || undefined}
                       alt="RTSP preview"
                       style={{ maxHeight: '100%', maxWidth: '100%', objectFit: 'contain', display: rtspLoaded ? 'block' : 'none' }}
                       onLoad={() => setRtspLoaded(true)}
@@ -422,7 +428,7 @@ const AddMediaDialog: React.FC<AddMediaDialogProps> = ({ open, onClose, onAdd })
               ) : rtspFrozenFrameUrl ? (
                 <>
                   <img
-                    src={rtspFrozenFrameUrl}
+                    src={rtspFrozenFrameUrl || undefined}
                     alt="RTSP disconnected — last frame"
                     style={{ maxHeight: '100%', maxWidth: '100%', objectFit: 'contain', opacity: 0.5 }}
                   />
@@ -457,7 +463,8 @@ const AddMediaDialog: React.FC<AddMediaDialogProps> = ({ open, onClose, onAdd })
                 {rtspCapturing ? 'Capturing…' : 'Capture Frame'}
               </Button>
             </Box>
-          </Box>
+          </Box>}
+          </>
         )}
 
         {/* ── Captured list ── */}

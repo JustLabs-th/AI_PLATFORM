@@ -1,4 +1,4 @@
-# PMIS SMART AI Platform - Workspace Guide
+# TIANYAN Industrial Vision & Edge AI Platform - Workspace Guide
 
 This is the workspace-level guide. It covers what is true across the whole platform and points to
 each subsystem's own guide for the details. Read the guide for the subsystem you are working in.

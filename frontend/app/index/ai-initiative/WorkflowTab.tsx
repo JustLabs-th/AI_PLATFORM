@@ -26,12 +26,10 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  FormControlLabel,
   IconButton,
   MenuItem,
   Paper,
   Stack,
-  Switch,
   TextField,
   Tooltip,
   Typography,
@@ -61,7 +59,6 @@ import { CodeEditor } from '@/components/CodeEditor';
 import { ReactFlowThemeScope } from '@/components/ReactFlowThemeScope';
 import { CenteredSpinner } from '@/components/CenteredSpinner';
 import { useAlertDialog } from '@/components/AlertDialog';
-import CameraPropertiesFields from '@/components/workflow/CameraPropertiesFields';
 import WorkflowDeployDialog from '@/components/workflow/WorkflowDeployDialog';
 import {
   keyFromName,
@@ -73,7 +70,6 @@ import {
   ensureCameraZoneFunctions,
   getToolDefinition,
   isCameraType,
-  validateToolConfig,
 } from '@/components/workflow/tools';
 import {
   toolIcon,
@@ -83,7 +79,6 @@ import type {
   CodeBlock,
   FlowData,
   JsonMap,
-  JsonSchema,
   ToolManifest,
   Workflow,
   WorkflowDefinition,
@@ -324,7 +319,6 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
     ),
     [deployCameraNodes],
   );
-
   const openDeploy = async () => {
     if (!selected) return;
     setDeployBusy(true);
@@ -496,16 +490,23 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
 
   const addTool = (tool: ToolManifest, position?: { x: number; y: number }) => {
     const index = nodes.filter((node) => node.data.kind === 'tool').length;
-    const keyPrefix = keyFromName(tool.type) || 'tool';
+    const displayName = tool.display_name || tool.name || tool.type;
+    // node_key is generated from the node's name (not its tool type) so it
+    // stays legible in generated Python snippets — same auto-derivation
+    // pattern for every tool type, no separate "Node Key" field for the
+    // author to see or edit. Once created it never regenerates (kept stable
+    // across renames — camera/model bindings and already-authored snippets
+    // reference it by this exact string), so collision-checking against a
+    // numeric suffix only has to happen at creation time.
+    const keyPrefix = keyFromName(displayName) || keyFromName(tool.type) || 'tool';
     const usedKeys = new Set(nodes.map((node) => node.data.nodeKey).filter(Boolean));
     let instanceNumber = 1;
     while (usedKeys.has(`${keyPrefix}-${instanceNumber}`)) instanceNumber += 1;
     const nodeKey = `${keyPrefix}-${instanceNumber}`;
-    const displayName = tool.display_name || tool.name || tool.type;
 
     const toolDef = getToolDefinition(tool.type);
     const schema = tool.config_schema;
-    let config = {
+    const config = {
       ...(toolDef.defaultConfig ? toolDef.defaultConfig(nodeKey) : {}),
       ...Object.fromEntries(
         Object.entries(schema?.properties || {})
@@ -1228,12 +1229,6 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
               onChange={(event) => setPropertyNodeName(event.target.value)}
               required
               helperText="A friendly name used to distinguish this tool on the canvas."
-            />
-            <TextField
-              label="Node Key"
-              value={propertyNode?.data.nodeKey || propertyNode?.id || ''}
-              InputProps={{ readOnly: true }}
-              helperText="Stable key used by generated Python functions."
             />
           </Stack>
           {propertyNode && (() => {

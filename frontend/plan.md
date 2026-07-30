@@ -1,6 +1,6 @@
-# PMIS SMART AI SRT - Project Plan
+# TIANYAN Frontend - Project Plan
 
-Last updated: 2026-07-27
+Last updated: 2026-07-29
 
 ## Status Values
 
@@ -578,6 +578,22 @@ Completed on: 2026-07-27
 - Workflow editor uses the shared API client.
 - Publish request follows the backend contract.
 - JWT and refresh behavior are centralized through `aiFetch`.
+
+### Legacy Backend Host Removal
+
+Status: `Completed`
+
+Completed on: 2026-07-29
+
+- Removed every source reference to the retired legacy backend host.
+- Updated legacy Training, Store Model, and SCADA service defaults to `192.168.89.15`.
+- Changed the frontend server's default bind address to `0.0.0.0` instead of treating a backend host as a local interface.
+- Updated bundled SCADA definitions to use `192.168.89.15`.
+
+Verification:
+
+- Repository search confirms no remaining references to the retired host outside generated dependencies.
+- TypeScript reached only the two documented pre-existing errors in `useMarkerStatus.ts` and the Release chart formatter.
 
 ## Working Process
 

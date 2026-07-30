@@ -14,9 +14,9 @@
 import type { Server as SocketIOServer, Socket } from "socket.io";
 import { Client as SSHClient } from "ssh2";
 
-const WORKER_HOST = "192.168.89.14";
-const WORKER_USER = "worker";
-const WORKER_PASSWORD = "!LovelvlYj@b2026";
+const WORKER_HOST = process.env.WORKER_LOG_SSH_HOST || "";
+const WORKER_USER = process.env.WORKER_LOG_SSH_USER || "";
+const WORKER_PASSWORD = process.env.WORKER_LOG_SSH_PASSWORD || "";
 // docker-compose service name — stable across container recreation, unlike
 // the random container ID (which has already changed at least once this
 // project's lifetime).
@@ -29,7 +29,7 @@ export function attachWorkerLogRelay(io: SocketIOServer) {
   let subscriberCount = 0;
   let conn: SSHClient | null = null;
   let reconnectTimer: NodeJS.Timeout | null = null;
-  let stopped = false;
+  const stopped = false;
 
   const broadcast = (event: string, payload: unknown) => {
     io.to(ROOM).emit(event, payload);

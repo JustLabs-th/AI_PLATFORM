@@ -13,7 +13,6 @@ import {
   Typography,
 } from '@mui/material';
 import CameraAltIcon from '@mui/icons-material/CameraAlt';
-import RefreshIcon from '@mui/icons-material/Refresh';
 import UndoIcon from '@mui/icons-material/Undo';
 import DeleteIcon from '@mui/icons-material/Delete';
 import CropFreeIcon from '@mui/icons-material/CropFree';
@@ -76,7 +75,7 @@ export const ZoneToolProperties: React.FC<ToolPropertyEditorProps> = ({
     ];
   }, [safeConfig.polygon]);
 
-  const [activeDrawMode, setActiveDrawMode] = useState<boolean>(true);
+  const [activeDrawMode] = useState<boolean>(true);
 
   const setField = (field: string, value: any) => {
     onChange({

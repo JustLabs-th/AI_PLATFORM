@@ -2,7 +2,7 @@
 
 ## Purpose
 
-`ai-service` is the backend API and workflow control plane for the PMIS SMART AI platform.
+`ai-service` is the backend API and workflow control plane for TIANYAN.
 It owns authentication, authorization, all domain data, immutable versioning, dependency
 resolution, and orchestration of the AI Worker and Edge Agents.
 

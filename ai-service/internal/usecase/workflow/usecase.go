@@ -19,10 +19,34 @@ var (
 
 type UseCase struct {
 	repo repository.WorkflowRepository
+	hub  deploymentHub
+	now  func() time.Time
+}
+
+// deploymentHub is the minimal interface this usecase depends on (satisfied
+// by *hub.DeploymentHub); kept local so the usecase stays testable without a
+// real hub and avoids a usecase->hub import-direction concern.
+type deploymentHub interface {
+	Subscribe(edgeID string) chan struct{}
+	Unsubscribe(edgeID string, ch chan struct{})
+	Notify(edgeID string)
 }
 
 func New(repo repository.WorkflowRepository) *UseCase {
-	return &UseCase{repo: repo}
+	return &UseCase{repo: repo, now: time.Now}
+}
+
+// SetDeploymentHub wires the wake-signal hub used by LongPollDeploymentsForEdge.
+// Optional: nil-safe no-op wherever h is unset (e.g. code paths/tests that
+// never call the Edge long-poll).
+func (uc *UseCase) SetDeploymentHub(h deploymentHub) {
+	uc.hub = h
+}
+
+func (uc *UseCase) notifyDeploymentEdge(edgeID string) {
+	if uc.hub != nil && edgeID != "" {
+		uc.hub.Notify(edgeID)
+	}
 }
 
 // ── Workflows ──────────────────────────────────────────────────────────────────
@@ -324,6 +348,7 @@ func (uc *UseCase) CreateDeployment(ctx context.Context, p CreateDeploymentParam
 	if err := uc.repo.CreateDeployment(ctx, d); err != nil {
 		return nil, err
 	}
+	uc.notifyDeploymentEdge(d.EdgeID)
 	return d, nil
 }
 
@@ -342,26 +367,170 @@ func (uc *UseCase) ListDeployments(ctx context.Context, projectID string) ([]dom
 	return uc.repo.ListDeployments(ctx, projectID)
 }
 
+// deploymentEdgeID looks up id's owning edge so mutation methods that only
+// take an id can still wake the right Edge's long-poll. Best-effort: a
+// lookup failure just means the ticker fallback (not this hub) wakes the
+// poll instead, so the error is swallowed here rather than propagated.
+func (uc *UseCase) deploymentEdgeID(ctx context.Context, id string) string {
+	d, err := uc.repo.GetDeployment(ctx, id)
+	if err != nil || d == nil {
+		return ""
+	}
+	return d.EdgeID
+}
+
 func (uc *UseCase) UpgradeDeployment(ctx context.Context, id string) (int, error) {
-	return uc.repo.BumpDesiredRevision(ctx, id)
+	rev, err := uc.repo.BumpDesiredRevision(ctx, id)
+	if err == nil {
+		uc.notifyDeploymentEdge(uc.deploymentEdgeID(ctx, id))
+	}
+	return rev, err
 }
 
 func (uc *UseCase) UpdateDeploymentStatus(ctx context.Context, id, status string, revision *int, deployedAt *time.Time, lastError *string) error {
-	return uc.repo.UpdateDeploymentStatus(ctx, id, status, revision, deployedAt, lastError)
+	edgeID := uc.deploymentEdgeID(ctx, id)
+	if err := uc.repo.UpdateDeploymentStatus(ctx, id, status, revision, deployedAt, lastError); err != nil {
+		return err
+	}
+	uc.notifyDeploymentEdge(edgeID)
+	return nil
 }
 
 func (uc *UseCase) StartDeployment(ctx context.Context, id string) error {
-	return uc.repo.UpdateDeploymentStatus(ctx, id, domain.DeployStatusPending, nil, nil, nil)
+	edgeID := uc.deploymentEdgeID(ctx, id)
+	if err := uc.repo.UpdateDeploymentStatus(ctx, id, domain.DeployStatusPending, nil, nil, nil); err != nil {
+		return err
+	}
+	uc.notifyDeploymentEdge(edgeID)
+	return nil
 }
 
 func (uc *UseCase) StopDeployment(ctx context.Context, id string) error {
-	return uc.repo.UpdateDeploymentStatus(ctx, id, domain.DeployStatusStopped, nil, nil, nil)
+	edgeID := uc.deploymentEdgeID(ctx, id)
+	if err := uc.repo.UpdateDeploymentStatus(ctx, id, domain.DeployStatusStopped, nil, nil, nil); err != nil {
+		return err
+	}
+	uc.notifyDeploymentEdge(edgeID)
+	return nil
 }
 
 func (uc *UseCase) RemoveDeployment(ctx context.Context, id string) error {
-	return uc.repo.RemoveDeployment(ctx, id)
+	edgeID := uc.deploymentEdgeID(ctx, id)
+	if err := uc.repo.RemoveDeployment(ctx, id); err != nil {
+		return err
+	}
+	uc.notifyDeploymentEdge(edgeID)
+	return nil
 }
 
-func (uc *UseCase) ReportDeploymentProgress(ctx context.Context, id, status string, progress int, message, errMsg string) error {
-	return uc.repo.ReportDeploymentProgress(ctx, id, status, progress, message, errMsg)
+func (uc *UseCase) ReportDeploymentProgress(ctx context.Context, id, status string, progress int, message, errMsg string, deployedRevision *int) error {
+	edgeID := uc.deploymentEdgeID(ctx, id)
+	if err := uc.repo.ReportDeploymentProgress(ctx, id, status, progress, message, errMsg, deployedRevision); err != nil {
+		return err
+	}
+	uc.notifyDeploymentEdge(edgeID)
+	return nil
+}
+
+// ── Edge-facing deployment discovery ────────────────────────────────────────────
+
+const deploymentLongPollWait = 18 * time.Second
+
+// ListDesiredForEdge returns the full current desired-state snapshot for
+// edgeID (used by the Edge supervisor to reconcile on every wake).
+func (uc *UseCase) ListDesiredForEdge(ctx context.Context, edgeID string) ([]domain.WorkflowDeployment, error) {
+	return uc.repo.ListDeploymentsByEdge(ctx, edgeID)
+}
+
+// LongPollDeploymentsForEdge follows the same "since" cursor contract as the
+// Live Preview frame poll (after=N), generalized from a single sequence
+// number to a whole-list fingerprint: the caller passes back whatever
+// cursor it was given last time, and this returns immediately with a fresh
+// cursor the moment the snapshot's fingerprint differs from `since` —
+// including the very first call (empty since never matches). If the
+// fingerprint still matches, it blocks (up to 18s, woken early by the hub
+// on any mutation) before re-checking and returning current truth either
+// way.
+//
+// A cursor-less design was tried first and rejected: returning immediately
+// whenever the list is non-empty seems right until a deployment is
+// long-running (the common case) — its mere presence in the list would
+// make every single poll resolve instantly forever, hot-looping the same
+// way today's CORS-header fix eliminated on the frame-poll path (see
+// plan.md's Change Log). And blocking a fixed short interval regardless of
+// content (an even earlier attempt) meant every poll always cost that
+// latency even when nothing had changed. A real change-detection cursor is
+// the only design that is both instant-on-change and idle-quiet.
+func (uc *UseCase) LongPollDeploymentsForEdge(ctx context.Context, edgeID, since string) ([]domain.WorkflowDeployment, string, error) {
+	cur, err := uc.repo.ListDeploymentsByEdge(ctx, edgeID)
+	if err != nil {
+		return nil, "", err
+	}
+	cursor := deploymentSnapshotFingerprint(cur)
+	if cursor != since || uc.hub == nil {
+		return cur, cursor, nil
+	}
+
+	ch := uc.hub.Subscribe(edgeID)
+	defer uc.hub.Unsubscribe(edgeID, ch)
+
+	timer := time.NewTimer(deploymentLongPollWait)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	case <-ch:
+	}
+	// Use a fresh context for the final read: ctx may already be cancelled
+	// (a normal outcome, not an error, when the wait ended via ctx.Done or
+	// the caller's own request scope closed) and this query is a fast
+	// single-table SELECT that should still complete rather than fail.
+	readCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cur, err = uc.repo.ListDeploymentsByEdge(readCtx, edgeID)
+	if err != nil {
+		return nil, "", err
+	}
+	return cur, deploymentSnapshotFingerprint(cur), nil
+}
+
+// deploymentSnapshotFingerprint is an opaque cursor that changes whenever
+// anything the Edge needs to react to changes — id set, status, or either
+// revision counter — for any deployment in the snapshot.
+func deploymentSnapshotFingerprint(deployments []domain.WorkflowDeployment) string {
+	h := sha256.New()
+	for _, d := range deployments {
+		fmt.Fprintf(h, "%s|%s|%d|%d\n", d.ID, d.Status, d.DesiredRevision, d.DeployedRevision)
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+// GetWorkflowVersionForEdge returns a published version's definition +
+// runtime lock, authorized as "edgeID has a non-removed deployment
+// referencing versionID" rather than a bare ID lookup — an Edge must not be
+// able to fetch an arbitrary version it was never deployed.
+func (uc *UseCase) GetWorkflowVersionForEdge(ctx context.Context, versionID, edgeID string) (*domain.WorkflowVersion, error) {
+	deployments, err := uc.repo.ListDeploymentsByEdge(ctx, edgeID)
+	if err != nil {
+		return nil, err
+	}
+	authorized := false
+	for _, d := range deployments {
+		if d.WorkflowVersionID == versionID {
+			authorized = true
+			break
+		}
+	}
+	if !authorized {
+		return nil, ErrNotFound
+	}
+	v, err := uc.repo.GetWorkflowVersionByID(ctx, versionID)
+	if err != nil {
+		return nil, err
+	}
+	if v == nil {
+		return nil, ErrNotFound
+	}
+	return v, nil
 }

@@ -1414,7 +1414,6 @@ export const UniversalBaseNode: React.FC<BaseNodeComponentProps> = ({
   const [capturePeriodicEnabled, setCapturePeriodicEnabled] = useState(false);
   const [captureZoneEnabled, setCaptureZoneEnabled]         = useState(false);
   const [streamSrc, setStreamSrc] = useState<string>("");
-  const streamIntervalRef = React.useRef<NodeJS.Timeout | null>(null);
   const [openLive, setOpenLive] = useState(false);
   const imgRef = React.useRef<HTMLImageElement>(null);
   const { getNodes, getEdges } = useReactFlow();

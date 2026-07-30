@@ -5,6 +5,225 @@ import (
 	"testing"
 )
 
+// Regression: the real Workflow editor UI (frontend/components/workflow/)
+// only ever writes data.nodeKey on a tool node, never data.tool_key — every
+// runtime binding mechanism (configure_workflow() in edge-agent's
+// tools.py, validateWorkflowGraph's own tool_key-required check just below)
+// keys off tool_key. Without this backfill, publishing any real UI-authored
+// workflow with a tool node always 422's with "tool_key is required", and
+// even a workflow that somehow got published unfixed would silently never
+// bind any node's config at runtime.
+func TestBackfillNodeToolKeys_CopiesNodeKeyWhenToolKeyMissing(t *testing.T) {
+	definition := []byte(`{"nodes":[{"id":"n1","type":"tool","data":{"kind":"tool","toolType":"event","nodeKey":"event-1","config":{}}}]}`)
+	out := backfillNodeToolKeys(definition)
+
+	var parsed struct {
+		Nodes []struct {
+			Data struct {
+				ToolKey string `json:"tool_key"`
+				NodeKey string `json:"nodeKey"`
+			} `json:"data"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		t.Fatalf("failed to parse backfilled definition: %v", err)
+	}
+	if len(parsed.Nodes) != 1 || parsed.Nodes[0].Data.ToolKey != "event-1" {
+		t.Fatalf("expected tool_key backfilled from nodeKey, got %+v", parsed.Nodes)
+	}
+}
+
+func TestBackfillNodeToolKeys_NeverOverwritesExplicitToolKey(t *testing.T) {
+	definition := []byte(`{"nodes":[{"id":"n1","type":"tool","data":{"kind":"tool","toolType":"event","nodeKey":"event-1","tool_key":"event-original","config":{}}}]}`)
+	out := backfillNodeToolKeys(definition)
+
+	var parsed struct {
+		Nodes []struct {
+			Data struct {
+				ToolKey string `json:"tool_key"`
+			} `json:"data"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		t.Fatalf("failed to parse backfilled definition: %v", err)
+	}
+	if parsed.Nodes[0].Data.ToolKey != "event-original" {
+		t.Fatalf("expected explicit tool_key preserved, got %+v", parsed.Nodes[0].Data)
+	}
+}
+
+func TestBackfillNodeToolKeys_MalformedJSONReturnsInputUnchanged(t *testing.T) {
+	definition := []byte(`{not valid json`)
+	out := backfillNodeToolKeys(definition)
+	if string(out) != string(definition) {
+		t.Fatalf("expected malformed input returned unchanged, got %q", out)
+	}
+}
+
+// Regression: the Workflow editor's deploy dialog sends camera bindings (and
+// any other node-scoped deploy-time parameter) as a flat
+// {"<nodeKey>.<field>": <value>} map (WorkflowTab.tsx's createDeployment),
+// but edge-agent's mergeConfigOverrides (workflow_source.go) requires the
+// nested {"<nodeKey>": {"<field>": <value>}} shape and hard-fails the
+// deployment ("invalid_config_overrides") on anything else. nestParameterValues
+// is the bridge — must run before ConfigOverrides is ever persisted.
+func TestNestParameterValues_ConvertsFlatDottedKeysToNestedShape(t *testing.T) {
+	flat := json.RawMessage(`{"camera-1.camera_key":"camA","camera-1.zone":"dock"}`)
+	out := nestParameterValues(flat)
+
+	var nested map[string]map[string]any
+	if err := json.Unmarshal(out, &nested); err != nil {
+		t.Fatalf("expected valid nested JSON, got %q: %v", out, err)
+	}
+	if nested["camera-1"]["camera_key"] != "camA" {
+		t.Fatalf("expected camera-1.camera_key=camA, got %v", nested["camera-1"])
+	}
+	if nested["camera-1"]["zone"] != "dock" {
+		t.Fatalf("expected camera-1.zone=dock, got %v", nested["camera-1"])
+	}
+}
+
+func TestNestParameterValues_HandlesMultipleNodes(t *testing.T) {
+	flat := json.RawMessage(`{"camera-1.camera_key":"camA","camera-2.camera_key":"camB"}`)
+	out := nestParameterValues(flat)
+
+	var nested map[string]map[string]any
+	if err := json.Unmarshal(out, &nested); err != nil {
+		t.Fatalf("expected valid nested JSON, got %q: %v", out, err)
+	}
+	if len(nested) != 2 || nested["camera-1"]["camera_key"] != "camA" || nested["camera-2"]["camera_key"] != "camB" {
+		t.Fatalf("expected two separate nodes, got %v", nested)
+	}
+}
+
+func TestNestParameterValues_EmptyInputReturnsEmptyObject(t *testing.T) {
+	if out := nestParameterValues(nil); string(out) != "{}" {
+		t.Fatalf("expected {} for nil input, got %q", out)
+	}
+	if out := nestParameterValues(json.RawMessage(``)); string(out) != "{}" {
+		t.Fatalf("expected {} for empty input, got %q", out)
+	}
+}
+
+func TestNestParameterValues_DropsKeysWithoutADot(t *testing.T) {
+	flat := json.RawMessage(`{"malformed_key_no_dot":"x","camera-1.camera_key":"camA"}`)
+	out := nestParameterValues(flat)
+
+	var nested map[string]map[string]any
+	if err := json.Unmarshal(out, &nested); err != nil {
+		t.Fatalf("expected valid nested JSON, got %q: %v", out, err)
+	}
+	if len(nested) != 1 || nested["camera-1"]["camera_key"] != "camA" {
+		t.Fatalf("expected only camera-1 to survive, got %v", nested)
+	}
+}
+
+func TestNestParameterValues_MalformedJSONReturnsInputUnchanged(t *testing.T) {
+	flat := json.RawMessage(`{not valid json`)
+	out := nestParameterValues(flat)
+	if string(out) != string(flat) {
+		t.Fatalf("expected malformed input returned unchanged, got %q", out)
+	}
+}
+
+// Regression: the real Workflow editor UI always sets the top-level node
+// "type" to the generic React Flow wrapper "tool" (one component renders
+// every tool type) and puts the real type in data.toolType — never the
+// other way around. validateWorkflowGraph's registry lookup and
+// event/camera dispatch must prefer data.toolType, or every real
+// UI-authored tool node fails "unknown tool type: tool" and its
+// event/camera-specific validation never runs at all.
+func TestValidateWorkflowGraph_AcceptsRealFrontendNodeShape(t *testing.T) {
+	definition := []byte(`{
+		"schema_version": 1,
+		"main_node_id": "main1",
+		"nodes": [
+			{"id": "main1", "type": "python_main", "data": {"blocks": [{"id": "b1", "order": 1, "enabled": true, "code": "pass"}]}},
+			{"id": "n2", "type": "tool", "data": {
+				"kind": "tool", "toolType": "event", "nodeKey": "event-1", "tool_key": "event-1",
+				"config": {
+					"event_type": "safety.person_detected", "schema_version": 1,
+					"output_schema": {"type": "object", "properties": {}},
+					"persistence_mode": "full_payload", "retention_days": 30
+				}
+			}}
+		],
+		"edges": [{"id": "e1", "source": "n2", "target": "main1", "type": "tool_binding"}]
+	}`)
+	result := validateWorkflowGraph(definition)
+	if !result.Valid {
+		encoded, _ := json.Marshal(result.Errors)
+		t.Fatalf("expected the real UI's node shape (type:\"tool\" + data.toolType) to validate, got errors: %s", encoded)
+	}
+}
+
+func TestValidateWorkflowGraph_StillAcceptsHandAuthoredTypeShape(t *testing.T) {
+	// Regression guard for the fallback direction: definitions that set the
+	// specific type directly at the top level (no data.toolType) — used by
+	// this codebase's own hand-authored test/API fixtures all session —
+	// must keep working.
+	definition := []byte(`{
+		"schema_version": 1,
+		"main_node_id": "main1",
+		"nodes": [
+			{"id": "main1", "type": "python_main", "data": {"blocks": [{"id": "b1", "order": 1, "enabled": true, "code": "pass"}]}},
+			{"id": "n2", "type": "event", "data": {
+				"tool_key": "event-1",
+				"config": {
+					"event_type": "safety.person_detected", "schema_version": 1,
+					"output_schema": {"type": "object", "properties": {}},
+					"persistence_mode": "full_payload", "retention_days": 30
+				}
+			}}
+		],
+		"edges": [{"id": "e1", "source": "n2", "target": "main1", "type": "tool_binding"}]
+	}`)
+	result := validateWorkflowGraph(definition)
+	if !result.Valid {
+		encoded, _ := json.Marshal(result.Errors)
+		t.Fatalf("expected the hand-authored node shape (type set directly) to still validate, got errors: %s", encoded)
+	}
+}
+
+func TestModelKeyForNode_ResolvesRealFrontendNodeShape(t *testing.T) {
+	definition := []byte(`{
+		"schema_version": 1,
+		"nodes": [
+			{"id": "n1", "type": "tool", "data": {"toolType": "model", "nodeKey": "model-1", "tool_key": "model-1", "config": {"model_key": "mv-123"}}}
+		]
+	}`)
+	modelKey, found := modelKeyForNode(definition, "model-1")
+	if !found {
+		t.Fatal("expected the Model node to be found")
+	}
+	if modelKey != "mv-123" {
+		t.Fatalf("expected model_key %q, got %q", "mv-123", modelKey)
+	}
+}
+
+func TestModelKeyForNode_EmptyModelKeyMeansLatest(t *testing.T) {
+	definition := []byte(`{
+		"schema_version": 1,
+		"nodes": [
+			{"id": "n1", "type": "tool", "data": {"toolType": "model", "nodeKey": "model-1", "tool_key": "model-1", "config": {}}}
+		]
+	}`)
+	modelKey, found := modelKeyForNode(definition, "model-1")
+	if !found {
+		t.Fatal("expected the Model node to be found")
+	}
+	if modelKey != "" {
+		t.Fatalf("expected an empty model_key (means latest), got %q", modelKey)
+	}
+}
+
+func TestModelKeyForNode_MissingNodeKeyIsNotFound(t *testing.T) {
+	definition := []byte(`{"schema_version": 1, "nodes": []}`)
+	if _, found := modelKeyForNode(definition, "model-1"); found {
+		t.Fatal("expected no Model node to be found in an empty definition")
+	}
+}
+
 func TestValidateEventToolConfig(t *testing.T) {
 	valid := map[string]any{
 		"event_type":       "safety.person_detected",

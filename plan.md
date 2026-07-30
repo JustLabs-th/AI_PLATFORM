@@ -1,6 +1,6 @@
-# PMIS SMART AI Platform — Plan & Status
+# TIANYAN Industrial Vision & Edge AI Platform — Plan & Status
 
-**Last updated:** 2026-07-28 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
+**Last updated:** 2026-07-30 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
 > **How to use this file**
 > - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
@@ -18,35 +18,45 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 
 | # | Phase | Status | Where it stands / what's left before done |
 |---|-------|:------:|-------------------------------------------|
-| 0 | Workspace & Architecture | 🟡 | Repos consolidated, guides written. Left: per-repo CI, ADRs, env topology, version-compat policy. |
+| 0 | Workspace & Architecture | 🟡 | Runbooks, ADRs, topology, compatibility/release policy, manifest, and all CI gates are implemented and locally verified. Left: merge the workflow, then enable required checks on `master`. |
 | 1 | Identity & Authorization | 🟡 | JWT + refresh, admin guards, project membership. Left: owner/editor/viewer roles, authz tests, audit events. |
 | 2 | Dataset & Labeling | 🟡 | Labeling loop, AI-assist, job-linked annotations. Left: dataset snapshots, review states, quality reports. |
 | 3 | Model Training & Testing | 🟡 | Train/test/metrics/versions live. Left: reproducibility metadata, version compare, promotion/rollback. |
 | 4 | Workflow Builder | 🟡 | Editor, blocks, publish, optimistic lock. Left: hook extraction, migrations, undo/redo, autosave. |
-| 5 | Workflow Tool Nodes | 🟡 | Registry + typed editors + Python adapters authored. Left: real runtime execution, custom-tool admin. |
+| 5 | Workflow Tool Nodes | 🟡 | Registry + typed editors + Python adapters authored. **2026-07-30: fixed a critical bug where no tool node authored through the real UI could ever publish or bind at runtime (`tool_key`/`toolType` shape mismatch) — live-verified for Event.** Left: live-verify remaining tool types, custom-tool admin. |
 | 6 | Python Runtime & Packages | 🟡 | Admin registry, locks, isolated venvs. Left: install task contract, offline bundles, arch artifacts, scanning. |
-| 7 | Edge Deploy & Execution | 🟡 | Registration, heartbeat, deploy API. Left: process supervisor, desired-state reconcile, lifecycle. |
+| 7 | Edge Deploy & Execution | 🟡 | Registration, heartbeat, deploy API, **process supervisor running published Workflows end-to-end with model download, revision reconcile, upgrade-in-place restart (2s backoff), automatic rollback on repeated post-upgrade crash-loop, and a memory resource limit**. Left: persistent local state across Edge restart. |
 | 8 | Interactive Sessions | ⬜ | Not started. Depends on Edge supervisor + sandbox. |
 | 9 | Deploy Ops & Observability | ⬜ | Not started. Logs/metrics/alerts UI. |
 | 10 | Admin, Governance & Security | 🟡 | Admin nav, member mgmt, package registry, guards. Left: secret vault, policies, audit browser. |
 | 11 | Production Hardening | ⬜ | Not started. Env config, upgrades, rollback, DR, load tests. |
 | 12 | Advanced Capabilities | ⬜ | Backlog; gated behind production baseline. |
-| 13 | Events, Analytics & Dashboards | 🟡 | Contract + ingestion + Edge delivery done. Left: supervisor auto-emit, schema catalog, analytics, dashboards. |
+| 13 | Events, Analytics & Dashboards | 🟡 | Contract + ingestion + Edge delivery (live-proven) + schema catalog/field-discovery + Event History screen + retention cleanup done. Left: analytics, dashboards. |
 
 ---
 
 ## 2. Now (current focus)
 
-**Phase 13 event pipeline is authored end-to-end but not yet auto-running on Edge.** The immediate
-path is to make deployed Workflows actually emit and to surface Events to users.
+**Phase 7 (Edge Workflow Deployment & Execution) is functionally complete for its stated Exit
+criteria** — model download, revision reconcile, upgrade-in-place restart, 2s crash-backoff,
+automatic rollback on a post-upgrade crash-loop, a memory resource limit, and live-proven
+`tools.event.emit` delivery are all delivered (2026-07-29/30, see §10 Change Log). Only "persistent
+local state across an Edge restart" (a nice-to-have, not blocking) remains open on that phase. The
+Event pipeline (13.1/13.2) is also fully live-proven for both `full_payload` and `none` persistence
+modes, with a schema catalog, field-discovery API, Event History screen, and retention cleanup all
+delivered — the Analytics/Dashboard layers (13.3/13.4) now have a real foundation to build on and are
+the next substantial unstarted work (see §7 for the full ordered list, items 7 onward:
+`aggregate_only` + rollups, safe analytics query APIs, saved queries, first dashboard widgets).
 
-Next concrete steps (see §7 for the full ordered list):
+Previously-tracked items here are all delivered — see §10 Change Log for each:
 
-1. Implement the Edge **Workflow process supervisor** and call `configure_workflow()` per deployment.
-2. Wire desired-deployment polling, start/stop/restart recovery, and progress reporting.
-3. Add the Event **schema catalog** + project field-discovery API.
-4. Build the **Event History** screen to verify real deployed Event flow end to end.
-5. Implement **retention cleanup** and prove expired payloads are removed.
+1. ~~Event History screen (frontend)~~ — 2026-07-29.
+2. ~~Retention cleanup~~ — 2026-07-29.
+3. ~~Verify `none` persistence mode against a real deployed Workflow~~ — 2026-07-29 (found/fixed a
+   real ingestion-read bug). `aggregate_only` remains rejected at authoring time
+   (`validateEventToolConfig`) — reserved for Phase 13.3/13.4, not yet buildable.
+4. ~~Rollback + resource limits for the process supervisor~~ — 2026-07-30 (found/fixed three real
+   concurrency bugs live).
 
 > Do not skip the Tool framework by putting new tool-specific logic into the main Workflow editor.
 
@@ -125,9 +135,19 @@ Each phase: **Goal**, **Done** (delivered), **Next** (remaining), **Exit** (comp
 **Done:** four repos grouped under `AI_PLATFORM/`; workspace `CLAUDE.md`/`rule.md`/`plan.md` +
 per-subsystem guides; clean-architecture + DoD documented; external AI-service boundary; gateway
 `192.168.89.15` retained; AI logic removed from Next.js internal APIs; typed Workflow API client;
-Workflow component refactor started.
-**Next:** per-repo READMEs + dev commands; shared ADR directory; local/staging/prod topology;
-service↔worker↔Edge version-compat policy; platform release versioning; CI for all four repos.
+Workflow component refactor started; root and per-system runbooks with reproducible commands and safe
+`.env.example` files; local/staging/production topology and deploy/rollback order; five accepted
+ADRs; explicit cross-service/capability compatibility policy; `platform-version.yaml` release
+manifest; Dependabot; and GitHub CI jobs for frontend lint/typecheck/build, AI Service test-race/
+vet/build/container, empty-PostgreSQL migration replay, Edge test-race/vet/build plus ARM64 artifact,
+worker syntax/container build, release-manifest validation, and Gitleaks.
+Added a dry-run-first PowerShell deployment toolkit for immutable AI Service and AI Worker images,
+remote Compose rollout, and a checksumed Linux ARM64 Edge Agent artifact for manual Jetson
+installation. Frontend is intentionally excluded from the aggregate deployment until its container
+dependency installation is configured for the organization's npmmirror.
+**Next:** commit/merge the prepared workflow and configure GitHub branch protection/ruleset on
+`master` so every named CI job is required. This cannot safely be done before the workflow is on the
+remote branch, especially while the shared worktree contains unrelated user feature changes.
 **Exit:** every repo builds independently; root docs explain running the whole platform; CI blocks
 type/test/build/migration/security failures; cross-service compatibility documented.
 
@@ -147,10 +167,19 @@ UI; authz tests cover all critical resources.
 **Done:** Project-first workspace; task-type CRUD; dataset list + image navigation; click-to-label;
 ground-truth display; fast bbox drawing; inline searchable label select; in-canvas box delete;
 annotation source/job association; batch AI-assist; job-specific annotation retrieval; auto-label
-foundation.
+foundation; **RTSP camera capture into a dataset**, two backend paths sharing one poll contract —
+edge-relayed (via a registered Edge camera_id) and backend-direct/no-Edge (caller supplies a raw
+rtsp_url per request, no registration; disabled in prod until CIDR/port allowlist is reviewed) — see
+the 2026-07-29 Change Log entries for the contract, its deviation from the originally-specified
+synchronous API, and a superseded registration-based design that was replaced same day;
+**Edge-camera Live Preview** (§7.1) implemented across all three systems, deployed, and confirmed
+working end-to-end on real hardware (Jetson + real camera + browser) (2026-07-29) — see §7.1 Change
+Log entries for the four real-environment bugs found and fixed along the way (huma output-status
+panic, browser CORS header exposure, and ffmpeg PTS/frame-drop on this camera's RTSP stream).
 **Next:** import validation + error reporting; bulk select/move/delete; review states
 (draft/approved/rejected); dataset snapshots; label-schema migration policy; duplicate detection;
-quality + class-distribution reports; labeling autosave/recovery; large-dataset perf tests.
+quality + class-distribution reports; labeling autosave/recovery; large-dataset perf tests; deploy
+and hardware-verify Live Preview (Jetson + real camera + browser end-to-end).
 **Exit:** every training job references an immutable dataset snapshot; annotations traceable by
 source/user/time/job; labeling stays responsive at target sizes.
 
@@ -190,11 +219,16 @@ each with config schema, callable functions, and package constraints; `GET /work
 frontend `components/workflow/tools/` registry (`types.ts`, `SecretBindingInput`, `registry.ts`,
 per-tool property editors); `WorkflowTab.tsx` dispatches property/validation/normalization via
 `getToolDefinition`/`validateToolConfig`; Python adapter `edge-agent/python_tools/tools.py`.
-**Next (gap is real):** **no Tool actually executes yet** — the registry drives palette/snippets/
-package declarations, not runtime behavior; Camera is still special-cased inline in the editor
-(exit criterion "no tool-type branch in main editor" unmet); capability/permission declarations,
-deployment-binding extraction, and a Tool adapter version contract are missing; Custom Tool
-Extension (5.5) has no admin registration.
+**2026-07-30: fixed the actual editor→runtime binding path** — every tool node authored through the
+real UI previously failed to even *publish* (`node.type`/`node.data.toolType` and
+`node.data.nodeKey`/`node.data.tool_key` shape mismatches between what the editor writes and what
+`ai-service`/`edge-agent` read; see §10 Change Log). Live-verified for Event; Camera/Model/etc. share
+the identical fix and binding code path but weren't individually live-deployed.
+**Next (gap is real):** live-verify the remaining tool types end-to-end through the real UI (not just
+regression tests) now that the binding path is real; Camera is still special-cased inline in the
+editor (exit criterion "no tool-type branch in main editor" unmet); capability/permission
+declarations, deployment-binding extraction, and a Tool adapter version contract are missing; Custom
+Tool Extension (5.5) has no admin registration.
 
 Sub-phases: **5.0 Tool Framework** (typed `ToolDefinition`, registry, normalize/migrate/validate,
 generic schema fields, secret binding, capability declarations, deployment-binding extraction,
@@ -225,12 +259,27 @@ time; offline install supported; vulnerable/revoked packages blockable + traceab
 **Goal:** deploy and operate published Workflow versions reliably on Edges.
 **Done:** Edge registration + token rotation; heartbeat + camera inventory; model-sync foundation;
 deployment API client + create dialog; one deployment → one Edge; Camera nodes map to
-heartbeat-reported keys; one Edge → many deployment records.
-**Next:** desired-state polling/reconciliation; runtime-install integration; definition/model/secret
-download + checksum; Tool adapter init; **Python process supervisor**; start/stop/upgrade/remove/
-rollback; desired↔deployed revision reconcile; status/progress reporting; resource limits; restart
-policy + crash backoff; graceful shutdown; persistent local state; cleanup only after removal +
-reference checks.
+heartbeat-reported keys; one Edge → many deployment records; a second, independent fast long-poll
+channel (`GET /v1/edge/capture-requests`, ~18s server-side block) alongside the 30s heartbeat, used
+for on-demand camera capture (see Phase 2 + 2026-07-28 Change Log); **Edge Workflow process
+supervisor** — cursor-based `GET /v1/edge/deployments` long-poll (reconciliation is idempotent, no
+per-caller cursor state needed server-side beyond the fingerprint), `GET /v1/edge/workflow-versions/{id}`
+(authorized by active-deployment binding), `configure_workflow()` binding via a generated bootstrap
+script, runtime prepare through the previously-unused `RuntimeManager.Prepare`, process
+launch/stop/crash-detection, and status reporting — confirmed running a published Workflow
+end-to-end locally (2026-07-29, see §10 Change Log for the six real bugs found and fixed along the
+way, plus known limitations); **automatic rollback + a memory resource limit** — a deployment that
+crash-loops past `maxDeploymentRestarts` after an Upgrade falls back to relaunching its last
+stabilized script/revision instead of going dark, and a per-deployment RSS memory ceiling
+(Linux-only, `DEPLOYMENT_MEMORY_LIMIT_MB`) kills and restarts a runaway process through the same
+crash/backoff/rollback machinery — live-verified 2026-07-30, see §10 Change Log for three real
+concurrency bugs found and fixed along the way.
+**Next:** tighter crash-backoff timing (currently bounded by the poll ceiling, not the intended fast
+exponential schedule); runtime-install integration (the existing browser-triggered install-queue
+endpoints are still separate from what the supervisor uses); Tool adapter init beyond
+`configure_workflow()`; graceful shutdown hardening; persistent local state across an Edge restart
+(today it fully re-discovers from the backend, which is correct but not "seamless resume"); cleanup
+only after removal + reference checks; a CPU resource limit (only memory is enforced today).
 **Exit:** Edge converges to backend desired state after restart/network recovery; multiple Workflows
 run isolated; rollback restores a healthy version; nothing starts without ready runtime/model/
 bindings/secrets.
@@ -299,11 +348,20 @@ Delivery slices (✅ done · ⬜ remaining):
   into version. ⬜ aggregation config (after `aggregate_only`).
 - **13.1 Ingestion & Storage:** ✅ authenticated ingestion + ack; ✅ idempotency/limits/schema/
   clock-skew; ✅ metadata + retained-payload storage; ✅ `none` + `full_payload`; ✅ project-scoped
-  history API. ⬜ dead-letter + schema catalog; ⬜ `aggregate_only`; ⬜ field-discovery API.
+  history API; ✅ **schema catalog** + **field-discovery API** (2026-07-29, derived from actually-
+  ingested Events, not declared-but-unused node config — see Change Log). ⬜ dead-letter;
+  ⬜ `aggregate_only`.
 - **13.2 Edge Delivery:** ✅ `tools.event.emit`; ✅ published-definition binding (workflow/deploy/Edge/
   camera/trace); ✅ bounded spool + retry/backoff + ack + reject-new overflow; ✅ payload-free logs +
-  no payload dead letters; ✅ payload-free delivery-health status. ⬜ auto-bind from the Workflow
-  process supervisor (once it exists).
+  no payload dead letters; ✅ payload-free delivery-health status; ✅ auto-bind from the Workflow
+  process supervisor — `deployment_supervisor.go`'s bootstrap script calls
+  `configure_workflow(definition, context)` via `deploymentEventContext` with
+  `{project_id, workflow_version_id, deployment_id, edge_id}` (the real database UUIDs — see the
+  2026-07-29 Change Log entry for a real 403 bug found and fixed here) for every launched process,
+  the exact fields `EventTool.emit` requires; ✅ **live-proven end-to-end** (2026-07-29) — a
+  published Workflow with a real Event Output node, deployed through the process supervisor, had
+  every `tools.event.emit()` call reach `GET /v1/projects/{key}/events` with correct identity and
+  retained `full_payload`.
 - **13.3 Analytics Query Layer:** ⬜ typed filter/group/aggregate/time-bucket from schema catalog;
   retention jobs + rollups + indexes; query limits + tenant isolation + field policy; saved queries.
 - **13.4 Dashboard & Report Builder:** ⬜ pick Event type + fields; KPI/table/time-series/category/
@@ -311,9 +369,8 @@ Delivery slices (✅ done · ⬜ remaining):
   handling; export + scheduled delivery (after queries stable).
 
 **First vertical slice status:** ✅ node in palette · ✅ configure type/schema/persistence · ✅ consistent
-frontend+backend rejection · ✅ published Workflow preserves contract · ⬜ automatic Edge emission
-(waits for supervisor) · ✅ AI Service acks + stores per mode · ⬜ Event History screen (API + client
-exist).
+frontend+backend rejection · ✅ published Workflow preserves contract · ✅ automatic Edge emission
+(live-proven) · ✅ AI Service acks + stores per mode · ✅ Event History screen (2026-07-29).
 **Exit:** same contract enforced at authoring/emission/ingestion/query; duplicates don't create
 duplicate Events; `none` leaves no retained payload anywhere; a user can build a widget from
 discoverable retained fields; retention + authz have automated tests.
@@ -324,24 +381,161 @@ discoverable retained fields; retention + authz have automated tests.
 
 Foundation complete: `EventEnvelope v1` + authoring + validation + immutable contract; ingestion with
 idempotency + `none`/`full_payload`; Edge emission + durable spool + retry/backoff + ack + local
-health; project Event history API + typed client.
+health; project Event history API + typed client; Edge **Workflow process supervisor** —
+desired-deployment long-poll (cursor-based), `configure_workflow()` binding, runtime prepare, process
+launch/stop/crash-restart, status reporting (2026-07-29, see §10 Change Log).
 
 Next work, in order:
 
-1. Edge **Workflow process supervisor**; auto-call `configure_workflow()` per published deployment.
-2. Desired-deployment polling; start/stop/restart recovery; deployment progress reporting.
-3. Event **schema catalog** + project field-discovery API.
-4. **Event History** screen to verify real deployed Event flow end to end.
-5. **Retention cleanup**; prove expired payloads are removed.
-6. Finalize `aggregate_only`, rollup definitions, aggregate storage.
-7. Safe analytics filter/group/aggregate/time-bucket APIs.
-8. Saved query definitions.
-9. First dashboard widgets: KPI, table, time series.
-10. Workflow clean-code extraction + typed Tool capability/permission declarations.
-11. Variables/Logs/Timer runtime behavior via the supervisor.
+1. ~~Tighten crash-backoff-restart timing~~ — delivered 2026-07-29 (2s local ticker).
+2. ~~Auto-bind `tools.event.emit` from the now-running supervisor~~ — delivered 2026-07-29 (live-proven).
+3. ~~Event **schema catalog** + project field-discovery API~~ — delivered 2026-07-29.
+4. ~~**Event History** screen~~ — delivered 2026-07-29, see §10 Change Log.
+5. ~~**Retention cleanup**~~ — delivered 2026-07-29, see §10 Change Log.
+6. ~~Rollback (revert to a previous version on repeated upgrade failure) + resource limits for the
+   process supervisor~~ — delivered 2026-07-30, see §10 Change Log.
+7. Finalize `aggregate_only`, rollup definitions, aggregate storage.
+8. Safe analytics filter/group/aggregate/time-bucket APIs.
+9. Saved query definitions.
+10. First dashboard widgets: KPI, table, time series.
+11. Workflow clean-code extraction + typed Tool capability/permission declarations.
+12. Variables/Logs/Timer runtime behavior via the supervisor.
 12. Interactive sessions + execution streaming.
 13. HTTP + MQTT Tools, then Storage/Database/Model Tools.
 14. Deployment observability, security hardening, production release gates.
+
+### 7.1 Edge-camera Live Preview — implementation handoff
+
+**Status:** AI Service + Edge Agent + Frontend all delivered (2026-07-29, see Change Log). Not
+deployed anywhere and not exercised against real Jetson hardware/camera/browser end-to-end — see the
+Change Log entries' "Known limitations" for exactly what is and isn't verified. Snapshot/dataset
+capture (unaffected by this feature) continues to work via the separate capture-requests flow.
+
+**User outcome:** In Dataset → Add Media → RTSP/Edge Camera, the user selects a registered camera,
+starts a live view, waits for the desired moment, then presses **Capture to Dataset**. Live preview
+and capture are deliberately separate: preview may be reduced to about 5 FPS/720p, while capture
+continues using the existing full-resolution one-shot RTSP path.
+
+**Selected transport for the first production increment:** HTTPS backend-relayed JPEG preview,
+not direct browser→Edge/RTSP and not WebRTC yet. The Edge is outbound-only and the browser page is
+HTTPS, so this works even when the browser cannot route to the Jetson subnet and avoids mixed
+content, exposing an Edge token, or requiring a TURN server. Edge opens one persistent FFmpeg
+process per active preview session; AI Service retains only the latest frame in memory; browser
+long-polls for the next sequence. No preview frame is written to PostgreSQL, MinIO, logs, or disk.
+Keep the hub behind an interface so WebRTC/TURN can replace the media transport later without
+changing the browser authorization or session lifecycle.
+
+**Browser-facing contract (JWT + project authorization):**
+
+- `POST /v1/projects/{project_key}/cameras/{camera_id}/live-sessions`
+  - action: `ProjectActionRead`; verify active camera belongs to an Edge in the project and is enabled.
+  - response `201 {"data":{"id":"uuid","status":"pending","expires_at":"..."}}`.
+- `GET /v1/projects/{project_key}/live-sessions/{id}`
+  - returns `pending | active | failed | stopped | expired`, plus safe `error_code/error_message`.
+- `GET /v1/projects/{project_key}/live-sessions/{id}/frame?after={sequence}`
+  - long-poll up to ~15 seconds; `200 image/jpeg` with `X-Frame-Sequence` and `Cache-Control: no-store`;
+    `204` when no newer frame; validate that the caller may read the owning project.
+  - cap frame size (suggested 2 MiB) and never return an RTSP URL or Edge identity secret.
+- `DELETE /v1/projects/{project_key}/live-sessions/{id}`
+  - idempotently marks stopped and wakes the Edge; frontend calls it on Stop, camera change, dialog
+    close, component unmount, and page navigation.
+
+**Edge-facing contract (per-device bearer token):**
+
+- `GET /v1/edge/live-sessions` — ~18-second long-poll; `204` if no work, otherwise
+  `{"data":{"id","camera_key","max_width":1280,"fps":5,"jpeg_quality":5}}`.
+- `POST /v1/edge/live-sessions/{id}/state` with
+  `{"status":"active|failed|stopped","error_code?","error_message?"}`; verify session belongs to
+  the authenticated Edge.
+- `POST /v1/edge/live-sessions/{id}/frames` with `Content-Type: image/jpeg` and
+  `X-Frame-Sequence`; maximum body 2 MiB; accept only for that Edge/session and replace the previous
+  in-memory frame atomically.
+- `GET /v1/edge/live-sessions/{id}` (or a cancellation flag returned from frame POST) lets the Edge
+  stop FFmpeg quickly after browser disconnect. A periodic check no slower than 2 seconds is
+  acceptable for v1.
+
+**AI Service work:**
+
+1. Add `internal/domain/live_preview.go` with session/status/error DTO-neutral domain types.
+2. Add `internal/hub/live_preview_hub.go`: concurrency-safe session map, latest-frame buffer,
+   per-Edge work notification, per-session frame notification, TTL cleanup, and hard limits.
+   Correctness must not depend solely on an in-process notification; long-polls also use a ticker.
+3. Add a live-preview usecase that owns validation, state transitions, expiry (suggested 2 minutes
+   idle / hard maximum 15 minutes), one active session per camera or a documented small per-Edge
+   limit, and ownership checks.
+4. Add `internal/handler/http/live_preview_handler.go`; Huma for browser routes, raw Chi for binary
+   Edge routes. Apply JWT/project auth to every browser route and Edge token/resource ownership to
+   every Edge route. Use `http.MaxBytesReader`, strict JSON decoding, `Content-Type` validation,
+   no-store headers, and generic errors that never include RTSP URLs.
+5. Wire hub/usecase/handler in `cmd/api/main.go`. This first increment is intentionally ephemeral:
+   a backend restart ends sessions; frontend reconnects. If multiple AI Service replicas are
+   introduced, replace the in-memory hub with Redis/NATS or enable sticky ownership before rollout.
+6. Add handler/usecase race-aware tests: unauthorized, wrong project, wrong Edge, disabled camera,
+   stale/expired session, oversized/non-JPEG frame, sequence ordering, stop/cleanup, and concurrent
+   producer/consumer. Run `go test -race` for the hub package.
+
+**Edge Agent work:**
+
+1. Add typed live-session DTO/client methods in `client.go`; use the existing Edge token and the
+   long-poll HTTP client. Never log complete server responses if they might later contain secrets.
+2. Add `live_preview.go` with `RunLivePreviewPoll(ctx, client)` and a bounded session supervisor.
+   Only serve camera keys present/enabled in the local config.
+3. Start one persistent FFmpeg process for a session, for example RTSP-over-TCP with connection
+   timeout, scaling capped at 1280px while preserving aspect ratio, `fps=5`, and
+   `image2pipe`/MJPEG to stdout. Parse JPEG SOI/EOI safely with a bounded buffer; upload each complete
+   frame and discard intermediate frames when network upload is slower than production so latency
+   stays low rather than building a queue.
+4. Tie FFmpeg to a cancellable context; kill and `Wait()` on Stop, expiry, config camera removal,
+   agent shutdown, or upload/auth failure threshold. Bound concurrent sessions (suggested 1 on
+   Jetson initially), use exponential retry for transient backend errors, and report a safe failure
+   code (`camera_unreachable`, `ffmpeg_failed`, `session_expired`) without FFmpeg stderr/RTSP URL.
+5. Start the poll loop from `main.go`. Expose only aggregate live-preview status in the local status
+   API; never expose URL/credentials. Add tests around JPEG framing, cancellation, latest-frame
+   dropping, concurrency limit, and redacted errors.
+
+**Frontend work:**
+
+1. Move capture/live endpoint types and envelope parsing out of `EdgeCameraCapture.tsx` into a typed
+   API module (e.g. `lib/cameraCaptureApi.ts`), using `aiFetch`.
+2. Refactor `EdgeCameraCapture` to own a `<img>` preview fed by successive authenticated frame
+   fetches converted to revocable object URLs. States: connecting, live, reconnecting, stopped,
+   offline/error. Revoke every old URL and abort outstanding fetches on cleanup.
+3. Buttons: **Start Live**, **Stop**, and **Capture to Dataset**. Capture remains the existing
+   `dataset_capture` request and must work while live preview continues. Show the returned captured
+   image/dataset refresh independently from the low-resolution preview.
+4. Never place JWT in a query string or `<img src>`; fetch frames through `aiFetch` so the
+   Authorization header remains supported. Disable Start for offline/disabled cameras and reset the
+   session when camera selection changes.
+5. Remove/keep unreachable the legacy browser direct-RTSP proxy UI; browser must never receive a
+   stored RTSP URL or camera credentials.
+
+**Deployment order and compatibility:**
+
+1. Deploy AI Service routes/hub first; confirm unauthenticated browser route returns 401 and invalid
+   Edge token returns 401 (not 404/405).
+2. Build/deploy ARM64 Edge Agent; confirm heartbeat remains healthy and the new poll gets 204 while
+   idle. FFmpeg must exist on the Jetson (already installed in the current device).
+3. Deploy frontend last. Older Edge Agents simply never claim live sessions; backend expires them
+   and UI shows an actionable “Edge Agent does not support Live Preview” timeout.
+4. Suggested environment knobs:
+   `LIVE_PREVIEW_FPS=5`, `LIVE_PREVIEW_MAX_WIDTH=1280`,
+   `LIVE_PREVIEW_MAX_FRAME_BYTES=2097152`, `LIVE_PREVIEW_IDLE_SECONDS=120`,
+   `LIVE_PREVIEW_MAX_SESSION_SECONDS=900`, `LIVE_PREVIEW_LONGPOLL_SECONDS=18`.
+
+**Acceptance checks:**
+
+- Start Live reaches visible motion within 3 seconds on the current LAN and stays near real time
+  (no ever-growing delay) for 15 minutes.
+- Clicking Capture while Live is running adds one full-resolution image to the selected dataset;
+  preview continues afterward.
+- Stop/dialog close terminates Edge FFmpeg within 3 seconds; no orphan process remains.
+- Camera offline, Edge offline, backend restart, token rejection, and temporary network loss all
+  produce bounded cleanup and actionable UI errors.
+- Two unauthorized cases (wrong project JWT and wrong Edge token) cannot read/inject frames.
+- Browser network responses, backend/Edge logs, status APIs, and plan contain no RTSP credentials,
+  JWTs, Edge tokens, or JPEG payloads.
+- AI Service `go build ./...`, `go vet ./...`, `go test ./...` (+ hub race test); Edge `go build`,
+  `go vet`, `go test`; frontend `npx tsc --noEmit` and production build pass.
 
 ## 8. Milestones
 
@@ -467,6 +661,1235 @@ duration; stable error code; redacted error message; core resource metrics.
   Python spool quota (O(1) capacity check via `.event-quota.json` + file lock), collision-free legacy
   `nodeKey` normalization, and frontend+backend blocking of plaintext RTSP credentials
   (`validateDraftSecrets` at draft save). Added regression tests for each; all suites re-run green.
+
+### 2026-07-29
+- Planned (not implemented) the end-to-end Edge-camera Live Preview handoff in §7.1: authenticated
+  browser/Edge contracts, in-memory HTTPS JPEG relay, persistent FFmpeg lifecycle, security and
+  resource limits, frontend cleanup behavior, deployment order, compatibility, and acceptance
+  tests. Snapshot/dataset capture remains the existing full-resolution path.
+- Hardened Add Media capture creation so it accepts both the canonical `{data:{id}}` response and a
+  gateway-unwrapped `{id}` response, and never polls `/capture-requests/undefined`; a missing ID is
+  now surfaced as the actual create-response error. Frontend typecheck passes.
+- Fixed Add Media's Edge-camera selector retaining a stale camera UUID after backend duplicate-camera
+  cleanup. The selector now preserves the current value only while that ID still exists in the
+  refreshed active-camera list, otherwise it selects the first active camera. Verified frontend
+  typecheck passes; live capture route was also verified present through the deployed OpenAPI.
+- **Duplicate heartbeat-camera remediation:** Edge and capture camera selectors now defensively
+  collapse duplicate `(edge_id, camera_key)` records, and migration `022` soft-deletes older active
+  duplicates before adding a partial unique index that enforces the stable camera identity.
+  AI Service build/vet/tests and diff checks pass; frontend typecheck has only its two documented
+  pre-existing failures.
+- **Project Edge camera status UI:** Edge cards now load safe per-project Edge details and show
+  camera count plus enabled/disabled and live camera status chips. The list degrades gracefully to
+  "Camera status unavailable" while an older backend without the GET Edge-detail route is still
+  deployed. TypeScript reports only the two documented pre-existing errors.
+- **Frontend Edge-camera capture integration:** replaced the Dataset dialog's dead direct-RTSP
+  proxy flow with registered Edge/Camera selection, asynchronous snapshot preview and
+  `dataset_capture` requests, one-second terminal-status polling, backend error display, and
+  Dataset refresh after a successful Edge upload. TypeScript reports only the two documented
+  pre-existing errors (`useMarkerStatus` and Release chart formatter), with no errors in the new
+  capture flow.
+- **Edge camera-settings save fix:** `Save Settings` now commits a camera still present in the
+  new-camera key/URL fields instead of silently persisting only previously added rows; existing
+  camera edits update the in-memory model on input, and incomplete or duplicate camera keys block
+  save with an explicit message. Verified with `go test ./...`, `go vet ./...`, `go build ./...`,
+  and `git diff --check` in `edge-agent`.
+- **RTSP camera capture into a Dataset (backend, AI Service + Edge Agent).** User supplied a spec
+  assuming `ai-service` dials RTSP directly (backend-side FFmpeg + SSRF/CIDR allowlist). Investigation
+  found `ai-service` has no reachable path to a Camera or Edge device (edge-initiated only, no stored
+  address, likely NAT) and `edge-agent` already had local FFmpeg capture code
+  (`server.go:handleCaptureImage`) reachable only from the Edge's own LAN. Rebuilt the feature as
+  **edge-initiated, async request + poll** instead: a new `capture_requests` table/domain/repository/
+  usecase (`internal/usecase/capture`) plus `internal/handler/http/capture_handler.go` exposes
+  browser-facing `POST /v1/projects/{project_key}/cameras/{camera_id}/capture-requests` (202, kind
+  `snapshot`|`dataset_capture`), `GET .../capture-requests/{id}` (poll for result — presigned image
+  URL for snapshots, created `Image` metadata for dataset captures), and
+  `POST /v1/projects/{project_key}/cameras/{camera_id}/test` (thin snapshot wrapper). A new
+  edge-facing long-poll pair (`GET /v1/edge/capture-requests`, ~18s server-side block via
+  `internal/hub/capture_hub.go` + a DB fallback ticker; `POST .../result`) lets a specific Edge claim
+  and fulfill one job without waiting for the 30s heartbeat. `edge-agent` gained `capture_poll.go`
+  (`RunCapturePoll`, mirrors `RunHeartbeat`'s shape) and a shared `CaptureFrame` helper
+  (`camera.go`, extracted from `handleCaptureImage`, used by both the local `:9090` capture route and
+  the new remote path); dataset captures are uploaded via the **existing**
+  `POST /v1/edge/datasets/{datasetId}/images/upload` endpoint and only the resulting `image_id` is
+  reported back, so `mediauc.UploadImage` remains the single path for "how an image enters a dataset."
+  No RTSP URL or credential ever crosses `ai-service` ↔ browser; Edge keeps its own local RTSP config.
+  `main.go` gained a cancellable root context (`signal.NotifyContext`) — new for this codebase, wired
+  only into the new poll loop, not retrofitted onto `RunHeartbeat`/`RunEventDispatcher`.
+- **Deviations from the pasted spec** (see full plan file for detail): async 202+poll instead of a
+  synchronous call; no backend FFmpeg/SSRF/CIDR allowlist (moot — ai-service never touches RTSP); no
+  new app-wide HTTP error-code envelope (failure reasons live in `capture_requests.error_code`,
+  surfaced only inside the polled response, not as a generic contract change); authorization uses the
+  existing owner/member + `IsAdmin` model (`ProjectActionRead` for preview, `ProjectActionCreate` for
+  dataset capture), not the owner/editor/viewer roles the spec assumed.
+- **Verification:** `go build`/`go vet`/`go test ./...` green on both `ai-service` and `edge-agent`
+  (11 new table-driven usecase tests covering dataset/project mismatch, kind/dataset-id validation,
+  disabled camera, long-poll immediate-claim and timeout, wrong-edge/wrong-dataset result rejection,
+  lazy timeout-on-read); migration `021_capture_requests.sql` applied cleanly against a fresh Postgres
+  16 container seeded with migrations 001–020 (FKs, checks, and both indexes confirmed via `\d`).
+- **Known limitations / next steps:** `CaptureHub` wake signal is single-instance-correct only (a
+  request created on one `ai-service` replica won't wake a poller blocked on another — mitigated by a
+  ~1.5s DB-poll fallback, so correctness never depends on it, only latency does); no active TTL sweep
+  for orphaned `capture-previews/*` S3 objects (expiry is checked lazily on browser read); no
+  server-side `RTSP_CAPTURE_MAX_CONCURRENT` enforcement (relies on one in-flight request per edge via
+  `SKIP LOCKED` + the edge's single-threaded poll loop); edge-agent's local unauthenticated `:9090`
+  capture route was left as-is alongside the new remote path — flagged as a follow-up security review
+  item, not changed here; full local-stack end-to-end exercise (live Edge long-poll → capture →
+  browser poll to `succeeded`) was not run in this session, only build/vet/test/migration-apply were
+  verified; the frontend `AddMediaDialog` rewrite onto this API (pasted spec §13) is not started.
+- **Deploy note (same day):** shipped the 2026-07-29 edge-initiated capture feature to production
+  (`192.168.89.10`) — applied `021_capture_requests.sql` to the `192.168.89.11` DB, then hit a
+  container crash loop on first deploy (`panic: duplicate name: DataStruct` — huma's OpenAPI schema
+  registry collided an anonymous `Body.Data` struct in the new handler with an existing one in
+  `workflow_handler.go`; fixed by naming the type explicitly, `captureAcceptedDTO`). Verified clean
+  startup against the full local Docker stack before redeploying; confirmed healthy on prod with all
+  4 capture routes present in `/openapi.yaml`.
+
+- **Backend-direct RTSP capture (no Edge) — second capture path — SUPERSEDED same day, see the entry
+  below.** The `DirectCamera`-registration design described in this entry was built and verified, but
+  the user clarified immediately after that they wanted no pre-registration step at all (paste an
+  RTSP URL directly on the Dataset page, every time) — the opposite of what "registration" implies.
+  Left here per `rule.md` (never silently delete decisions); the actual shipped shape is the
+  "Backend-direct RTSP capture, final shape" entry further below.
+- User confirmed the `ai-service`
+  host can, for some cameras, reach the RTSP network/port directly, and asked for this as an
+  additional opt-in path alongside the edge-initiated one above (not a replacement). Added:
+  - `direct_cameras` table (migration `022_direct_cameras.sql`) — Project-scoped cameras
+    (`camera_key`, `name`, `rtsp_url_template`, `enabled`, soft-delete), separate from the
+    Edge-owned `cameras` table so heartbeat auto-upsert stays untouched and "does this camera need
+    SSRF defense" stays a structural distinction.
+  - `capture_requests` altered (migration `023_capture_requests_direct.sql`) — `edge_id`/`camera_id`
+    now nullable, new `camera_source` (`edge`|`direct`) + `direct_camera_id` (FK to
+    `direct_cameras`), with a CHECK enforcing exactly one source's columns are populated. Caught and
+    fixed a bug in the first draft of this migration during local testing: `camera_id` still had its
+    FK to `cameras(id)`, which would have rejected any `direct_camera_id` value reused there.
+  - `internal/rtspsafe` (new package): SSRF allowlist (`RTSP_ALLOWED_CIDRS`/`RTSP_ALLOWED_PORTS`,
+    empty-CIDR-means-disabled by default, loopback/link-local always rejected regardless of
+    allowlist, re-resolved on every capture not cached) + an `ai-service`-local FFmpeg capture
+    helper mirroring `edge-agent/camera.go`'s. Also absorbed `hasPlaintextRTSPCredentials` out of
+    `workflow_handler.go` into `rtspsafe.HasPlaintextCredentials` so both the Workflow Camera-tool
+    draft validator and `DirectCamera` registration share one implementation.
+  - `internal/usecase/capture`: `CreateDirect` (mirrors `Create`'s validation) inserts a `pending`
+    row then immediately fulfills it in a detached background goroutine (`context.WithoutCancel`)
+    bounded by a `RTSP_CAPTURE_MAX_CONCURRENT`-sized semaphore — no Edge to poll, so nothing to wait
+    for. `${VAR}` credentials resolve from `ai-service`'s own process environment at capture time
+    only (no new secret vault — Phase 10 is still not built). Shares the snapshot-storing body
+    (`storeSnapshot`) with the existing edge-authenticated HTTP result path.
+  - `internal/usecase/directcamera` (new, thin CRUD) + `internal/handler/http`:
+    `POST/GET /v1/projects/{project_key}/direct-cameras`,
+    `DELETE .../direct-cameras/{id}` (all `ProjectActionAdmin` except list, which is
+    `ProjectActionRead` — registering direct-reach cameras is treated as more sensitive than an
+    Edge camera auto-discovered via heartbeat). `POST .../cameras/{camera_id}/capture-requests` now
+    tries an Edge camera first, falls back to a `DirectCamera` lookup — same public route/response
+    shape for both, so the browser never needs to know which path serves a given camera.
+  - `Dockerfile`: added `apk add --no-cache ffmpeg` to the final `alpine` stage (previously absent).
+  - New env vars (`cmd/api/main.go`, same inline `getEnv` pattern): `RTSP_ALLOWED_CIDRS` (default
+    `""`, i.e. direct capture disabled until explicitly configured), `RTSP_ALLOWED_PORTS` (default
+    `554,8554`), `RTSP_CAPTURE_MAX_CONCURRENT` (default `4`), `RTSP_FFMPEG_TIMEOUT_SECONDS`
+    (default `10`).
+  - **Verification:** `go build`/`go vet`/`go test ./...` green (17 capture-usecase tests + 12 new
+    `rtspsafe` tests: CIDR allow/deny, loopback/link-local rejected even if allowlisted, scheme/port
+    allowlist, plaintext-credential detection, and an async test proving a validated direct request
+    completes in the background and fails closed with `network_not_allowed` under the default empty
+    allowlist rather than hanging or touching a real network). Migrations 001–023 applied cleanly in
+    sequence against a fresh Postgres 16 container. Rebuilt the Docker image and ran the full local
+    compose stack: clean startup (no huma schema panic), `ffmpeg` present in the image, all
+    direct-camera + capture-request routes present in `/openapi.yaml`.
+  - **Known limitations:** DNS-rebinding is only partially mitigated — `rtspsafe.CheckURL`
+    re-resolves on every capture, but `ffmpeg` performs its own separate resolution when it actually
+    connects, so a hostname that changes IP between the check and the connect isn't fully pinned;
+    full protection would require connecting to the pre-validated IP directly. **Not deployed to
+    production** — per the plan, `RTSP_ALLOWED_CIDRS`/`RTSP_ALLOWED_PORTS` need explicit operator
+    review for the real network before this path is enabled anywhere; production still runs only
+    the edge-initiated path from the entry above.
+- **Backend-direct RTSP capture, final shape (supersedes the `DirectCamera` entry above).** Reworked
+  to accept a raw `rtsp_url` directly in the capture request body every time — no registration, no
+  admin-managed camera list, no `${VAR}`/env-secret resolution. Removed: `direct_cameras` table
+  (migration `022_direct_cameras.sql` deleted before ever reaching prod), `domain.DirectCamera`,
+  `internal/repository/postgres_direct_camera.go`, `internal/usecase/directcamera`, and the
+  direct-camera CRUD routes/DTOs in `capture_handler.go`. `capture_requests.direct_camera_id` was
+  dropped from the design — migration `022_capture_requests_direct.sql` (renumbered after the delete)
+  now only makes `edge_id`/`camera_id` nullable and adds `camera_source`, with a CHECK requiring both
+  edge columns for `camera_source='edge'` rows and neither for `'direct'` rows. Caught and fixed the
+  same class of bug again during this rework: the first draft still tried to persist a
+  `direct_camera_id`, which no longer has a table to reference.
+  - New endpoint `POST /v1/projects/{project_key}/rtsp-captures` — body `{rtsp_url, kind,
+    dataset_id?}`, same 202+poll contract as the Edge-relayed endpoint
+    (`GET .../capture-requests/{id}` is shared, source-agnostic). Authorization is
+    `ProjectActionRead`/`ProjectActionCreate` (same as the Edge path), not admin-only — any
+    authorized dataset user can paste a URL and capture. `rtsp_url` is validated for scheme
+    (`rtsp://`/`rtsps://`) and never persisted to `capture_requests` (may embed credentials; lives
+    only in the request's stack and the detached `fulfillDirect` goroutine's closure).
+    `internal/usecase/capture.CreateDirect` signature changed from `(camera *domain.DirectCamera,
+    ...)` to `(rtspURL string, ...)` accordingly; `EnableDirectCapture` dropped its now-unused
+    `directRepo` parameter.
+  - `internal/rtspsafe.CheckURL`/SSRF allowlist (`RTSP_ALLOWED_CIDRS`/`RTSP_ALLOWED_PORTS`,
+    disabled-by-default) is unchanged and still the only thing standing between this endpoint and
+    arbitrary internal network access — this is the control that matters now that any authorized
+    user, not just an admin, can trigger a direct capture.
+  - **Also fixed:** a real 405 the frontend hit while integrating — `GET
+    /v1/projects/{project_key}/edges/{edge_key}` didn't exist (only `DELETE` and
+    `POST .../rotate-token` were registered on that path; the only "edge + cameras" read was
+    `GET /v1/admin/edges`, admin-only and system-wide). Added a project-scoped, non-admin `get-edge`
+    operation returning the edge plus a redacted camera list (new `EdgeCameraDTO`: id, edge_id,
+    camera_key, name, enabled, status — deliberately omits `rtsp_url`) so the frontend can resolve a
+    `camera_id` to pass to the Edge-relayed capture endpoint without needing admin access.
+  - **Verification:** `go build`/`go vet`/`go test ./...` green (capture-usecase tests updated:
+    dropped the disabled-camera test that no longer applies with no registered camera concept, added
+    `TestCreateDirect_RejectsInvalidURL` for empty/non-rtsp/malformed URLs; `rtspsafe` tests
+    unchanged). Migrations 001–022 (renumbered) applied cleanly against a fresh Postgres 16 container
+    — confirmed no `direct_cameras` table and no `direct_camera_id` column exist. Rebuilt the Docker
+    image and ran the full local compose stack twice (once for the capture rework, once after adding
+    `get-edge`): clean startup both times, no huma schema-collision panic — the new
+    `EdgeWithCamerasDTO` was deliberately given an explicit name up front rather than left as an
+    inline anonymous struct, having already been bitten by that exact collision class once this
+    session. `rtsp-captures`, `get-capture-request`, and `get-edge` all confirmed present in
+    `/openapi.yaml`; `EdgeCameraDTO` schema confirmed to omit `rtsp_url`.
+  - **Known limitations (carried over):** same DNS-rebinding caveat as before (`CheckURL` re-resolves
+    per capture, but `ffmpeg` does its own separate resolution when connecting — not fully pinned).
+- **Deployed to production (same day, superseding the "not deployed" note above).** Applied
+  `022_capture_requests_direct.sql` to `192.168.89.11`, built/pushed the image, redeployed
+  `192.168.89.10` — clean startup, no crash. `RTSP_ALLOWED_CIDRS`/`RTSP_ALLOWED_PORTS` left at their
+  disabled-by-default values; user deferred giving a real CIDR pending confirming the camera
+  subnet, so `/rtsp-captures` is live in prod but refuses every request with `network_not_allowed`
+  until that's configured — no code change needed to enable it later, just the env var + restart.
+  - **Found and fixed a real pre-existing production gap while monitoring post-deploy traffic:**
+    `GET /v1/projects/{project_key}/edges/{edge_key}` (the new `get-edge` endpoint, hit live by the
+    frontend) returned 500. Root cause: **migrations `019_camera_soft_delete.sql` and
+    `020_workflow_events.sql` had never been applied to the production database**, despite
+    `plan.md` recording both as shipped on 2026-07-28 — `cameras.deleted_at` didn't exist, so every
+    query filtering on it (including the pre-existing `GetCamera`/`ListCameras` used by the
+    edge-relayed capture flow, not just the new endpoint) would have failed the moment it was ever
+    exercised; `workflow_events` didn't exist at all, so the whole Event pipeline was non-functional
+    in prod regardless of any code being "shipped." Applied both migrations (additive,
+    `IF NOT EXISTS`-guarded) directly to `192.168.89.11`; confirmed the column and table now exist.
+    **Follow-up worth doing:** audit whether any other "Recently Shipped" migration between the ones
+    verified here was similarly never applied — this was only caught because live traffic hit an
+    untested code path.
+- **Camera de-duplication (same day).** User reported the fleet UI showing 207 `cam1`-family rows
+  for what should be 2 distinct cameras — root cause: `(edge_id, camera_key)` was never enforced
+  unique, so repeated/racing heartbeats each inserted a new row instead of updating the existing one.
+  Fixed in a new migration (originally authored as `022_unique_edge_camera_key.sql`, **renumbered to
+  `023`** here since `022` was already claimed by `022_capture_requests_direct.sql` above and already
+  applied to prod — always check the existing `migrations/` directory for the next free number before
+  naming a new one): keeps the newest row per `(edge_id, camera_key)` by `updated_at`/`created_at`,
+  soft-deletes the rest, then adds `cameras_edge_camera_key_active_uq` (partial unique index on
+  `deleted_at IS NULL`) so it can't recur. No backend Go code changed alongside it (the dedup fix was
+  purely additive SQL; frontend-side dedup/selector fixes were out of this repo's scope). Applied to
+  `192.168.89.11`: `UPDATE 205` (207 → 2 active rows, matching the reported count exactly), unique
+  index created; verified `cam1`/`cam2` each show exactly 1 active row post-migration. No
+  redeploy needed — DB-only fix, `ai-service` binary unchanged.
+- **Full migration audit (same day, follow-up from the 019/020 gap above).** Dumped every table,
+  column, and index actually present on `192.168.89.11` and diffed it against every `CREATE
+  TABLE`/`ALTER TABLE ADD COLUMN`/`CREATE INDEX` statement across all 24 migration files (001–023).
+  Found **4 more real gaps**, all silently missing since whenever they were authored, all additive
+  and safe to apply cold:
+  - `projects.reject_reason` column — entirely missing (`004_reject_reason.sql` never ran).
+  - `idx_edges_device_type` index — missing (`002_edge_device_type.sql`'s `ADD COLUMN` had
+    apparently been applied via a different, undocumented path — the column existed — but its
+    accompanying index never ran).
+  - `idx_projects_department` index — same pattern: `projects.department` existed, the index from
+    `003_project_department_rbac.sql` didn't.
+  - `idx_workflows_one_active_per_project` — a **unique** partial index from
+    `006_workflows_single_per_project.sql` meant to prevent the Process-Flow-diagram
+    `GetOrCreate` race from ever producing duplicate active workflows per project. Checked for
+    existing violations before applying (`SELECT project_id, count(*) ... GROUP BY ... HAVING
+    count(*) > 1` on non-archived workflows) — zero found, so this applied cleanly with no dedup
+    step needed (unlike the camera case above).
+  All 4 applied directly to `192.168.89.11` (`IF NOT EXISTS`/`ADD COLUMN IF NOT EXISTS` guards, so
+  the two "column already existed" ones no-opped on the column and only added the missing index).
+  Re-ran the full table/column/index diff after: **zero real gaps remain** — the only entries the
+  diff still flags (`idx_workflows_project_id`, `idx_workflows_status`,
+  `idx_workflow_versions_workflow_id`) are from `001_init.sql`'s original `workflows`/
+  `workflow_versions` definitions, which `015_python_workflow.sql` superseded with a different
+  table shape and equivalent indexes under new names (`idx_workflows_project`,
+  `idx_workflow_versions_workflow`, both confirmed present) — false positives, not a gap.
+  **Root cause note:** the pattern across all 6 gaps found today (019, 020, 004, 002's index, 003's
+  index, 006) is that this database's real migration history diverged from the `migrations/`
+  directory at some point — likely someone applied equivalent hand-written SQL directly instead of
+  running the numbered files verbatim (the duplicate `002_*`/`003_*` filenames and `003_fix_schema.sql`
+  reading like a manual patch are consistent with that). No further action identified beyond what's
+  fixed here; if new drift is suspected in the future, repeat this dump-and-diff rather than assuming
+  `plan.md`'s "Recently Shipped" notes reflect production reality.
+- **Fixed a 500 on malformed capture-request IDs (same day).** User reported
+  `GET .../capture-requests/undefined` (the frontend sending the literal string `"undefined"`, not a
+  real ID — a frontend bug on its own, out of this repo's scope, but the backend's reaction to it was
+  the real defect) returning 500. Root cause: `id` is a raw path param passed straight into a
+  `uuid`-typed `WHERE id=$1` clause; Postgres rejects a non-UUID string with error `22P02`
+  (`invalid_text_representation`), a different error than `sql.ErrNoRows`, so `handleNotFound` let it
+  through as a real error → generic 500 instead of 404. Fixed at two layers: (1)
+  `internal/repository/helpers.go`'s `handleNotFound` now also treats Postgres `22P02` as "not
+  found" — a systemic fix covering every repo method that filters by a UUID column (`GetCameraByID`,
+  `GetDatasetByID`, `GetImageByID`, capture's `GetByID`, etc.), not just this one endpoint; (2)
+  `capture.UseCase.GetForBrowser` additionally validates the ID with `uuid.Parse` before ever
+  querying, short-circuiting to `ErrNotFound` (belt-and-suspenders, avoids a wasted DB round-trip for
+  a value that's obviously not a UUID). Added `TestGetForBrowser_RejectsMalformedID` (covers
+  `"undefined"`, `"null"`, `""`, `"not-a-uuid"`) as a regression guard. Rebuilt, redeployed to
+  `192.168.89.10`; `go build`/`go vet`/`go test ./...` green throughout.
+- **Edge-camera Live Preview (§7.1) — AI Service + Edge Agent implemented (same day).** User wrote
+  the full implementation handoff directly into §7.1 (API contracts, transport choice, file list, env
+  vars, deploy order) and asked for it to be executed. Scoped to AI Service + Edge Agent only per
+  explicit confirmation — the Frontend section of §7.1 is not started (a `EdgeCameraCapture.tsx`
+  refactor was already in progress in a separate, unrelated working-tree change at the time, so
+  frontend work was deliberately left alone rather than risking a collision).
+  - **Design decision (not explicit in the handoff, resolved here):** `LiveSession`/`LiveFrame` live
+    entirely in a new `internal/hub/live_preview_hub.go` — no Postgres table at all, unlike
+    `capture_requests`. The handoff's own wording ("AI Service retains only the latest frame in
+    memory", "a backend restart ends sessions") made this the only sound reading, but it's a
+    deliberate deviation from every prior feature in this workspace (`capture_requests`,
+    `direct_cameras` before it was removed) which were all Postgres-backed — flagging in case that
+    assumption was wrong.
+  - `internal/domain/live_preview.go`: `LiveSession` (status pending/active/failed/stopped/expired,
+    idle + hard expiry deadlines) and `LiveFrame`, shared vocabulary between hub/usecase/handler.
+  - `internal/hub/live_preview_hub.go`: session map + latest-frame buffer + two independent
+    long-poll notification directions (Edge-work via `SubscribeEdge`/`ClaimNextForEdge`, browser-frame
+    via `SubscribeFrame`/`PushFrame`), one-active-session-per-camera and per-Edge concurrency caps,
+    and a `Sweep`/`RunSweeper` TTL reaper — mirrors `CaptureHub`'s wake-signal pattern but is the sole
+    data store (CaptureHub is a pure signal backed by Postgres).
+  - `internal/usecase/livepreview`: `Create`/`GetForBrowser`/`GetFrame` (long-poll on sequence
+    number)/`Stop` (idempotent)/`LongPollForEdge`/`SetEdgeState`/`PushFrame`, all against a small local
+    `hub` interface (same testability pattern as `internal/usecase/capture`).
+  - `internal/handler/http/live_preview_handler.go`: huma routes for
+    create/get/stop (`POST|GET|DELETE /v1/projects/{project_key}/live-sessions...`); a raw-chi route
+    for `GET .../live-sessions/{id}/frame?after={sequence}` (binary `image/jpeg` + `X-Frame-Sequence`
+    header — same rationale as `media_handler.go`'s `streamImage` for why this one isn't huma-JSON);
+    raw-chi Edge routes for poll/state/frame-upload. Chose to return a `{"continue":bool}` flag from
+    the frame-upload response (one of the handoff's two suggested cancellation mechanisms) instead of
+    a separate Edge poll route, since it needs no new endpoint and piggybacks on a call the Edge is
+    already making every frame.
+  - Wired in `cmd/api/main.go` with all six suggested env vars
+    (`LIVE_PREVIEW_FPS/MAX_WIDTH/MAX_FRAME_BYTES/IDLE_SECONDS/MAX_SESSION_SECONDS/LONGPOLL_SECONDS`)
+    plus one not in the handoff, `LIVE_PREVIEW_MAX_SESSIONS_PER_EDGE` (default 1) — added for the
+    per-Edge concurrency cap the hub enforces, matching the Edge Agent's own "suggested 1 on Jetson"
+    concurrency limit on the other side of the same constraint.
+  - Edge Agent: `client.go` gained `PollLiveSession`/`PostLiveSessionState`/`PostLiveSessionFrame`;
+    new `live_preview.go` (`RunLivePreviewPoll`, wired into `main.go` alongside `RunCapturePoll`) runs
+    one persistent `ffmpeg -f mjpeg` process per session (TCP transport, `fps`/`scale`/`-q:v` driven by
+    the config the Edge receives when it claims a session), a hand-rolled JPEG SOI/EOI scanner
+    (`readMJPEGFrames`) with a bounded buffer so a stream that never produces an EOI can't grow memory
+    unbounded, and latest-frame-wins dropping (`pushLatestFrame`) so a slow uploader doesn't queue
+    stale frames behind ffmpeg's stdout pipe. FFmpeg is tied to the session's cancellable context; a
+    20-minute hard local safety-net timeout backstops the backend's own expiry in case a
+    disconnect/restart is ever missed. Never captures/logs ffmpeg stderr into any error path, so the
+    RTSP URL can't leak through a failure report — same discipline as the existing `CaptureFrame`.
+  - **Verification:** `go build`/`go vet`/`go test ./...` green on both repos. `go test -race
+    ./internal/hub/...` and `go test -race ./...` (edge-agent) both clean — this environment has no
+    local C compiler for `-race` (`CGO_ENABLED=1` needs `gcc`, unavailable here), so both race runs
+    were done inside a throwaway `golang:1.24` Linux container with the repo bind-mounted, not on the
+    host. 25 new tests total: 11 hub tests (one-active-per-camera, per-Edge cap, claim-once,
+    terminal-transition rejection, push/get frame, terminal-frame rejection, subscribe/notify, sweep
+    expiry+slot-release, and a multi-goroutine producer/consumer/edge-poller stress test) + 13 usecase
+    tests (disabled camera, wrong project, unknown ID, wrong Edge for both frame-push and state-report,
+    oversized frame, bad content-type, valid frame accepted, sequence-ordering semantics of
+    `after=`, lazy expiry, idempotent stop, immediate claim, poll timeout) + 8 edge-agent tests
+    (multi-frame extraction, garbage-between-frames resync, oversized-frame drop-and-resync,
+    early-stop callback, context-cancellation, latest-frame-wins dropping, ffmpeg arg construction,
+    camera lookup). Rebuilt the local Docker stack twice (once after wiring the handler, once — not
+    needed again since no further AI Service changes followed) and confirmed clean startup with no
+    huma schema-collision panic (the exact bug class hit earlier this session with `capture_handler.go`)
+    plus all three browser-facing routes present in `/openapi.yaml`.
+  - **Known limitations / not done at the time:** Frontend was out of scope per explicit user
+    confirmation in this step — see the following Change Log entry for its delivery later the same
+    day. Not deployed to any environment (local build/test verification only — no Jetson hardware
+    test of the actual FFmpeg MJPEG pipeline, no live end-to-end browser↔backend↔Edge run). The
+    acceptance checks listed in §7.1 that require a real camera/Edge/browser
+    (motion-within-3-seconds, Stop-kills-ffmpeg-within-3-seconds, actual unauthorized-access attempts
+    over the network) are unverified — only the logic they depend on has unit coverage.
+    `LivePreviewHub` is single-instance-only by construction (no Postgres backing at all, stronger
+    than `CaptureHub`'s "latency-only" replica caveat — a second `ai-service` replica would not share
+    sessions at all).
+- **Edge-camera Live Preview (§7.1) — Frontend delivered (same day, follow-up to the entry above).**
+  User confirmed the in-progress, uncommitted edits to `EdgeCameraCapture.tsx`/`AddMediaDialog.tsx`/
+  `DatasetsTab.tsx`/`EdgeTab.tsx` seen earlier were finished/paused and safe to build on top of.
+  - New `lib/cameraCaptureApi.ts`: typed API module per CLAUDE.md's API-layer rules, covering both
+    the existing one-shot capture-requests flow (moved out of `EdgeCameraCapture.tsx`, previously
+    inlined `aiFetch` calls) and the new live-session flow. `{data: ...}` envelope unwrapping and
+    `CameraCaptureApiError` conversion follow `workflowApi.ts`'s established `request<T>` pattern.
+    The frame endpoint (`getLiveFrame`) is handled separately from `request<T>` since it returns raw
+    `image/jpeg` (or 204) with an `X-Frame-Sequence`/`X-Session-Status` header, not a JSON envelope.
+  - `lib/aiAuth.ts`: `aiFetch` gained an optional `signal?: AbortSignal` passthrough (additive,
+    non-breaking) — needed so the frame long-poll loop can be cancelled immediately on Stop/camera
+    change/unmount instead of waiting out an in-flight ~15s server-side long-poll.
+  - `EdgeCameraCapture.tsx` refactored: `<img>` preview fed by successive `aiFetch`-authenticated
+    frame fetches converted to revocable `blob:` object URLs (old URL always revoked before the new
+    one is assigned, and on every cleanup path). States implemented: `connecting` (spinner, no frame
+    yet) → `live` (frame showing) → `reconnecting` (small overlay badge on top of the last-good frame
+    after a transient poll error) → `stopped` / `error` (terminal, shown as placeholder text/banner).
+    Buttons: **Start Live** / **Stop** (toggled by state) and **Capture to Dataset** — the latter is
+    untouched in behavior (still the one-shot `dataset_capture` request) and was verified to remain
+    independent of live-session state (different backend session entirely). A `useEffect` cleanup
+    keyed on `cameraId` calls the same stop path on camera change as on unmount, satisfying "reset
+    session when camera selection changes." JWT never appears in a query string or `<img src>` — every
+    frame is fetched via `aiFetch` (Authorization header) and only the resulting Blob becomes the
+    `<img>` source.
+  - Start Live is disabled when no camera is selected or the selected camera's heartbeat-reported
+    `status === 'no_signal'`.
+  - Legacy direct-RTSP proxy UI: already dead-code-gated behind `{false && ...}` in
+    `AddMediaDialog.tsx` from prior work — confirmed still unreachable, left as-is (matches §7.1's
+    "remove/keep unreachable" either-or wording).
+  - **Verification:** `npx tsc --noEmit` — zero new errors; the two pre-existing errors
+    (`useMarkerStatus.ts`, `release/page.tsx`'s chart formatter) are unchanged and untouched by this
+    work. `npm run build` fails at the same pre-existing `useMarkerStatus.ts` error (confirmed via
+    `git diff --stat` that file has zero changes from this work) — full production build could not be
+    verified end-to-end because of that unrelated, already-known blocker, not because of anything
+    added here.
+  - **Known limitations:** no runnable dev-server/browser exercise of the actual Start Live → frame
+    → Stop flow in this session (no live Jetson/camera available) — only static type/build-adjacent
+    checks. `reconnecting` state's 1.5s retry-and-loop has no backoff/attempt cap; a persistently
+    broken session will retry until the backend's own session TTL expires it, not fail fast locally.
+- **Edge-camera Live Preview — first real-browser bug found and fixed, AI Service deployed to
+  production (2026-07-29, same day, real end-to-end debugging with the user).** User exercised the
+  actual running dev-server frontend (pointed at the real `192.168.89.15` gateway) and reported two
+  issues in sequence, both root-caused with production log/DB evidence rather than guesswork:
+  - **"RTSP camera dropdown is empty"** — turned out to be a stale browser bundle, not a real bug:
+    prod DB (`192.168.89.11`) confirmed the project's Edge had exactly 2 active, enabled cameras
+    (post-dedup-migration state), and prod `ai-service` logs confirmed `GET
+    /v1/projects/traffic-stop/edges` and `.../edges/edge` were both returning real 200s with
+    non-trivial payloads (480B/798B) — the data path was healthy end-to-end. Resolved by a hard
+    refresh; not a code change.
+  - **Clicking Start Live → browser console `404 (Not Found)`** — a real gap: the AI Service binary
+    actually running on `192.168.89.10` at the time still predated this session's Live Preview work
+    (which had only been build/test-verified locally, never deployed — recorded as such in the
+    entries above). The frontend was correctly calling `POST
+    /v1/projects/{project_key}/cameras/{camera_id}/live-sessions`, but that route simply didn't
+    exist yet on the deployed backend. Fixed by building and deploying the current `ai-service`
+    image to `192.168.89.10` (no migration needed — this feature has no Postgres table). Confirmed
+    post-deploy: container stable, `/health` 200, and `live-sessions` operations
+    (`create-live-session`, `get-live-session`, `stop-live-session`) present in the live
+    `/openapi.yaml`.
+  - **Still not fully working end-to-end and expected to stay that way until Edge Agent is also
+    deployed:** creating a session will now succeed (no more 404) and poll for status, but every
+    real device on the fleet is still running an Edge Agent binary from before this session's
+    `RunLivePreviewPoll`/`live_preview.go` work — no running Edge will ever claim the session, so
+    Start Live will sit in `pending`/`connecting` until the session's own hard-expiry timeout, not
+    because of a new bug but because the Edge side hasn't been redeployed to any physical device.
+    Edge Agent deployment (building for the target architecture, e.g. Jetson ARM64, and updating the
+    binary on-device) was not performed in this session and needs a separate deploy step before Live
+    Preview can work all the way through.
+- **Edge-camera Live Preview — `create-live-session` panic (`WriteHeader(0)`) found and fixed,
+  redeployed (2026-07-29, later same day).** After the deploy above, clicking Start Live produced a
+  new symptom: browser console showed repeated `GET .../live-sessions/undefined/frame?after=0 404`.
+  Root-caused via prod `ai-service` container logs (`docker logs jmadmin-ai-service-1`), which showed
+  the *actual* `POST .../live-sessions` call returning HTTP status `000` (connection aborted) with a
+  full Go panic: `panic: invalid WriteHeader code 0`, originating from
+  `huma.Register[...].func1 → writeResponseWithPanic → transformAndWrite → chiContext.SetStatus`.
+  - **Root cause:** in huma v2.36.0, when a handler's output struct has a field literally named
+    `Status` of kind `int`, huma uses that field's runtime value verbatim as the HTTP status code —
+    it does **not** fall back to the operation's `DefaultStatus` when the field is left at its zero
+    value, contrary to what was assumed when `CaptureRequestAcceptedOutput`/`LiveSessionAcceptedOutput`
+    were written (confirmed by reading `processOutputType`/`Register` in the vendored huma source).
+    Both `capture_handler.go`'s `acceptedOutput()` and `live_preview_handler.go`'s
+    `createLiveSession()` construct their output struct without ever setting `.Status`, so every call
+    panics attempting `WriteHeader(0)`. The frontend then proceeds past a broken/empty response as if
+    `session.id` existed, producing the literal string `"undefined"` in the next request's URL — same
+    failure shape as the earlier `capture-requests/undefined` bug, but with a different root cause
+    (that one was a Postgres `22P02`-as-500 gap; this one is a huma output-struct contract gap).
+  - **Fix:** explicitly set `Status: http.StatusAccepted` in `acceptedOutput()`
+    (`capture_handler.go`) and `Status: http.StatusCreated` in `createLiveSession()`
+    (`live_preview_handler.go`) — the only two `Status int` output fields in the handler package
+    (confirmed via `grep -n "Status int" internal/handler/http/*.go`), so this fix is exhaustive for
+    the currently known instances of the class. **New discipline going forward: any huma output
+    struct with a `Status int` field must always have it set explicitly by every code path that
+    constructs one — never rely on `DefaultStatus` as an implicit fallback.**
+  - **Verification:** `go build ./...`, `go vet ./...`, `go test ./...` all pass. Rebuilt/pushed/
+    deployed to `192.168.89.10` (`docker compose pull ai-service && up -d --force-recreate
+    ai-service`); confirmed `/health` 200 and container stable post-recreate.
+  - The `undefined`/404 symptom was confirmed gone after this deploy (session IDs are now real
+    UUIDs), but a **new** symptom appeared immediately after: the browser showed an endless
+    "connecting" spinner with no console errors, and prod `ai-service` logs showed ~60
+    `GET .../live-sessions/{id}/frame` requests completing in ~400µs each within about one second
+    (should be an ~18s long-poll each) — a hot loop, not the intended slow poll.
+- **Edge-camera Live Preview — frame long-poll hot-loop found and fixed, redeployed (2026-07-29,
+  same day, third fix in this chain).** Root-caused by first proving the Go long-poll logic itself
+  was correct (a standalone repro calling `livepreview.UseCase.GetFrame` directly against the real
+  `hub.LivePreviewHub` blocked the full 18s as designed), then proving the full HTTP path was also
+  correct in isolation (stood up the local Docker stack, created a real project/edge/camera row,
+  minted a session via `POST .../live-sessions`, and `curl`'d `GET .../frame` directly — it blocked
+  the full 18.0s and returned 204, exactly as intended). Since the server-side logic was proven
+  correct twice over, the remaining difference had to be something only a **browser** (not `curl`)
+  enforces.
+  - **Root cause:** neither the Go CORS middleware (`cmd/api/main.go`) nor the gateway nginx config
+    (`192.168.89.15`) ever set `Access-Control-Expose-Headers`. Custom response headers
+    (`X-Frame-Sequence`, `X-Session-Status`) are invisible to browser JS by default — `curl` sees
+    them fine (not CORS-restricted), but `response.headers.get('X-Session-Status')` in
+    `cameraCaptureApi.ts`'s `getLiveFrame` silently returned `null` in the actual browser even on a
+    terminal (expired/failed/stopped) session. `EdgeCameraCapture.tsx`'s `pollFrames` only stops
+    looping when it reads a terminal `sessionStatus` from that header — since it never could, a
+    session that had already gone terminal (e.g. hit its idle/hard expiry with no Edge ever
+    claiming it) caused the frontend to loop calling the frame endpoint as fast as the JS event loop
+    allowed, forever, with no backoff and no visible error — exactly the "just spins, nothing in the
+    log" symptom reported.
+  - **Fix:** added `w.Header().Set("Access-Control-Expose-Headers", "X-Frame-Sequence,X-Session-Status")`
+    next to the existing CORS headers in `cmd/api/main.go`'s router-level CORS middleware (the only
+    place that sets `Access-Control-*` headers for real GET/POST responses — nginx's `add_header`
+    CORS lines only fire on its own short-circuited `OPTIONS` preflight response, never on the
+    proxied GET, so there is no duplicate-header risk from setting this in Go only).
+  - **Verification:** `go build ./...`, `go vet ./...`, `go test ./...` pass. Rebuilt/pushed/
+    deployed to `192.168.89.10`; confirmed live via `curl -D -` against the real gateway
+    (`https://192.168.89.15`) with an `Origin` header set — response now includes
+    `Access-Control-Expose-Headers: X-Frame-Sequence,X-Session-Status`.
+  - Also confirmed via the local Docker-stack repro that a legitimate (non-hot-looped) frame poll
+    request from `curl` was already timing correctly at 18.0s before this fix — this fix's scope is
+    specifically making the *browser* able to read the two custom headers, not the poll timing.
+- **Edge Agent (with Live Preview) deployed to the real Jetson device (2026-07-29, same day,
+  fourth step in this chain).** The device at `192.168.55.1` (`user-desktop`, aarch64 Jetson,
+  already registered as this project's Edge for `traffic-stop`, systemd-managed
+  `edge-agent.service`, previously running an older binary from before this session's
+  `RunLivePreviewPoll`/`live_preview.go` work — confirmed by its capture-snapshot logs stopping
+  short of ever mentioning live preview) is the one real piece of hardware available for
+  end-to-end verification.
+  - Cross-compiled `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build` (edge-agent is a single-package
+    Go module with no CGO dependencies — confirmed via `go.mod`/imports — so no ARM64 toolchain or
+    cross-container build was needed). `go vet ./...` and `go test ./...` passed first.
+  - Deployed via `scp` to `/tmp` on the device, then `sudo systemctl stop edge-agent`, replaced
+    `/usr/local/bin/edge-agent`, `chmod +x`, `sudo systemctl start edge-agent` — confirmed via
+    `md5sum` match between the local build and the deployed binary, and via
+    `journalctl -u edge-agent` showing a fresh start (`starting edge-agent v1.0.0 ... project=traffic-stop`,
+    `heartbeat every 30s cameras=2`) with the correct existing Edge identity/token (no
+    re-registration needed — `/var/lib/edge-agent/config.json`/`token` were untouched).
+  - Follows the packaging pattern already recorded in `edge-agent/` from an earlier hand-off (a
+    Thai-language note describing a `tar.gz` + `install.sh` one-click setup used for the *first*
+    install) — this update reused the device's existing systemd unit/config in place rather than
+    re-running that installer, since only the binary itself needed to change.
+  - First Start Live click after this deploy confirmed the claim worked (device log:
+    `[live-preview] session ec469019...: streaming camera cam1`), but the browser never showed a
+    picture — investigated next.
+- **Edge-camera Live Preview — ffmpeg silently dropping every frame, found and fixed, redeployed to
+  the Jetson (2026-07-29, same day, fifth and final step in this chain — feature confirmed working
+  end-to-end).** With the Edge successfully claiming sessions, `ai-service` logs showed the browser's
+  frame poll cleanly long-polling and timing out with 204 every ~18s, but **zero**
+  `POST .../live-sessions/{id}/frames` calls ever arrived from the Edge — the ffmpeg process itself
+  never produced output, despite `session ...: streaming camera cam1` having logged successfully
+  (that log line only confirms `ffmpeg.Start()` succeeded, not that any frame was ever read).
+  - **Root cause, confirmed by running the exact `liveFFmpegArgs` command by hand on the Jetson**:
+    this camera's RTSP stream emits non-monotonic/invalid PTS/DTS. ffmpeg's `-vf fps=5,...` filter
+    needs valid input timestamps to decide which frames to keep, so every single frame was silently
+    dropped (`PTS ... invalid dropping`) and the process produced 0 bytes of output over a 6s test —
+    while exiting with status 0, so nothing about it looked like a failure to the Go code watching
+    it. The existing one-shot snapshot capture path (`camera.go`) uses different ffmpeg flags
+    (`-vframes 1`, no `fps` filter) and was never affected, which is why capture-to-dataset had
+    already been working fine on this same camera all session while live preview silently produced
+    nothing.
+  - **Fix:** added `-fflags +genpts -use_wallclock_as_timestamps 1` to `liveFFmpegArgs` in
+    `edge-agent/live_preview.go` — regenerates usable timestamps from wall-clock arrival time.
+    Re-ran the same hand command with the new flags on the Jetson and confirmed real output (42
+    frames / ~6.8 MiB over an 8s test, steady ~5.2fps).
+  - **Verification:** `go build ./...`, `go vet ./...`, `go test ./...` pass (existing
+    `TestLiveFFmpegArgs_ContainsExpectedFlags` still passes — it only asserts specific flags are
+    present, unaffected by the additions). Cross-compiled `GOOS=linux GOARCH=arm64 CGO_ENABLED=0`,
+    redeployed to the Jetson the same way as the prior binary swap (`scp` + `systemctl
+    stop/cp/chmod/start`), `md5sum`-verified.
+  - **Confirmed working end-to-end by the user in the browser** — Start Live now shows a live,
+    updating camera image. Per design (plan.md §7.1), this is a **frame-poll relay**, not a
+    `multipart/x-mixed-replace` MJPEG stream: the Edge decodes persistent ffmpeg output into
+    discrete ~5fps JPEG frames and uploads each one; `ai-service` holds only the single latest frame
+    in memory (no video encoding/buffering); the browser long-polls `GET .../frame?after=N` (≤18s)
+    and swaps a `blob:` object URL per frame. It looks like live video but is architecturally a
+    "give me the next frame" loop, chosen to reuse the existing long-poll/relay pattern without a
+    real streaming/WebSocket path.
+  - **Known follow-up, not fixed this session (minor, non-blocking):** rapid Stop→Start clicks can
+    briefly hit "at max concurrent sessions (1)" on the Edge side, because the Edge's own local
+    semaphore only releases when its current ffmpeg loop notices the next frame-upload response says
+    `continue: false` — there's a short window after a `DELETE` where the hub has already freed its
+    slot but the Edge hasn't yet. Self-resolves within a few seconds; not a data-loss or correctness
+    issue, just a transient rejection a user could see if they click too fast.
+- **Edge Workflow Process Supervisor delivered — Phase 7 item 1 (2026-07-29, same day).** First time
+  a published Workflow actually *runs* anywhere: the Edge Agent now discovers its desired
+  deployments, prepares an isolated Python runtime, assembles and runs the published code via
+  `configure_workflow()`, and reports status back. Implementation plan approved and executed per
+  plan mode; full design rationale is in the approved plan (secrets deferred to Phase 10, `/v1/internal/*`
+  auth gap fixed as part of this work).
+  - **AI Service:** `ListDeploymentsByEdge` repo method; `DeploymentHub` (wake-signal, mirrors
+    `CaptureHub`); usecase additions `ListDesiredForEdge`/`LongPollDeploymentsForEdge`/
+    `GetWorkflowVersionForEdge` (the last authorized as "Edge has a non-removed deployment
+    referencing this version," not a bare ID lookup); every deployment mutation now calls
+    `hub.Notify`. Moved the five `/v1/internal/*` routes to authenticated `/v1/edge/*` (bearer token +
+    ownership checks) and added two new Edge routes: `GET /v1/edge/deployments` (long-poll,
+    cursor-based — see below) and `GET /v1/edge/workflow-versions/{id}`.
+  - **Edge Agent:** new `client.go` methods (`PollDeployments`, `GetWorkflowVersion` — cached
+    forever by version ID since immutable, `PostDeploymentStatus`, runtime-installation methods);
+    `workflow_source.go` (`assembleWorkflowSource` — concatenates enabled `python_main` blocks
+    ordered by `order`; `mergeConfigOverrides`; `buildBootstrapScript` — embeds definition/context as
+    base64 JSON, calls `configure_workflow()` then runs the assembled code); `deployment_supervisor.go`
+    (`RunDeploymentSupervisor` — reconcile loop, runtime prepare via the existing but
+    previously-never-invoked `RuntimeManager.Prepare`, process launch/kill/crash-backoff, status
+    reporting); wired into `main.go`; minimal deployment status added to the local status API.
+  - **Verification:** `go build`/`go vet`/`go test` (including `-race`) clean on both repos. Full
+    manual local end-to-end run (local `docker-compose` `ai-service` + a real local `edge-agent`
+    binary against a real Python venv): published a trivial Workflow, created a deployment, confirmed
+    `pending → deploying → starting → running → stopped` on a clean 30s exit, confirmed explicit
+    Stop kills the process within ~4s, confirmed killing the process externally is detected and
+    triggers an automatic restart.
+  - **Six real, previously-hidden bugs found and fixed during that verification** (none were part of
+    the original plan — all surfaced only by actually running the feature end-to-end, not by
+    `go test` alone):
+    1. **`workflow_versions.runtime_hash VARCHAR(64)` too narrow** — `CreateRuntimeLock`
+       (`workflow_runtime.go`) always produces a `"sha256:"`-prefixed 71-character value; every
+       workflow publish with a resolved runtime lock had been failing with a raw Postgres "value too
+       long" 500 **since that column was first added** — nobody could ever successfully publish a
+       Workflow version in this environment before now. Fixed via `migrations/024_widen_runtime_hash.sql`
+       (widens both `workflow_versions.runtime_hash` and `workflow_runtime_artifacts.runtime_hash` to
+       `TEXT`, matching `workflow_runtimes.runtime_hash` which was already `TEXT`).
+    2. **`GetWorkflowVersionByID`/`GetDeployment` used `SELECT *`** — both tables have columns
+       (`runtime_lock_json`/`runtime_hash`/`runtime_status`; `install_progress`/`install_message`)
+       that `domain.WorkflowVersion`/`domain.WorkflowDeployment` have no matching fields for, so
+       sqlx's `GetContext` failed every call with a "missing destination name" scan error — silently
+       surfaced as a generic error the callers mapped to 404, masking the real cause. Fixed by using
+       explicit column lists (matching the pattern already used by `ListDeployments`/
+       `ListDeploymentsByEdge`), and `GetWorkflowVersionByID` now actually selects the runtime-lock
+       columns it needs for this feature (its only prior caller, the event usecase, never needed
+       them, so the gap went unnoticed until now).
+    3. **Hub `Unsubscribe` race** (`capture_hub.go`, `deployment_hub.go`, and
+       `live_preview_hub.go`'s `UnsubscribeFrame`/`UnsubscribeEdge`) — `Notify`/`notifyFrameSubs`
+       copy the subscriber list and send *outside* the lock, so a concurrent `Unsubscribe` closing
+       the same channel could race a send-on-closed-channel panic. Caught by `go test -race` on the
+       new deployment long-poll tests (which exercise faster subscribe/unsubscribe cycles than the
+       existing capture/live-preview tests happened to). Fixed by no longer closing these channels in
+       `Unsubscribe` at all — every consumer receives via a single `select`, never `range`, so an
+       unclosed, dropped channel is safe; this is a real, previously-latent bug in the *existing*
+       `CaptureHub` too, not just the new `DeploymentHub`. (Left `job_hub.go`'s `Unsubscribe`
+       untouched — its WebSocket consumer genuinely relies on the close-driven `ok` check to
+       terminate a `for`-loop, a different consumer pattern.)
+    4. **Long-poll cursor design, iterated twice live:** the first version compared the post-wait
+       snapshot against one captured *before* waiting, which made a deployment that already existed
+       before the poll started invisible until the full 18s timeout. The fix for that (return
+       immediately whenever the list is non-empty) was itself wrong: once a deployment is
+       long-running (the common case), its mere presence made every poll resolve instantly forever —
+       a slow-motion version of the exact hot-loop the CORS-header fix eliminated on the Live Preview
+       frame-poll path earlier this session. Final design: `GET /v1/edge/deployments?since=<cursor>`,
+       an opaque SHA-256 fingerprint of the snapshot (id/status/both revisions per deployment) —
+       exactly generalizing the frame-poll's `after=N` cursor from a single sequence number to a
+       whole-list fingerprint. Returns instantly when `since` doesn't match current truth (including
+       the very first call), blocks (hub-notified, 18s ceiling) otherwise.
+    5. **`deploymentShouldRun` was missing `"starting"`** — `startDeployment` reports status
+       `"starting"` right before `cmd.Start()`; the very next reconcile pass (woken almost instantly
+       by that same status report, per the cursor design above) read `"starting"` back, didn't
+       recognize it as should-run, and stopped the process it had just launched — confirmed live via
+       temporary debug logging: `"process started (pid X)"` was reliably followed by
+       `"launch_failed: context canceled"` for a second, duplicate attempt a moment later. Fixed by
+       adding `starting`/`building_runtime`/`downloading`/`installing` to the should-run set.
+    6. **Desired-status and this-edge's-own-observed-status share one DB column** — there's no
+       separate column, so the instant a crash is reported as `"failed"`, the *next* poll's desired
+       state also reads `"failed"`, which is correctly not should-run — permanently preventing
+       `scheduleRestartOrDrop`'s own backoff-retry from ever getting a chance to fire (its own status
+       report defeated it). Fixed with a narrow `retryEligible` exception: a `"failed"` deployment
+       stays eligible to retry only while *this Edge* still holds a live in-memory entry for it (i.e.
+       it was this Edge's own crash, not a hard stop from the browser or a deployment it never
+       attempted). A deployment with no local entry stays exactly what `"failed"` means: not
+       auto-resurrected.
+  - **Known limitation, not fixed this session:** crash-backoff-restart timing is bounded by the
+    poll's own ~18s ceiling rather than the intended fast exponential schedule (2s, 4s, 8s...) — once
+    the crash is reported, nothing server-side changes again to wake the long-poll early at the
+    2-second mark, so the retry effectively waits out the full poll deadline instead. The deployment
+    *does* still restart automatically with no external intervention (confirmed live), just slower
+    than designed. A local ticker inside `RunDeploymentSupervisor` (independent of the server
+    long-poll) would tighten this — left for Phase 7's "restart policy + crash backoff" Next item,
+    since this increment's scope was "make it run and recover automatically at all," not tune retry
+    latency.
+  - **Also flagged, not fixed (pre-existing, unrelated to this change):** a `-race` failure in
+    `internal/usecase/capture`'s `TestCreateDirect_FulfillsAsyncAndFailsClosed` (confirmed via `git
+    diff` to be untouched this session); `SELECT *` on `workflow_runtime_sessions`,
+    `workflow_executions`, `workflow_runtimes`, and `workflow_runtime_installations` in
+    `postgres_workflow.go` — the same shape of risk as bug #2 above, but not exercised by this
+    feature's code path, so not confirmed broken.
+  - **Not yet done** (Phase 7's remaining "Next" items, unaffected by this delivery): full
+    crash-survival of local supervisor state across an Edge process restart (re-discovers from the
+    backend on every restart today — acceptable, not seamless resume); resource limits; the secret
+    vault (Phase 10); real functional verification of HTTP/MQTT/Storage/Database Tools beyond "runs
+    without crashing"; Interactive Sessions (Phase 8); tighter crash-backoff timing (see above).
+- **Deployment Model Download + Revision Reconcile delivered — Phase 7 gap items #1 and #4
+  (2026-07-29, same day).** Closes two gaps flagged right after the process-supervisor delivery
+  above: (1) the supervisor ran Python code but never downloaded the specific model artifact a
+  deployment's `ModelVersionID` points to, so `ModelTool.predict()` silently fell back to a generic
+  Ultralytics built-in instead of the project's trained model; (2) `deployed_revision` never got
+  written back, so a browser operator had no way to tell whether an Upgrade/Start had actually
+  converged on the Edge. Implementation plan approved and executed per plan mode.
+  - **AI Service:** `ReportDeploymentProgress` (repo/usecase/handler) gained an optional
+    `deployedRevision *int`, `COALESCE`d into `deployed_revision` — only the Edge's `"running"`
+    report ever sends a non-nil value (the moment it has actually converged on that revision). New
+    Edge route `GET /v1/edge/deployments/{deployment_id}/model` (bearer-token + ownership-checked,
+    same pattern as the other `/v1/edge/deployments/*` routes): 404 if the deployment has no
+    `ModelVersionID`, otherwise resolves via the existing `modelUC.GetModelVersion` and returns a
+    presigned-style URL built the same way `EdgeHandler.heartbeat`'s existing project-wide model
+    delivery already does (reused `domain.ModelDownloadInfo`, no new type). `NewWorkflowHandler` now
+    takes `modelUC`/`s3`/`bucket`, mirroring `NewEdgeHandler`'s existing constructor shape.
+  - **Edge Agent:** `client.go` gained `GetDeploymentModel` (treats 404 as a normal "no model
+    referenced" outcome, not an error) and `PostDeploymentStatus` gained the `deployedRevision`
+    param; `deployment_model.go` (new) — `syncDeploymentModel` downloads into a **per-deployment**
+    directory (`RuntimeDir/deployments/{id}/model/`), deliberately separate from the existing
+    project-wide heartbeat model mechanism's shared `ModelDir/current` symlink (`model_sync.go`,
+    untouched) so a Workflow deployment never fights that symlink with whatever else uses it; reuses
+    `model_sync.go`'s existing `download()` helper rather than duplicating it. `workflow_source.go`
+    gained `injectModelKeyIfUnset` — points a Model Tool node's `model_key` at the downloaded local
+    path, but only when the Workflow author left it empty (never overrides an explicit path or
+    Ultralytics built-in name like `"yolov8n.pt"` the author configured deliberately).
+    `deployment_supervisor.go` wires both in: model sync runs after runtime `Prepare` succeeds and
+    before writing the bootstrap script (skipped entirely, no-op, when `ModelVersionID` is nil — the
+    common case); `report("running", ...)` now passes `&d.DesiredRevision` as the converged
+    revision, every earlier status report in the pipeline keeps passing `nil`. Also had to fix
+    `c.get()` (`client.go`) to return `*HTTPError` instead of a plain `fmt.Errorf` — it was the only
+    one of the file's three request helpers (`post`/`postMultipart`/`get`) not returning a typed
+    error, which `GetDeploymentModel`'s 404-is-not-an-error handling needed to detect reliably; no
+    existing caller of `get()` type-asserted on its error, so this was a safe, backward-compatible
+    fix, not a breaking change.
+  - **Verification:** `go build`/`go vet`/`go test` (+ `-race`) clean on both repos, including new
+    unit tests for the `deployed_revision` `COALESCE` behavior, `syncDeploymentModel` (nil-is-noop,
+    downloads via a real `httptest.Server`, skips a redundant re-download, propagates failures,
+    picks `.onnx` for `device_type=mobile`), and `injectModelKeyIfUnset` (sets when author left it
+    empty, never overrides an explicit value, no-ops when there's no model). Full manual local
+    end-to-end (same harness as the process-supervisor delivery): uploaded a real file to local
+    MinIO, inserted a `model_versions` row, pointed a deployment's `ModelVersionID` at it — confirmed
+    the Edge downloaded it into the per-deployment path (not the shared `models/current.pt`, which
+    the pre-existing project-wide heartbeat mechanism also correctly still populated independently,
+    proving the two paths coexist without conflict), confirmed `deployed_revision` reached `1`
+    matching `desired_revision` once status hit `running`, and confirmed clearing `ModelVersionID`
+    back to nil on the same deployment made the model-sync step a true no-op (no `model/`
+    subdirectory created at all) — the no-model regression case from the prior increment still
+    works identically.
+  - **Not yet done:** bumping `desired_revision` alone (via Upgrade) on an already-`running`
+    deployment does not currently trigger a restart to pick up the new revision — the reconcile loop
+    only decides to (re)launch based on status transitions (not yet tracked, or crashed-and-past-backoff),
+    not on a revision-number mismatch against an already-tracked, still-running process. This is a
+    distinct "upgrade-in-place" feature, not part of what "revision reconcile" (item #4) was scoped
+    to mean here (reporting convergence), and stays on Phase 7's "Next" list alongside upgrade/rollback.
+- **Upgrade-in-place restart + tighter crash-backoff timing delivered (2026-07-29, same day).**
+  Closes both gaps flagged immediately above. Entirely contained in `edge-agent` (`client.go`,
+  `deployment_supervisor.go`) — no ai-service changes needed, since `desired_revision` was already
+  exposed on `DeploymentDTO` and the existing cursor-based `PollDeployments`/`reconcile` design
+  (delivered with the process supervisor) already reacts fast to any real server-side change.
+  - **Upgrade-in-place:** `deploymentProc` gained `runningRevision int` (set alongside the existing
+    `report("running", ...)` call that already computes `&d.DesiredRevision`) and `upgrading bool`.
+    A new pure function `needsUpgradeRestart(p *deploymentProc, desiredRevision int) bool` — gated on
+    `status == "running"` specifically so an Upgrade bumped mid-launch never interrupts that launch —
+    is checked in `reconcile()`'s existing per-deployment loop; on a mismatch it cancels the process
+    with `upgrading = true` (not `stopping`). `startDeployment`'s exit handler checks `upgrading`
+    *before* the existing `intentional`/crash branches and, when true, skips every status report
+    entirely and just removes the entry — `UpgradeDeployment` (ai-service) never touches the
+    `status` column, so there is nothing to reconcile it to, and reporting `"stopped"`/`"failed"`
+    here would have made the very next poll's desired status look should-not-run and stranded the
+    upgrade half-finished (the same status-field-conflation trap `retryEligible` already works
+    around for crash restarts — documented in both places now). The next reconcile pass (already
+    running, no extra wake needed) sees the ID as no-longer-alive and relaunches fresh against the
+    new revision/definition/config through the ordinary start-loop path.
+  - **Tighter crash-backoff timing:** the long-poll only wakes early on a *server-side* change, so a
+    purely local condition — a computed backoff window elapsing — went unnoticed until the poll's own
+    ~18s deadline, since nothing remote changes again once a crash is already reported. Added one
+    more goroutine in `RunDeploymentSupervisor`: a 1s `time.Ticker` that re-runs `reconcile` against
+    whatever desired-state snapshot was last cached (`DeploymentSupervisor.desired`, behind its own
+    small mutex), independent of whether the network poll is currently blocked. `reconcile` already
+    only touches shared state under `s.mu`, so calling it concurrently from both this ticker and the
+    poll loop needed no new locking — confirmed via `-race`.
+  - **Verification:** `go build`/`go vet`/`go test` (+ `-race -count=5`, given this change is
+    specifically about concurrency) clean. New unit tests: `TestNeedsUpgradeRestart` (table-driven —
+    running+mismatch fires, matching revision doesn't, mid-launch statuses are never interrupted,
+    already-stopping/already-upgrading don't re-fire) and a decision-logic replica confirming an
+    upgrading exit reports nothing. Full manual local end-to-end (same harness as the prior two
+    deliveries): started the trivial 30s Workflow, called `POST .../upgrade` mid-run — confirmed the
+    old process was killed and a new one launched with **no visible `stopped`/`failed` status flip**
+    in between, confirmed `deployed_revision` caught up to the bumped `desired_revision` once the new
+    process reported `running`. Separately, killed a running process externally and timed the
+    restart precisely via log timestamps: crash at `17:01:35`, relaunch at `17:01:37` — **exactly the
+    intended 2s first-backoff window**, versus up to ~18s before this fix.
+  - **Not yet done:** subsequent backoff attempts (4s, 8s, 16s, 30s-capped) were not individually
+    re-timed this session — only the first 2s window was directly measured — though
+    `scheduleRestartOrDrop`'s existing backoff-computation logic (unit-tested previously) is
+    unchanged, only *how promptly it gets checked* changed. Rollback (reverting to a previous
+    version on repeated upgrade failure) is still not implemented — stays on Phase 7's "Next" list.
+- **First live proof that a deployed Workflow's `tools.event.emit()` reaches ingestion — and one
+  more real bug found and fixed (2026-07-29, same day).** Phase 13.2 (Edge Delivery) had been marked
+  ✅ based on code inspection (`configure_workflow` visibly wires the right context fields), but
+  nothing had ever actually run a published Workflow with a real Event Output node until now.
+  - Published a version with a `python_main` block calling `tools.event.emit('event_1', {...})` in a
+    loop alongside an `event`-type node (`event_type: "test.tick"`, `persistence_mode:
+    "full_payload"`), deployed it through the process supervisor, and watched the durable spool
+    (`edge-agent/event_spool.go`) dispatch to `POST /v1/edge/events` — every attempt came back **403
+    "event does not belong to authenticated edge"**.
+  - **Root cause:** `deployment_supervisor.go`'s bootstrap-context construction (added in the
+    process-supervisor delivery) passed `cfg.ProjectKey`/`cfg.EdgeKey` — this device's own
+    human-readable config keys (`"repro"`, `"edge1"`) — as `project_id`/`edge_id` in the context
+    handed to `configure_workflow()`. `EventTool.emit` embeds those verbatim into the envelope, and
+    `eventuc.Ingest` (ai-service) authorizes by comparing `envelope.EdgeID` **directly** against the
+    authenticated Edge's database UUID (`internal/usecase/event/usecase.go`) — a human key can never
+    match a UUID, so every single emit was rejected. This is exactly the kind of gap unit tests
+    couldn't catch (`buildBootstrapScript`'s own tests only verify it faithfully embeds whatever
+    context map it's given — the bug was in what the *caller* supplied, not that function).
+  - **Fix:** added `ProjectID`/`EdgeID` to edge-agent's `DeploymentDTO` (`client.go`) — ai-service's
+    `GET /v1/edge/deployments` already sends both (the domain struct always had them, just
+    unmapped/discarded on the Edge side) — and extracted the context-building into a new
+    `deploymentEventContext(d DeploymentDTO) map[string]string` (`deployment_supervisor.go`) that
+    uses `d.ProjectID`/`d.EdgeID` instead.
+  - **Verification:** `go build`/`go vet`/`go test` (+ `-race`) clean; new regression test
+    `TestDeploymentEventContext_UsesRealUUIDsNotConfigKeys`. Re-ran the exact same live scenario
+    end-to-end: all 5 emitted events reached `GET /v1/projects/repro/events` with correct
+    `project_id`/`edge_id`/`deployment_id`/`workflow_version_id`, correct `source.node_id`/`tool_key`,
+    and full `payload` retained per the published `full_payload` contract. Phase 13.2's "auto-bind"
+    checkbox is now backed by an actual live proof, not just a code-reading inference.
+  - **Not yet done:** only `full_payload` was exercised; `none` (no retained payload) and
+    `aggregate_only` (not yet implemented anywhere) remain unverified against a real deployed
+    Workflow. Phase 13.1's dead-letter path and schema catalog are still open, as before.
+- **Event schema catalog + field-discovery API delivered — Phase 13.1's last two open items
+  (2026-07-29, same day).** Answers "what Event types exist in this project, and what fields does
+  each one have?" without the caller needing to know internal Workflow node IDs/tool keys.
+  **Scope decision:** the catalog is derived from Events that have **actually been ingested**
+  (`GROUP BY event_type, schema_version, workflow_version_id` over `workflow_events`), not from
+  scanning every published version for `event`-type nodes — a declared-but-never-emitted Event type
+  would be a discoverable dead end otherwise, defeating the point of field discovery for someone
+  about to build a query.
+  - New repo method `ListEventTypeSummaries` (one grouped query); new domain types
+    `EventTypeSummary`/`EventField`. Generalized the private `eventContract(definition, toolKey)`
+    (used during ingestion) into a shared `findEventNode` scan, adding `eventContractByType(definition,
+    eventType, schemaVersion)` for the catalog's lookup path (which has no tool_key to go on). New
+    `eventFieldsFromSchema` flattens JSON Schema's flat `properties`/`required` (the only shape Event
+    Output authoring produces — matches `validatePayload`'s own assumption) into discoverable
+    `[]EventField`. New usecase methods `ListEventTypeCatalog(ctx, projectID)` and
+    `DiscoverFields(ctx, projectID, eventType, schemaVersion)` (a thin single-type read for callers
+    that don't need the full catalog, e.g. a future query builder validating one field name).
+  - New routes: `GET /v1/projects/{project_key}/events/catalog` (`list-event-catalog`) and
+    `GET /v1/projects/{project_key}/events/catalog/{event_type}/fields?schema_version=N`
+    (`discover-event-fields`), both `requireAuth`, same project-scoping pattern as the existing
+    `list-project-events`.
+  - **Another huma schema-collision panic caught before it could ship** (same known bug class from
+    earlier this session): `DiscoverEventFieldsOutput.Body.Data` was initially an anonymous inline
+    struct, which got the synthesized name `"DataStruct"` and collided with an unrelated handler's
+    own anonymous `Body.Data` — `panic: duplicate name: DataStruct` at server startup, caught
+    immediately by the standard "rebuild and boot the local stack" verification step, not shipped.
+    Fixed by extracting an explicitly-named `eventFieldsDTO` type — the same discipline already
+    applied to every other DTO this session.
+  - **Verification:** `go build`/`go vet`/`go test` (+ `-race`) clean; new unit tests for
+    `eventContractByType` (finds by type+schema_version, `ErrContractMissing` on mismatch),
+    `eventContract` still finding by `tool_key` (regression guard for the shared-scan refactor),
+    `eventFieldsFromSchema` (required-vs-optional, empty-schema returns empty-not-nil), and
+    `ListEventTypeCatalog`/`DiscoverFields` against a fake repo/reader. Manual local verification
+    reused this session's already-ingested `test.tick` Events (no new deploy needed): the catalog
+    endpoint correctly reported `event_type: "test.tick"`, `count: 5`, and
+    `fields: [{name: "tick", type: "integer"}]` matching the published `output_schema`; the
+    field-discovery endpoint returned the same fields for a known type and a clean `404` for an
+    unknown one.
+  - **Not yet done:** Analytics Query Layer (13.3) and Dashboard Builder (13.4) still don't exist —
+    this catalog is the foundation they need, not those features themselves. No frontend UI consumes
+    this yet (Event History screen, next on the list, is the first candidate).
+
+- **Event History screen (frontend) delivered.** Sixth tab (`Event History`) added to the per-project
+  page (`app/index/ai-initiative/[key]/page.tsx`), alongside Datasets/Labeling/Model/Edge/Workflow,
+  following the same mounted-but-hidden tab-panel convention (`key={projectKey}` forces a clean
+  remount on project switch).
+  - New `EventHistoryTab.tsx` (`app/index/ai-initiative/`): server-driven pagination (MUI
+    `TablePagination` bound to the list endpoint's `total`/`limit`/`offset`, not client-side slicing
+    like `ModelVersionsTab`'s versions grid), an event-type filter `Select` populated from the new
+    catalog endpoint (shows type, schema version, and ingested count per option), and an
+    expandable-row payload viewer (only rendered when a row actually carries a payload — `none`-mode
+    Events have nothing to expand).
+  - `lib/workflowApi.ts` gained `EventField`/`EventCatalogEntry` types and two methods —
+    `getEventCatalog(projectKey)` and `getEventCatalogFields(projectKey, eventType, schemaVersion?)`
+    — both non-paginated single-envelope reads using the existing `request<T>()` helper (not
+    `requestEnvelope`, which is reserved for the paginated list shape already used by `listEvents`).
+  - **Verification:** `npx tsc --noEmit` clean for every file this change touched or added
+    (`lib/workflowApi.ts`, `EventHistoryTab.tsx`, `[key]/page.tsx`) — the two errors `tsc` reports
+    workspace-wide (`app/hooks/useMarkerStatus.ts`, `app/index/release/page.tsx`) are pre-existing,
+    unrelated to this change (confirmed via `git diff`/`git log` showing neither file touched this
+    session or by this change) and also block `npm run build`'s typecheck step workspace-wide.
+    **Not verified in a running browser**: no dev server was up at task start, and starting one hit a
+    pre-existing, unrelated parse error in `app/index/ai-initiative/AddMediaDialog.tsx` (an
+    unbalanced JSX close, already present as an uncommitted modification before this task, not
+    touched by this change) that breaks the same import chain (`AddMediaDialog` → `DatasetsTab` →
+    `[key]/page.tsx`) the new Event History tab now also lives on. Both blockers are pre-existing and
+    out of this task's scope — flagging per the frontend Definition of Done rather than claiming
+    visual verification that didn't happen.
+
+- **Retention cleanup delivered.** `full_payload` Events already carried an `expires_at` (set at
+  ingest as `occurred_at + retention_days`, existing behavior) but nothing ever purged rows past
+  that window — the retained-forever gap this closes.
+  - `EventRepository` (`internal/repository/interfaces.go` + `postgres_event.go`) gained
+    `PurgeExpiredEvents(ctx) (int64, error)`: `DELETE FROM workflow_events WHERE expires_at IS NOT
+    NULL AND expires_at <= NOW()`, using the `idx_workflow_events_expiry` partial index that already
+    existed for exactly this query (migration already had it; nothing new to add there). `none`-mode
+    Events (`expires_at` is always `NULL`) are never touched, matching the existing "never retained
+    a payload" contract.
+  - `event.UseCase` gained `PurgeExpired(ctx)` (thin passthrough) and `RunRetentionSweeper(ctx,
+    interval)` — a ticker-loop background job mirroring the existing `hub.LivePreviewHub.RunSweeper`
+    pattern already used in this codebase (`cmd/api/main.go` already ran that one via
+    `go livePreviewHub.RunSweeper(...)`), so this introduces no new background-job shape, just a
+    second instance of the established one.
+  - Wired in `cmd/api/main.go`: `go eventUC.RunRetentionSweeper(context.Background(),
+    getEnvDuration("EVENT_RETENTION_SWEEP_SECONDS", 1*time.Hour))` — configurable via env var,
+    defaults to hourly.
+  - **Verification:** `go build`/`go vet`/`go test ./...` clean. New unit test
+    `TestPurgeExpired_RemovesOnlyPastRetentionWindow` (fake repo extended with per-event
+    `expires_at` tracking + an overridable clock) proves exactly the expired event is removed and
+    the fresh one survives. **Manual local end-to-end proof**: brought up the local docker-compose
+    stack with `EVENT_RETENTION_SWEEP_SECONDS=5`, inserted a real row directly into `workflow_events`
+    with `expires_at` 10 days in the past (real FK-valid project/version/deployment/edge ids from the
+    seed data), and observed the sweeper's own log line
+    `[event] retention sweep purged 1 expired event(s)` fire on the next 5s tick, with the row
+    confirmed gone from Postgres immediately after.
+  - **Known limitation:** the sweeper is a single in-process ticker with no distributed lock — safe
+    today (one `ai-service` replica) but would double-purge harmlessly (not double-delete, since the
+    `WHERE` clause is idempotent) if ever run with multiple replicas; not a concern until this service
+    is horizontally scaled.
+
+- **`none`-mode persistence live-verified end to end — found and fixed a real ingestion-read bug.**
+  `aggregate_only` is still rejected at authoring time (`validateEventToolConfig` in
+  `workflow_handler.go`, unchanged — reserved for 13.3/13.4), so it isn't buildable yet and wasn't in
+  scope here; only `none` was actually verifiable.
+  - **Bug found:** `domain.WorkflowEvent.Payload` was a plain `json.RawMessage`, which has no
+    `sql.Scanner`. Every event read so far this session used `full_payload` (a non-NULL payload
+    column), so this path was never exercised. The first real `none`-mode Event ever read back
+    (`GET /v1/projects/{key}/events`) hit a NULL `payload` column and failed with
+    `sql: Scan error on column index 12, name "payload": unsupported Scan, storing driver.Value type
+    <nil> into type *json.RawMessage` — a 500 on every list/get call touching a none-mode row, i.e.
+    the entire `none` mode was unusable end-to-end despite ingestion accepting it correctly.
+  - **Fix:** new `domain.NullableJSON` (`internal/domain/event.go`) — a `json.RawMessage`-shaped
+    type implementing `Scan`/`Value`, scanning SQL NULL as a nil payload instead of erroring.
+    `WorkflowEvent.Payload` changed from `json.RawMessage` to `NullableJSON`; the two call sites that
+    constructed/converted it (`event.UseCase.Ingest`, `postgres_event.go`'s insert) updated to match.
+  - **Verification:** `go build`/`go vet`/`go test ./...` clean. New domain-level unit tests
+    (`internal/domain/event_test.go`): scanning `nil` leaves an empty payload, scanning `[]byte`
+    copies (not aliases) the source, scanning an unsupported type errors, `Value()` returns nil for
+    an empty payload. **Manual local end-to-end proof** (the real gap this item existed to close):
+    published a new Workflow version with an Event node configured `persistence_mode: "none"`
+    (`event_type: "test.tick_none"`), deployed it to a real edge-agent process against the local
+    stack (bearer token via `rotate-edge-token`, Python 3.12 venv, `PYTHONPATH` pointed at
+    `python_tools/`), and let it run its `tools.event.emit()` loop for real. All 5 emitted events
+    reached ingestion (`202`) before the fix; `GET .../events` and the schema catalog both 500'd on
+    them — confirming the bug — until the fix was rebuilt into the local stack, after which the same
+    5 events listed correctly with `persistence_mode: "none"`, no `payload` field in the JSON (not
+    `null` — correctly omitted), and `expires_at IS NULL` confirmed directly in Postgres (retention
+    cleanup correctly never touches never-persisted payloads). The schema catalog also correctly
+    listed `test.tick_none` alongside the pre-existing `test.tick` (`full_payload`) entry side by
+    side, proving both modes coexist correctly for the same project.
+  - **Incidental environment note (not a product bug):** hit an unrelated Windows `MAX_PATH` failure
+    (`ensurepip` failing inside a venv created under a ~230-char nested scratchpad path) while setting
+    up this test — worked around by using a short local runtime dir (`C:\eatest\`) for the manual
+    verification only; not a real platform constraint (production Edge deployments don't run from
+    deeply nested temp paths) and required no code change.
+
+### 2026-07-30
+
+- **Product rebranded to TIANYAN.** Replaced the former PMIS SMART AI / EdgeVision product name
+  across user-facing frontend copy, browser metadata, package metadata, workspace/component
+  runbooks, service descriptions, runtime-library branding, seed display data, and release examples.
+  Monitoring browser storage and drag MIME identifiers now use `tianyan-*`; the old PMIS storage key
+  is retained only as a one-time compatibility fallback that migrates an existing saved diagram and
+  then removes itself. Technical integration contracts (`ai-service`, `/srt-ai`, `srt-ai:admin`,
+  registry namespace, environment variables, corporate SRT/Sumitomo assets and contacts) were
+  intentionally not renamed. Verification: no old product-brand string remains, frontend
+  typecheck/lint/optimized production build pass, and Edge Python runtime tools compile.
+- **Legacy SCADA frontend removed after Monitoring replacement was confirmed.** The old hidden
+  `training-ai` Mimic/SCADA tab was still statically imported and therefore remained eligible for
+  the client bundle even though navigation had moved to Project & Edge Monitoring. Removed the
+  SCADA component and its seven exclusively-owned editor/gallery/config files (5,731 source lines),
+  removed the obsolete `mimic` tab, shifted Factory Mapping from tab index 4 to 3, and removed a
+  first batch of independently-proven unused imports/state. ESLint unused findings fell from 133 to
+  25 (the overall lint baseline is now 35 warnings, 0 errors, including non-dead-code hook/image
+  warnings). Verification: repository reference search found no remaining SCADA import or mimic
+  route, frontend typecheck and lint pass, and the optimized Next.js production build completes.
+- **Deployment toolkit prepared; frontend deliberately deferred for npmmirror.** Added
+  `deploy/deploy.ps1`, a non-secret example configuration, operator runbook, versioned Compose image
+  overrides, and a frontend Dockerfile scaffold. `-Component all` currently builds/deploys only AI
+  Service and AI Worker and creates the Edge Agent ARM64 artifact; Edge installation remains a
+  documented manual step, and frontend is excluded until its Docker dependency install uses
+  npmmirror. The script defaults to dry-run, requires `-Execute` for registry/remote mutations, and
+  leaves database migrations as a separate reviewed operation. Verification: PowerShell parser and
+  `git diff --check` passed; dry-run generated the expected backend/worker SSH and Compose commands
+  without executing them; the existing ARM64 artifact was found and its SHA256 verified. No remote
+  deployment was performed.
+- **Phase 0 repository foundation implemented and locally verified; remote required-check
+  activation remains.** Replaced placeholder READMEs with root/per-component runbooks, added safe
+  environment templates, environment topology, release/rollback procedure, five ADRs, compatibility
+  policy, `platform-version.yaml`, Dependabot, Gitleaks config, and a six-job GitHub CI workflow
+  covering all four builds plus migrations/security/manifest validation. Enabled a Next 16 ESLint
+  baseline (0 errors; 161 visible legacy warnings), fixed the two pre-existing TypeScript failures,
+  removed two unused frontend FFmpeg binary packages that made `npm ci` fail behind the organization
+  proxy, and moved a plaintext worker SSH credential out of source into server-only environment
+  variables (the old credential must be rotated operationally). Verification: clean `npm ci`,
+  frontend lint/typecheck/production build; AI Service and Edge test/vet/build; Linux ARM64 Edge
+  cross-build; Python compileall; all three container builds; all migrations from empty PostgreSQL;
+  current-tree and Git-history Gitleaks scans; frontend restored and HTTP 200 on port 6789. Local
+  Go race execution was unavailable because this Windows host has no C compiler; the Ubuntu CI jobs
+  enforce `go test -race`. Phase remains In Progress only until the workflow is merged and its named
+  checks are configured as required on `master`; enabling them before the workflow exists remotely
+  would lock the branch, and this dirty shared worktree contains unrelated user feature changes.
+- **Process supervisor rollback + memory resource limit delivered — closes out Phase 7.** Three real
+  concurrency bugs found and fixed via live crash-loop testing before this could actually work.
+  - **Scope decision, stated honestly:** ai-service's `POST .../workflow-deployments/{id}/upgrade`
+    takes no body — it only bumps `desired_revision` on the deployment's existing, immutable
+    `workflow_version_id`; `config_overrides` is set once at deployment creation and never updated
+    afterward by any real endpoint. So today, "rollback to a previous *version*" in the sense of
+    different published code isn't reachable through a single deployment's revision history — a
+    deployment's script content never actually changes across an Upgrade in the current system.
+    What this delivers instead, matching what's actually buildable: if a deployment crash-loops past
+    `maxDeploymentRestarts` at *any* point after having once stabilized, it falls back to relaunching
+    the last script/config that proved stable, rather than going dark. This still satisfies the
+    practical intent (a bad restart never permanently kills a previously-working deployment) and is
+    exactly the mechanism that would extend to real content-different rollback if `config_overrides`
+    ever becomes updatable — verified live using a direct SQL `config_overrides` edit to simulate
+    that future case (see below).
+  - **edge-agent (`deployment_supervisor.go`):** `deploymentProc` gained `hasLastGood`/
+    `lastGoodScript`/`lastGoodModelPath`/`lastGoodRevision`/`rolledBack`/`blockedRevision` and
+    `killedForMemory`/`memoryUsedMB`. `startDeployment`'s launch/wait/report tail extracted into
+    `launchAndSupervise(procCtx, client, runtimeMgr, cfg, d, entry, script, modelPath, revision)` —
+    `revision` is what gets reported as `deployed_revision` if the launch reaches "running", so a
+    rollback relaunch correctly reports the *old* good revision, not the still-desired bad one. A
+    launch is promoted to "last known good" after surviving `stabilityWindow` (15s) unstopped. New
+    `canRollBackFrom(entry, failedRevision) bool` (pure, unit-tested, mirrors `needsUpgradeRestart`'s
+    existing extraction pattern): true iff a stabilized good launch exists, isn't the revision that
+    just failed, and no rollback has already been attempted this crash-loop episode (one rollback per
+    episode — if the rolled-back launch itself later fails past `maxDeploymentRestarts`, there's
+    nothing better left to fall back to, so it gives up exactly like before rollback existed). New
+    `scheduleRestartOrRollback` (replaces `scheduleRestartOrDrop` for post-launch failures;
+    `scheduleRestartOrDrop` still handles pre-launch failures — runtime/model/definition errors —
+    where there's no running process to roll back from). `needsUpgradeRestart` gained a
+    `desiredRevision != p.blockedRevision` guard so a revision that just crash-looped and got rolled
+    back from isn't immediately re-attempted forever — safe because ai-service's `desired_revision`
+    only ever increases (`BumpDesiredRevision`), so a real new Upgrade always produces a fresh value
+    that can never equal a previously-blocked one.
+  - **edge-agent (`resource_limits.go`, new):** `enforceMemoryLimit(ctx, pid, limitMB, onExceeded)` —
+    Linux-only (reads `/proc/<pid>/status`'s `VmRSS`; a documented no-op elsewhere, including this
+    session's Windows dev/test loop — a safety net, not a portability requirement), polls every 5s,
+    calls `onExceeded` once if the limit is passed. Wired into `launchAndSupervise`: on trip, kills
+    the process, which flows into the *existing* crash/backoff/rollback path unchanged — a memory
+    limit becomes just another crash reason, for free. New `Config.DeploymentMemoryLimitMB` (env
+    `DEPLOYMENT_MEMORY_LIMIT_MB`, default 1024).
+  - **Three real concurrency bugs found live** (all pre-existing or newly-introduced-then-caught,
+    surfaced only because this session live-crash-looped a deployment for the first time all
+    session):
+    1. Reconcile's start-loop unconditionally allocated `entry := &deploymentProc{}` on *every*
+       backoff-triggered relaunch, discarding `restarts`/rollback state each time — confirmed live: a
+       crash-looping deployment retried forever at the first 2s backoff tier, never escalating to
+       4/8/16/30s, so `maxDeploymentRestarts` (and therefore rollback) was structurally unreachable
+       through the normal retry path. Fixed by reusing the tracked entry across a backoff relaunch;
+       only a genuinely new (never-tracked) deployment ID still gets a fresh one.
+    2. That fix alone introduced a duplicate-launch race: reusing the entry also reused its stale,
+       already-elapsed `backoffAt`, so a second concurrent `reconcile()` pass (the 1s local ticker and
+       the poll loop both call `reconcile()` independently) could see the same stale timestamp and
+       launch a *second* goroutine for the same entry before the first had even failed once —
+       confirmed live: a dozen+ duplicate process launches within the same second for one deployment
+       ID. Fixed by clearing `backoffAt` to zero atomically, under the same lock, as the relaunch
+       decision itself.
+    3. The `upgrading`-exit branch unconditionally deleted the entry from `s.procs` (correct *before*
+       rollback existed — there was no state worth keeping) — this silently discarded
+       `hasLastGood`/`lastGoodScript` on every single Upgrade, so a subsequent crash-loop always got a
+       fresh, zero-valued entry with nothing to roll back to. Confirmed live: an Upgrade to a broken
+       config crash-looped all the way to "giving up after 6 restarts" with no rollback attempt at
+       all, despite a genuinely stabilized good revision existing moments earlier. Fixed by keeping
+       the entry tracked on an upgrading exit and setting `backoffAt` to already-elapsed instead —
+       the very next reconcile pass picks it back up through the *same* reused-entry backoff-relaunch
+       path a crash-retry uses, no separate relaunch mechanism needed.
+  - **Verification:** `go build`/`go vet`/`go test ./...` (+ `-race`, golang:1.24 container) clean.
+    New unit tests: `TestCanRollBackFrom` (table-driven, 4 cases), `TestNeedsUpgradeRestart` extended
+    with `blockedRevision` cases, `TestReconcile_ReusesTrackedEntryAcrossBackoffRelaunch`,
+    `TestReconcile_ClearsBackoffAtOnRelaunchToPreventDoubleLaunch`,
+    `TestUpgradingExit_PreservesEntryForLaterRollback`, `TestEnforceMemoryLimit_*` /
+    `TestReadProcessRSSMB_*` (disabled-when-zero, no-op-on-non-Linux, unknown-pid errors).
+  - **Manual local end-to-end proof** (four live attempts against the local stack + a real edge-agent
+    process + real Python subprocesses; the first three each surfaced one of the three bugs above,
+    confirming each fix against reality before moving on): published a long-running Workflow version
+    (`while True: tools.event.emit(...); sleep(2)` — the earlier session's 5-iteration test script
+    exits normally in ~5s and can't stay "running" long enough to test an upgrade against, which was
+    itself an early false start here), let a real deployment stabilize past `stabilityWindow`, then
+    directly SQL-edited `config_overrides` to `{"event_none1": {"event_type": ""}}` (simulating the
+    config-content-change case an eventual updatable-`config_overrides` endpoint would produce) and
+    called the real `/upgrade` endpoint to bump `desired_revision`. On the fourth attempt (after all
+    three bugs were fixed): the edge-agent correctly upgrade-restarted, crashed cleanly on the broken
+    config (`RuntimeError: Published Event Tool config requires event_type and node_id`, no
+    duplicate launches), backed off with genuinely escalating timing across single, non-duplicated
+    crashes, and after exhausting retries logged `giving up on revision 5 after 6 restarts — rolling
+    back to last-known-good revision 4` and relaunched revision 4 successfully. Confirmed via
+    ai-service's own deployment-list API: `status: "running"`, `deployed_revision: 4` while
+    `desired_revision` stayed at `5` (the still-broken one) — the deployment self-healed and stayed
+    healthy instead of going dark, with no further crashes in the following 25s+ of observation.
+  - **Known limitations:** only a memory limit is enforced (no CPU limit yet — noted as a Phase 7
+    "Next" item); the memory-limit kill path itself was not live-exercised (Linux-only, this
+    session's dev loop is Windows) — verified instead via unit tests of the enable/disable/no-op
+    decision logic and the `/proc` parsing helper, plus manual reasoning that a `Kill()` flows into
+    the already-live-verified crash/backoff/rollback path identically to any other process exit;
+    rollback is scoped to one deployment ID's own revision history, not a cross-deployment or
+    cross-workflow-version fallback.
+
+- **Two user-reported video-predict bugs fixed** (Model Testing tab's "Run Video Prediction"):
+  1. **Frontend/backend multipart field-name mismatch.** `POST /v1/projects/{key}/videos/predict`
+     always 400'd. `test_model.tsx`'s `handleRunVideoPredict` sent the file under the field name
+     `"video"`; `worker_handler.go`'s `predictVideo` reads `r.FormFile("file")` — every other upload
+     handler in this file (`"file"` in 3 other places) uses that same name, so `"video"` was the
+     outlier. Fixed by renaming the frontend's `formData.append` key to `"file"`.
+  2. **`predict_video` jobs queued but were never claimed by any worker.** `ai-worker`'s
+     `JobPoller._supported_job_types()` (`job_poller.py`) never included `"predict_video"` in any
+     `WORKER_TYPE`'s advertised list — despite `job_runner.py`'s handler map already registering
+     `predict_video_job` and being fully implemented. ai-service's `ClaimNextJobs` only ever claims
+     `job_type IN (<whatever the worker declared as supported>)`, so every `predict_video` job sat
+     `queued` forever with no code-level error on either side — matching the report exactly ("worker
+     ไม่ได้รับ jobs predict video"). Fixed by adding `"predict_video"` alongside the existing
+     `"predict"` entry for `WORKER_TYPE=training` (the only reachable type that already claimed
+     `"predict"`; `WORKER_TYPE` is validated to `training|verify` only in `config.py`, so the
+     `"export"`/default branches are unreachable dead code — updated for consistency but not
+     load-bearing).
+  - **Verification:** `npx tsc --noEmit` clean on the changed frontend file; Python `ast.parse` syntax
+    check on the changed file (no test suite exists yet for `ai-worker` — none to run, matching its
+    own CLAUDE.md's "tests / fixtures where present"). Not re-verified against a live GPU worker in
+    this session (no GPU worker environment available here); the fix is a direct, minimal
+    string-literal correction on both sides with an unambiguous root cause (grep-confirmed convention
+    mismatch and grep-confirmed missing job-type declaration), not a logic change.
+
+- **Critical fix: every Workflow tool node authored through the real editor UI failed to bind at
+  runtime — found while designing per-node Model version selection, unrelated to that feature.**
+  This retroactively changes the status of every "done" claim this session (and likely before it)
+  about Camera/Event/Model/any tool node working end-to-end: all of that testing used hand-crafted
+  JSON sent directly via `curl` with `tool_key` written in by hand, never the real UI's publish path
+  — which has apparently never worked for any tool node.
+  - **Root cause, two compounding shape mismatches** between what the real Workflow editor
+    (`frontend/components/workflow/`) actually persists and what `ai-service`/`edge-agent` read:
+    1. The frontend only ever writes `data.nodeKey` on a tool node — the literal string `"tool_key"`
+       appears nowhere in the persisted node shape, only inside example-snippet *templates*
+       (`{{tool_key}}`, textually substituted for the code shown in the UI's "Connected Functions"
+       panel). Every runtime binding path (`configure_workflow()` in `edge-agent/python_tools/tools.py`,
+       `validateWorkflowGraph`'s `tool_key`-required check) reads `data.tool_key`, which was therefore
+       always empty.
+    2. The frontend always sets a tool node's top-level `type` to the generic React Flow wrapper
+       `"tool"` (one component renders every tool type) and puts the real type in `data.toolType` —
+       never the other way around. `validateWorkflowGraph`'s registry lookup and event/camera dispatch,
+       `findEventNode` (`internal/usecase/event/usecase.go`, used at Event **ingestion** time on every
+       real Event), and edge-agent's `injectModelKeyIfUnset` all checked the top-level `type` directly
+       against a specific string (`"event"`, `"camera"`, `"model"`) — never `data.toolType` — so none
+       of them ever recognized a real UI-authored node.
+  - Compounding: (1) alone made `validateWorkflowGraph` reject every real UI-authored tool node with
+    `"tool_key is required"`, and since this validator runs *inside* `publishVersion`
+    (`workflow_handler.go:1265`) before anything is stored, **no workflow with a tool node has ever
+    been successfully published through the real UI** — confirmed via a direct repro (published
+    exactly the JSON shape the real editor produces; got a 422 pre-fix). (2) would have blocked
+    everything a second time even if (1) were fixed alone (`"unknown tool type: tool"`).
+  - **No migration needed**: because (1) blocked publish outright, there is nothing already
+    persisted to backfill — every fix here is forward-only.
+  - **Fix, ai-service** (`internal/handler/http/workflow_handler.go`): new `backfillNodeToolKeys`
+    (copies `data.nodeKey` → `data.tool_key` when the latter is empty) called in both `validateWorkflow`
+    and `publishVersion` before `validateWorkflowGraph` runs — the `publishVersion` call site matters
+    most, since `input.Body.DefinitionJSON` is what gets hashed and stored as the immutable definition.
+    New `graphNodeType(topLevelType, dataToolType string) string` (prefers `data.toolType`, falls back
+    to the top-level `type`) used everywhere `validateWorkflowGraph` previously checked `n.Type`
+    directly against a specific tool type.
+  - **Fix, ai-service event usecase** (`internal/usecase/event/usecase.go`): `eventGraphNode.Data`
+    gained `ToolType`; new `(eventGraphNode).nodeType()` method (same prefer-toolType-else-type
+    pattern) used by `findEventNode` — this is the one that matters at Event **ingestion** time, not
+    just authoring.
+  - **Fix, edge-agent** (`workflow_source.go`): `injectModelKeyIfUnset` now resolves each node's
+    effective type the same way (`data.toolType` else top-level `type`) before checking `== "model"`.
+  - **Verification:** `go build`/`go vet`/`go test ./...` (+ `-race` for edge-agent) clean across both
+    repos. New regression tests, each asserting BOTH shapes work (the real UI's `type:"tool"` +
+    `data.toolType`, and this session's own hand-authored `type` set directly, so neither this fix nor
+    future ones silently break the other): `TestBackfillNodeToolKeys_*` (3 tests),
+    `TestValidateWorkflowGraph_AcceptsRealFrontendNodeShape` /
+    `_StillAcceptsHandAuthoredTypeShape`, `TestEventContract_FindsRealUIAuthoredNodeShape`,
+    `TestInjectModelKeyIfUnset_RecognizesRealFrontendNodeShape`.
+  - **Manual local end-to-end proof** (the real test this bug was hiding from all session): rebuilt
+    the local stack with the fix, published a workflow definition in the *exact* shape the real
+    frontend produces (an Event tool node with `type:"tool"`, `data.toolType:"event"`,
+    `data.nodeKey:"event-1"`, deliberately **no** `data.tool_key` anywhere) — `POST .../validate`
+    went from `"unknown tool type: tool"` to `valid: true`; publishing it and re-fetching the stored
+    version confirmed `data.tool_key:"event-1"` was correctly backfilled into the immutable definition;
+    deployed it to a real edge-agent process, and confirmed directly in Postgres that a real
+    `test.uikey` event reached ingestion (`SELECT event_type, count(*) FROM workflow_events GROUP BY
+    event_type` showed `test.uikey | 1`) — proving `configure_workflow()` actually bound the node's
+    config from the real UI shape and `tools.event.emit()` succeeded end-to-end, the exact path that
+    always failed before this fix.
+  - **Known limitation:** only the Event path was live-verified end-to-end (ingestion depends on it);
+    Camera/Model/HTTP/MQTT/Database/Storage/Timer/Variables nodes share the same
+    `graphNodeType`/`nodeType()` fix at the *validation* layer (regression-tested), but their
+    *runtime* binding (`configure_workflow()` → tool-specific Python class) was only confirmed
+    correct by code inspection, not a live deploy — reasonable given `configure_workflow()`'s binding
+    logic doesn't discriminate by tool type at all (binds any node with a non-empty `tool_key`), so
+    the Event proof exercises the identical code path every other tool type goes through.
+
+- **Model tool node: per-node model version selection, replacing the separate Deploy-dialog model
+  step.** User-directed design change: a Model node's version is chosen directly in the node itself
+  and published as part of the Workflow definition — the Edge that runs a deployment uses whatever
+  model the node's own config says, not a value picked at deploy time. Scoped to the current
+  project's own model versions only (a broader cross-project design was discussed and explicitly
+  cancelled before any code was written for it).
+  - **Config contract:** a Model node's `model_key` is either empty ("use this project's latest
+    trained model version," re-resolved fresh on every Edge download request — never baked into the
+    published definition) or a pinned `model_version_id` UUID (resolved once, stays pinned even after
+    a newer version trains).
+  - **Fix, ai-service** (`internal/handler/http/workflow_handler.go`): new `modelKeyForNode` /
+    `stringField` helpers read a Model node's raw `model_key` out of a definition by `tool_key`/
+    `nodeKey`. `edgeGetDeploymentModel` (`GET /v1/edge/deployments/{id}/model`, now requires a
+    `node_key` query param) resolves per node: empty → latest version for the deployment's project;
+    non-empty but not a valid UUID (an author-typed built-in name like `yolov8n.pt`) → 404, left for
+    edge-agent/`tools.py`'s own fallback to handle; valid UUID → direct lookup **with a cross-project
+    authorization check** (`ModelVersion.ProjectID != deployment.ProjectID` → 404, same message as
+    "not found," so a workflow author can never use a guessed/pinned UUID to probe or exfiltrate
+    another project's private model).
+  - **Fix, edge-agent:** model download/injection changed from single-model-per-deployment to
+    per-node. `listModelNodeKeys` enumerates every Model node's key in a definition; the deployment
+    supervisor downloads each into its own directory
+    (`RuntimeDir/deployments/{id}/model/{nodeKey}/`, via `client.GetDeploymentModel(cfg, depID,
+    nodeKey)` + `syncDeploymentModel(cfg, depID, nodeKey, info)`); `injectModelKeysIfUnset` then
+    **always overwrites** each Model node's `model_key` with its resolved local path (unlike the old
+    single-model version, which only injected when empty — both "empty" and "pinned UUID" states are
+    equally unusable by `tools.py` directly and must become a real local path). A node with no
+    resolvable path (ai-service 404'd) is left untouched. Rollback bookkeeping
+    (`deploymentProc.lastGoodModelPath` → `lastGoodModelPaths map[string]string`) threaded through the
+    same way for consistency, not because rollback behavior itself changed.
+  - **Fix, frontend:** `ModelToolProperties.tsx`'s model dropdown is now genuinely selectable (real
+    `MenuItem`s bound to `model_key`, not an informational/disabled list) — "Latest trained version
+    (auto-updates)" plus every real project model version by UUID. `WorkflowDeployDialog.tsx`'s
+    "MODEL" section and all associated props/callbacks removed entirely per explicit user direction;
+    Deploy no longer has (or needs) a model-selection step. Unrelated UX cleanup bundled into the same
+    node-authoring pass at the user's request: the property dialog's read-only "Node Key" field is
+    hidden, and key generation for every tool type (not just Model) now derives from the node's
+    display name instead of its tool type, via the one shared `addTool` code path.
+  - **Verification:** `go build`/`go vet`/`go test ./...` clean in ai-service and edge-agent;
+    `npx tsc --noEmit` / `npm run build` clean in frontend. **Manual local end-to-end proof**, three
+    cases against a real edge-agent process and two real model files in MinIO (`model_v1.pt` /
+    `model_v2.pt`, distinct content, distinct `version_num`/`created_at`): (1) empty `model_key` on a
+    real UI-shaped Model node resolved and downloaded the newer version (v2) into
+    `.../model/model-1/model_v2.pt` with exactly its expected content; (2) a `model_key` pinned to a
+    model version in a *different* project returned `404` from
+    `GET /v1/edge/deployments/{id}/model?node_key=model-1`; (3) a `model_key` pinned to
+    the *same* project's older version (v1) correctly returned v1's own download info
+    (`version_num:1`, `model_v1.pt`'s exact content), proving an explicit pin overrides latest-version
+    auto-resolution rather than being silently ignored.
+  - **Known limitation:** case (1)'s downloaded artifact then failed to load with
+    `ModuleNotFoundError: No module named 'ultralytics'` — expected/harmless, this local sandbox venv
+    never had that package installed; the failure occurs strictly after resolution/download/injection
+    all already succeeded, so it doesn't undermine the proof. A separately-found, unrelated bug
+    (camera bindings sent via `parameter_values` as a flat `"nodeKey.camera_key"` key, but
+    edge-agent's `mergeConfigOverrides` expecting a nested `{nodeKey: {camera_key: ...}}` shape) was
+    flagged to the user but intentionally left unfixed pending direction — likely blocks any real
+    deployment with a camera binding today.
+
+- **Fix: camera bindings (and any other node-scoped deploy-time parameter) always crashed a
+  deployment with `invalid_config_overrides`.** Follow-up to the limitation noted immediately above,
+  fixed at the user's direction right after being flagged.
+  - **Root cause:** `WorkflowTab.tsx`'s `createDeployment` sends camera bindings as a flat map,
+    `{"<nodeKey>.<field>": <value>}` (e.g. `{"camera-1.camera_key": "camA"}`), and
+    `createDeployment`'s handler (`workflow_handler.go`) stored `parameter_values` verbatim as
+    `ConfigOverrides` with no transformation. edge-agent's `mergeConfigOverrides`
+    (`workflow_source.go`) unmarshals `ConfigOverrides` straight into
+    `map[string]map[string]any`, which fails on a flat string-valued map
+    (`"cannot unmarshal string into Go value of type map[string]interface {}"`) — confirmed via a
+    standalone repro before this session's earlier work paused on it. `startDeployment` treats that
+    error as fatal (`fail("invalid_config_overrides", ...)`), so **every deployment with a camera
+    binding failed before a Python process was ever launched.**
+  - **Fix, ai-service** (`internal/handler/http/workflow_handler.go`): new
+    `nestParameterValues(flat json.RawMessage) json.RawMessage` splits each flat key on its first
+    `.` (a nodeKey can never contain one — frontend's `keyFromName` replaces every non-alphanumeric
+    run with `-`) into the nested `{"<nodeKey>": {"<field>": <value>}}` shape edge-agent expects;
+    keys with no `.` are dropped (nothing in the platform produces them); malformed JSON passes
+    through unchanged so the real error surfaces elsewhere. `createDeployment` now calls this before
+    storing `ConfigOverrides`, instead of using `input.Body.ParameterValues` directly. No
+    frontend or edge-agent change needed — the frontend's dotted-key naming and edge-agent's nested
+    contract are both left as-is; ai-service is the correct place to bridge them (it already owns
+    dependency resolution/orchestration between the two).
+  - **Verification:** `go build`/`go vet`/`go test ./...` clean. New tests:
+    `TestNestParameterValues_ConvertsFlatDottedKeysToNestedShape`,
+    `_HandlesMultipleNodes`, `_EmptyInputReturnsEmptyObject`, `_DropsKeysWithoutADot`,
+    `_MalformedJSONReturnsInputUnchanged`. **Manual local end-to-end proof:** published a Camera
+    tool node in the real UI shape, created a deployment with
+    `parameter_values: {"camera-1.camera_key": "camA"}` — confirmed the stored `config_overrides`
+    came back nested (`{"camera-1": {"camera_key": "camA"}}`); ran a real edge-agent process against
+    it and confirmed the deployment reached `deployed_revision: 1` (its Python process actually
+    launched — the `invalid_config_overrides` fatal path was never hit), failing only afterward on
+    an unrelated, expected local-sandbox issue (`ModuleNotFoundError: No module named 'tools'`, a
+    `PYTHONPATH` gap in this manual test invocation, not a real runtime bug).
 
 ---
 

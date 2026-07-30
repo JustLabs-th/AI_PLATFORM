@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useState, useCallback, useEffect } from "react";
+import React, { createContext, useContext, useState, useEffect } from "react";
 
 // ให้เพจลูก (เช่น training-ai editor mode) สั่ง persistent layout (app/index/layout.tsx)
 // ให้ซ่อน sidebar/padding ได้ โดยไม่ต้อง remount sidebar เอง — กัน animation expand/collapse

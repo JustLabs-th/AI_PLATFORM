@@ -1,5 +1,5 @@
 """
-PMIS SMART AI Platform - Workflow Runtime Tools Library
+TIANYAN - Workflow Runtime Tools Library
 Python adapter implementing tools.camera, tools.http, tools.logs, tools.model,
 tools.mqtt, tools.database, tools.storage, tools.timer, and tools.variables.
 """
@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Union
 
 # ── Structured Logger ─────────────────────────────────────────────────────────
 
-logger = logging.getLogger("pmis.workflow.tools")
+logger = logging.getLogger("tianyan.workflow.tools")
 if not logger.handlers:
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(logging.Formatter('[%(asctime)s] [%(levelname)s] %(message)s'))
@@ -201,6 +201,44 @@ class LogsTool:
 
 # ── 4. AI Model Tool ──────────────────────────────────────────────────────────
 
+_model_cache: Dict[str, Any] = {}
+
+
+def _normalize_detections(results: Any) -> List[Dict[str, Any]]:
+    """Flatten ultralytics' raw Results into the platform's canonical
+    detection shape: {label, confidence, x, y, width, height}, all bbox
+    fields YOLO-center-convention normalized 0-1 relative to the source
+    image. Must match ai-worker's predict.py (bounding_box_normalized) so a
+    detection produced here is interchangeable with one produced by the
+    training/prediction worker — and x/y flat on each detection (not nested
+    under a "bbox" key) so tools.camera.filter_by_zone/in_zone, which reads
+    det.get("x")/det.get("y") directly, works on this output unmodified.
+    """
+    if not results:
+        return []
+    first = results[0]
+    boxes = getattr(first, "boxes", None)
+    if boxes is None or len(boxes) == 0:
+        return []
+    orig_h, orig_w = first.orig_shape
+    names = first.names
+    detections: List[Dict[str, Any]] = []
+    for i in range(len(boxes)):
+        xyxy = boxes.xyxy[i].cpu().numpy()
+        x1, y1, x2, y2 = float(xyxy[0]), float(xyxy[1]), float(xyxy[2]), float(xyxy[3])
+        cls = int(boxes.cls[i].cpu().numpy())
+        conf = float(boxes.conf[i].cpu().numpy())
+        detections.append({
+            "label": str(names.get(cls, cls)) if isinstance(names, dict) else str(names[cls]),
+            "confidence": round(conf, 6),
+            "x": round((x1 + x2) / 2 / orig_w, 6),
+            "y": round((y1 + y2) / 2 / orig_h, 6),
+            "width": round((x2 - x1) / orig_w, 6),
+            "height": round((y2 - y1) / orig_h, 6),
+        })
+    return detections
+
+
 class ModelTool:
     def predict(self, tool_key: str, image: Any, confidence: Optional[float] = None) -> Any:
         cfg = _tool_configs.get(tool_key, {})
@@ -209,22 +247,47 @@ class ModelTool:
         device = cfg.get("device", "auto")
         logger.info(f"[tools.model.predict] Running inference (model={model_key}, conf={conf_thresh}, device={device})")
 
-        try:
-            from ultralytics import YOLO
-            # Load model if local path exists or use ultralytics built-in
-            model = YOLO(model_key if os.path.exists(model_key) else "yolov8n.pt")
-            results = model.predict(image, conf=conf_thresh, device=device if device != "auto" else 0)
-            return results
-        except Exception as e:
-            logger.warning(f"[tools.model.predict] PyTorch/Ultralytics fallback prediction ({e})")
-            return {
-                "model_key": model_key,
-                "confidence_threshold": conf_thresh,
-                "boxes": [],
-                "labels": [],
-                "scores": [],
-                "status": "success",
-            }
+        # An explicit model_key (set by the author, or injected by
+        # edge-agent's injectModelKeyIfUnset from the deployment's bound
+        # model) that doesn't resolve to a real file on disk is a genuine
+        # deployment/config error — silently substituting a completely
+        # different bundled model would produce plausible-looking but wrong
+        # detections with no indication anything was wrong. Only the
+        # never-configured sentinel ("default_model", nothing ever set it)
+        # gets the small bundled model as a deliberate, logged, zero-config
+        # default for authoring/testing without a real project model.
+        if model_key == "default_model":
+            resolved_model_key = "yolov8n.pt"
+            logger.warning(
+                f"[tools.model.predict] tool_key={tool_key} has no model_key configured — "
+                "using the bundled yolov8n.pt for authoring/testing. Bind a model version at "
+                "deploy time (or set a fixed model_key) before relying on real detections."
+            )
+        elif not os.path.exists(model_key):
+            raise RuntimeError(
+                f"tools.model.predict: model_key {model_key!r} for tool_key={tool_key!r} "
+                "does not exist on disk. If this deployment has a bound model, check the "
+                "model download step; if model_key is a fixed value, verify the path."
+            )
+        else:
+            resolved_model_key = model_key
+
+        from ultralytics import YOLO  # raises ImportError loudly if missing, not swallowed
+
+        model = _model_cache.get(resolved_model_key)
+        if model is None:
+            # Reloading weights from disk on every predict() call was the
+            # previous behavior — expensive and pointless since a tool_key's
+            # bound model never changes mid-run. Cache by resolved path.
+            model = YOLO(resolved_model_key)
+            _model_cache[resolved_model_key] = model
+
+        results = model.predict(image, conf=conf_thresh, device=device if device != "auto" else 0)
+        return {
+            "model_key": resolved_model_key,
+            "confidence_threshold": conf_thresh,
+            "detections": _normalize_detections(results),
+        }
 
 
 # ── 5. MQTT Tool ──────────────────────────────────────────────────────────────

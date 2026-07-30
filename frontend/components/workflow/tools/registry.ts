@@ -1,4 +1,3 @@
-import React from 'react';
 import { ToolDefinition, ToolValidationResult } from './types';
 import { CameraToolProperties } from './CameraToolProperties';
 import { HttpToolProperties } from './HttpToolProperties';

@@ -420,7 +420,7 @@ function DowntimeChart() {
             label={{ value: 'min', angle: -90, position: 'insideLeft', fontSize: 10, fill: theme.palette.text.secondary }}
           />
           <RechartsTooltip
-            formatter={(value: number) => [`${value} min`, 'Downtime']}
+            formatter={(value) => [`${Number(value ?? 0)} min`, 'Downtime']}
             contentStyle={{
               borderRadius: 8,
               border: `1px solid ${theme.palette.divider}`,
@@ -546,7 +546,6 @@ function DeployHeatmap({ seed, unitLabel }: DeployHeatmapProps) {
 
 const Release: React.FC = () => {
   const theme = useTheme();
-  const isSmallMobile = useMediaQuery(theme.breakpoints.down('sm'));
 
   return (
     <ProtectedRoute>

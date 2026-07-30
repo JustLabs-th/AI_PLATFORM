@@ -6,6 +6,7 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o ai-service ./cmd/api
 
 FROM alpine:3.21
+RUN apk add --no-cache ffmpeg
 WORKDIR /app
 COPY --from=builder /app/ai-service .
 EXPOSE 8084

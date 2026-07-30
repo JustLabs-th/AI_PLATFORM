@@ -1,36 +1,55 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# TIANYAN Frontend
 
-## Getting Started
+Next.js 16 / React 19 browser application. It calls AI Service through the configured HTTPS
+gateway and never stores Edge, worker, database, object-storage, or camera credentials.
 
-First, run the development server:
+## Requirements
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+- Node.js 20
+- npm 10
+- A reachable AI Service gateway
+
+## Configure
+
+```powershell
+Copy-Item .env.example .env.local
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Set `NEXT_PUBLIC_AI_API_BASE_URL` to the browser-facing gateway prefix. Local development through
+the supplied proxy uses `http://localhost:8080/api/ai`; the current internal production gateway is
+`https://192.168.89.15/api/ai`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Develop
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```powershell
+npm ci
+npm run dev
+```
 
-## Learn More
+Open `http://localhost:6789`. `npm run dev:next` runs the Next.js server without the custom server
+when Socket.IO features are not needed.
 
-To learn more about Next.js, take a look at the following resources:
+## Verify and build
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```powershell
+npm run typecheck
+npm run lint
+npm run build
+npm start
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+The production server binds to `HOSTNAME` and `PORT` (defaults: `0.0.0.0:6789` in the custom
+server). Do not add Next.js API routes to proxy AI Service features; use `lib/aiAuth.ts` and a typed
+domain API module.
 
-## Deploy on Vercel
+## Common failures
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+- `Failed to fetch`: verify gateway reachability, certificate trust, CORS, and the configured base
+  URL.
+- `401`: sign in again or inspect access/refresh-token handling.
+- `404` on a camera ID: reload the active Edge camera list; soft-deleted camera UUIDs are invalid.
+- `npm ci` proxy failure: configure the organization npm/HTTPS proxy. Do not commit proxy
+  credentials or bypass package lifecycle scripts in CI.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+See the root [environment topology](../docs/environments.md) and
+[compatibility policy](../docs/compatibility.md).

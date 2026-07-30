@@ -21,12 +21,12 @@ class JobPoller:
     def _supported_job_types(self) -> list[str]:
         # WorkerType is a hint; the server still decides assignment.
         if self._cfg.worker_type == "training":
-            return ["train_detect", "train_verify", "infer_test", "predict"]
+            return ["train_detect", "train_verify", "infer_test", "predict", "predict_video"]
         if self._cfg.worker_type == "export":
             return ["export_onnx"]
         if self._cfg.worker_type == "verify":
             return ["train_verify"]
-        return ["train_detect", "train_verify", "export_onnx", "infer_test"]
+        return ["train_detect", "train_verify", "export_onnx", "infer_test", "predict", "predict_video"]
 
     def run(self) -> None:
         interval = max(1, int(self._cfg.job_poll_sec))

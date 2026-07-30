@@ -9,8 +9,10 @@ import (
 )
 
 type fakeEventRepo struct {
-	events map[string]*domain.WorkflowEvent
-	expiry *time.Time
+	events   map[string]*domain.WorkflowEvent
+	expiry   *time.Time
+	expiries map[string]time.Time // per-event expires_at, only set when non-nil
+	clock    func() time.Time     // defaults to time.Now; overridable for purge tests
 }
 
 func (r *fakeEventRepo) InsertEvent(_ context.Context, event *domain.WorkflowEvent, expiry *time.Time) (bool, error) {
@@ -18,10 +20,32 @@ func (r *fakeEventRepo) InsertEvent(_ context.Context, event *domain.WorkflowEve
 		return false, nil
 	}
 	copy := *event
-	copy.Payload = append(json.RawMessage(nil), event.Payload...)
+	copy.Payload = append(domain.NullableJSON(nil), event.Payload...)
 	r.events[event.EventID] = &copy
 	r.expiry = expiry
+	if expiry != nil {
+		if r.expiries == nil {
+			r.expiries = map[string]time.Time{}
+		}
+		r.expiries[event.EventID] = *expiry
+	}
 	return true, nil
+}
+
+func (r *fakeEventRepo) PurgeExpiredEvents(context.Context) (int64, error) {
+	now := time.Now
+	if r.clock != nil {
+		now = r.clock
+	}
+	var deleted int64
+	for id, expiresAt := range r.expiries {
+		if !expiresAt.After(now()) {
+			delete(r.events, id)
+			delete(r.expiries, id)
+			deleted++
+		}
+	}
+	return deleted, nil
 }
 
 func (r *fakeEventRepo) GetEvent(_ context.Context, id string) (*domain.WorkflowEvent, error) {
@@ -32,16 +56,56 @@ func (r *fakeEventRepo) ListEvents(context.Context, string, string, int, int) ([
 	return nil, 0, nil
 }
 
+func (r *fakeEventRepo) ListEventTypeSummaries(_ context.Context, projectID string) ([]domain.EventTypeSummary, error) {
+	type key struct {
+		eventType, versionID string
+		schemaVersion        int
+	}
+	grouped := map[key]*domain.EventTypeSummary{}
+	for _, e := range r.events {
+		if e.ProjectID != projectID {
+			continue
+		}
+		k := key{e.EventType, e.WorkflowVersionID, e.SchemaVersion}
+		s, ok := grouped[k]
+		if !ok {
+			s = &domain.EventTypeSummary{
+				EventType: e.EventType, SchemaVersion: e.SchemaVersion, WorkflowVersionID: e.WorkflowVersionID,
+				FirstSeen: e.OccurredAt, LastSeen: e.OccurredAt,
+			}
+			grouped[k] = s
+		}
+		s.Count++
+		if e.OccurredAt.Before(s.FirstSeen) {
+			s.FirstSeen = e.OccurredAt
+		}
+		if e.OccurredAt.After(s.LastSeen) {
+			s.LastSeen = e.OccurredAt
+		}
+	}
+	out := make([]domain.EventTypeSummary, 0, len(grouped))
+	for _, s := range grouped {
+		out = append(out, *s)
+	}
+	return out, nil
+}
+
 type fakeWorkflowReader struct {
 	deployment *domain.WorkflowDeployment
 	version    *domain.WorkflowVersion
+	versions   map[string]*domain.WorkflowVersion // optional: looked up by ID first, falls back to `version`
 }
 
 func (r fakeWorkflowReader) GetDeployment(context.Context, string) (*domain.WorkflowDeployment, error) {
 	return r.deployment, nil
 }
 
-func (r fakeWorkflowReader) GetWorkflowVersionByID(context.Context, string) (*domain.WorkflowVersion, error) {
+func (r fakeWorkflowReader) GetWorkflowVersionByID(_ context.Context, id string) (*domain.WorkflowVersion, error) {
+	if r.versions != nil {
+		if v, ok := r.versions[id]; ok {
+			return v, nil
+		}
+	}
 	return r.version, nil
 }
 
@@ -133,5 +197,176 @@ func validEnvelope(now time.Time) domain.EventEnvelopeV1 {
 		SchemaVersion:     1,
 		Source:            domain.EventSource{NodeID: "event-node", ToolKey: "event-1"},
 		Payload:           json.RawMessage(`{"confidence":0.91}`),
+	}
+}
+
+func TestEventContractByType_FindsByEventTypeAndSchemaVersion(t *testing.T) {
+	def := eventDefinition(domain.EventPersistenceFullPayload)
+	contract, err := eventContractByType(def, "safety.person_detected", 1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if contract.NodeID != "event-node" {
+		t.Fatalf("expected node-id event-node, got %q", contract.NodeID)
+	}
+}
+
+func TestEventContractByType_MissingWhenTypeOrSchemaVersionDiffer(t *testing.T) {
+	def := eventDefinition(domain.EventPersistenceFullPayload)
+	if _, err := eventContractByType(def, "wrong.type", 1); err != ErrContractMissing {
+		t.Fatalf("expected ErrContractMissing for a mismatched event_type, got %v", err)
+	}
+	if _, err := eventContractByType(def, "safety.person_detected", 2); err != ErrContractMissing {
+		t.Fatalf("expected ErrContractMissing for a mismatched schema_version, got %v", err)
+	}
+}
+
+// Regression: the real Workflow editor UI always sets a tool node's
+// top-level "type" to the generic React Flow wrapper "tool" and puts the
+// real type in data.toolType — never the other way around. Without
+// eventGraphNode.nodeType() preferring data.toolType, findEventNode never
+// matches a real UI-authored Event node's "event" type, and every Event
+// emitted from such a Workflow fails ingestion with ErrContractMissing.
+func TestEventContract_FindsRealUIAuthoredNodeShape(t *testing.T) {
+	def := json.RawMessage(`{
+		"schema_version":1,
+		"nodes":[{
+			"id":"n2","type":"tool",
+			"data":{"toolType":"event","tool_key":"event-1","config":{
+				"event_type":"safety.person_detected",
+				"schema_version":1,
+				"persistence_mode":"full_payload","retention_days":30,
+				"output_schema":{"type":"object","required":["confidence"],"properties":{"confidence":{"type":"number"}}}
+			}}
+		}]
+	}`)
+	contract, err := eventContract(def, "event-1")
+	if err != nil {
+		t.Fatalf("expected the real UI's node shape (type:\"tool\" + data.toolType) to resolve, got: %v", err)
+	}
+	if contract.EventType != "safety.person_detected" {
+		t.Fatalf("unexpected event type: %q", contract.EventType)
+	}
+}
+
+func TestEventContract_StillFindsByToolKey(t *testing.T) {
+	// Regression: generalizing eventContract into findEventNode must not
+	// break the original tool_key-based lookup ingestion still relies on.
+	def := eventDefinition(domain.EventPersistenceFullPayload)
+	contract, err := eventContract(def, "event-1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if contract.EventType != "safety.person_detected" {
+		t.Fatalf("unexpected event type: %q", contract.EventType)
+	}
+}
+
+func TestEventFieldsFromSchema_MarksRequiredAndTypes(t *testing.T) {
+	schema := map[string]any{
+		"required": []any{"confidence"},
+		"properties": map[string]any{
+			"confidence": map[string]any{"type": "number"},
+			"label":      map[string]any{"type": "string"},
+		},
+	}
+	fields := eventFieldsFromSchema(schema)
+	if len(fields) != 2 {
+		t.Fatalf("expected 2 fields, got %d: %+v", len(fields), fields)
+	}
+	byName := map[string]domain.EventField{}
+	for _, f := range fields {
+		byName[f.Name] = f
+	}
+	if !byName["confidence"].Required || byName["confidence"].Type != "number" {
+		t.Fatalf("expected confidence to be required number, got %+v", byName["confidence"])
+	}
+	if byName["label"].Required || byName["label"].Type != "string" {
+		t.Fatalf("expected label to be optional string, got %+v", byName["label"])
+	}
+}
+
+func TestEventFieldsFromSchema_EmptySchemaReturnsEmptyNotNil(t *testing.T) {
+	fields := eventFieldsFromSchema(map[string]any{})
+	if fields == nil {
+		t.Fatal("expected a non-nil empty slice for a schema with no properties")
+	}
+	if len(fields) != 0 {
+		t.Fatalf("expected no fields, got %+v", fields)
+	}
+}
+
+func TestListEventTypeCatalog_ResolvesFieldsPerVersion(t *testing.T) {
+	repo := &fakeEventRepo{events: map[string]*domain.WorkflowEvent{
+		"e1": {EventID: "e1", ProjectID: "project-1", EventType: "safety.person_detected", SchemaVersion: 1, WorkflowVersionID: "version-1", OccurredAt: time.Date(2026, 7, 28, 10, 0, 0, 0, time.UTC)},
+		"e2": {EventID: "e2", ProjectID: "project-1", EventType: "safety.person_detected", SchemaVersion: 1, WorkflowVersionID: "version-1", OccurredAt: time.Date(2026, 7, 28, 11, 0, 0, 0, time.UTC)},
+	}}
+	reader := fakeWorkflowReader{versions: map[string]*domain.WorkflowVersion{
+		"version-1": {ID: "version-1", DefinitionJSON: eventDefinition(domain.EventPersistenceFullPayload)},
+	}}
+	uc := New(repo, reader)
+
+	entries, err := uc.ListEventTypeCatalog(context.Background(), "project-1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("expected exactly 1 catalog entry, got %d: %+v", len(entries), entries)
+	}
+	entry := entries[0]
+	if entry.EventType != "safety.person_detected" || entry.Count != 2 {
+		t.Fatalf("unexpected summary: %+v", entry.EventTypeSummary)
+	}
+	if len(entry.Fields) != 1 || entry.Fields[0].Name != "confidence" {
+		t.Fatalf("expected the confidence field resolved from version-1's schema, got %+v", entry.Fields)
+	}
+}
+
+func TestPurgeExpired_RemovesOnlyPastRetentionWindow(t *testing.T) {
+	now := time.Date(2026, 7, 29, 12, 0, 0, 0, time.UTC)
+	repo := &fakeEventRepo{events: map[string]*domain.WorkflowEvent{}, clock: func() time.Time { return now }}
+	reader := fakeWorkflowReader{
+		deployment: &domain.WorkflowDeployment{ID: "deployment-1", ProjectID: "project-1", WorkflowVersionID: "version-1", EdgeID: "edge-1"},
+		version:    &domain.WorkflowVersion{ID: "version-1", DefinitionJSON: eventDefinition(domain.EventPersistenceFullPayload)},
+	}
+	uc := New(repo, reader)
+
+	// One event whose retention window already passed, one that's still current.
+	uc.now = func() time.Time { return now.Add(-31 * 24 * time.Hour) } // occurred 31 days ago
+	expired := validEnvelope(uc.now())
+	expired.EventID = "10000000-0000-4000-8000-000000000002"
+	if _, err := uc.Ingest(context.Background(), &domain.Edge{ID: "edge-1", ProjectID: "project-1"}, expired); err != nil {
+		t.Fatalf("unexpected error ingesting expired event: %v", err)
+	}
+
+	uc.now = func() time.Time { return now.Add(-1 * time.Hour) } // occurred 1 hour ago, well within 30d retention
+	fresh := validEnvelope(uc.now())
+	fresh.EventID = "10000000-0000-4000-8000-000000000003"
+	if _, err := uc.Ingest(context.Background(), &domain.Edge{ID: "edge-1", ProjectID: "project-1"}, fresh); err != nil {
+		t.Fatalf("unexpected error ingesting fresh event: %v", err)
+	}
+
+	deleted, err := uc.PurgeExpired(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if deleted != 1 {
+		t.Fatalf("expected exactly 1 expired event purged, got %d", deleted)
+	}
+	if _, ok := repo.events[expired.EventID]; ok {
+		t.Fatal("expired event should have been purged")
+	}
+	if _, ok := repo.events[fresh.EventID]; !ok {
+		t.Fatal("fresh event should not have been purged")
+	}
+}
+
+func TestDiscoverFields_ReturnsErrContractMissingForUnknownType(t *testing.T) {
+	repo := &fakeEventRepo{events: map[string]*domain.WorkflowEvent{}}
+	reader := fakeWorkflowReader{}
+	uc := New(repo, reader)
+
+	if _, err := uc.DiscoverFields(context.Background(), "project-1", "never.seen", 1); err != ErrContractMissing {
+		t.Fatalf("expected ErrContractMissing, got %v", err)
 	}
 }

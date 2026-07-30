@@ -16,7 +16,6 @@ import {
   DialogTitle,
   DialogContent,
   DialogActions,
-  useTheme,
   Pagination,
 } from '@mui/material';
 import { CenteredSpinner } from '@/components/CenteredSpinner';
@@ -83,7 +82,6 @@ interface ModelVersionsTabProps {
 }
 
 const ModelVersionsTab: React.FC<ModelVersionsTabProps> = ({ projectKey, visible, onGoToTraining }) => {
-  const theme = useTheme();
   const { showAlert, dialog: alertDialogEl } = useAlertDialog();
 
   const [versions, setVersions] = useState<ModelVersion[]>([]);

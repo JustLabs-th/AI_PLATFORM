@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"reflect"
 	"strings"
 	"time"
@@ -100,7 +101,7 @@ func (uc *UseCase) Ingest(ctx context.Context, authenticatedEdge *domain.Edge, e
 	}
 	var expiresAt *time.Time
 	if contract.PersistenceMode == domain.EventPersistenceFullPayload {
-		stored.Payload = append(json.RawMessage(nil), envelope.Payload...)
+		stored.Payload = append(domain.NullableJSON(nil), envelope.Payload...)
 		expiry := now.Add(time.Duration(contract.RetentionDays) * 24 * time.Hour)
 		expiresAt = &expiry
 	}
@@ -126,6 +127,35 @@ func (uc *UseCase) Ingest(ctx context.Context, authenticatedEdge *domain.Edge, e
 	}, nil
 }
 
+// PurgeExpired deletes every retained-payload Event past its retention
+// window and returns how many rows were removed.
+func (uc *UseCase) PurgeExpired(ctx context.Context) (int64, error) {
+	return uc.events.PurgeExpiredEvents(ctx)
+}
+
+// RunRetentionSweeper periodically purges expired Events until ctx is
+// canceled. Mirrors hub.LivePreviewHub.RunSweeper's ticker-loop shape — the
+// established pattern in this codebase for a simple periodic background job.
+func (uc *UseCase) RunRetentionSweeper(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			deleted, err := uc.PurgeExpired(ctx)
+			if err != nil {
+				log.Printf("[event] retention sweep failed: %v", err)
+				continue
+			}
+			if deleted > 0 {
+				log.Printf("[event] retention sweep purged %d expired event(s)", deleted)
+			}
+		}
+	}
+}
+
 func (uc *UseCase) List(ctx context.Context, projectID, eventType string, limit, offset int) ([]domain.WorkflowEvent, int, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -136,22 +166,45 @@ func (uc *UseCase) List(ctx context.Context, projectID, eventType string, limit,
 	return uc.events.ListEvents(ctx, projectID, strings.TrimSpace(eventType), limit, offset)
 }
 
-func eventContract(definition json.RawMessage, toolKey string) (*domain.EventContract, error) {
+type eventGraphNode struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	Data struct {
+		ToolType string         `json:"toolType"`
+		ToolKey  string         `json:"tool_key"`
+		Config   map[string]any `json:"config"`
+	} `json:"data"`
+}
+
+// nodeType returns the node's specific type ("event", "camera", ...),
+// preferring data.toolType over the top-level type — the real Workflow
+// editor UI always sets the top-level type to the generic React Flow
+// wrapper "tool" and puts the real type in data.toolType; only
+// hand-authored definitions set the top-level type directly. Without this,
+// findEventNode never matches a real UI-authored Event node, and ingestion
+// for every such Workflow fails with ErrContractMissing.
+func (n eventGraphNode) nodeType() string {
+	if n.Data.ToolType != "" {
+		return n.Data.ToolType
+	}
+	return n.Type
+}
+
+// findEventNode scans a published definition's "event"-type nodes and
+// returns the contract for the first one match selects. Shared by
+// eventContract (matched by tool_key, used during ingestion — the envelope
+// carries the emitting node's tool_key) and eventContractByType (matched by
+// event_type+schema_version, used by the schema catalog which has no
+// tool_key to go on).
+func findEventNode(definition json.RawMessage, match func(node eventGraphNode) bool) (*domain.EventContract, error) {
 	var graph struct {
-		Nodes []struct {
-			ID   string `json:"id"`
-			Type string `json:"type"`
-			Data struct {
-				ToolKey string         `json:"tool_key"`
-				Config  map[string]any `json:"config"`
-			} `json:"data"`
-		} `json:"nodes"`
+		Nodes []eventGraphNode `json:"nodes"`
 	}
 	if json.Unmarshal(definition, &graph) != nil {
 		return nil, fmt.Errorf("%w: invalid workflow definition", ErrContractMissing)
 	}
 	for _, node := range graph.Nodes {
-		if node.Type != "event" || node.Data.ToolKey != toolKey {
+		if node.nodeType() != "event" || !match(node) {
 			continue
 		}
 		config := node.Data.Config
@@ -173,6 +226,107 @@ func eventContract(definition json.RawMessage, toolKey string) (*domain.EventCon
 		}, nil
 	}
 	return nil, ErrContractMissing
+}
+
+func eventContract(definition json.RawMessage, toolKey string) (*domain.EventContract, error) {
+	return findEventNode(definition, func(node eventGraphNode) bool {
+		return node.Data.ToolKey == toolKey
+	})
+}
+
+// eventContractByType finds an event node by its published event_type +
+// schema_version rather than tool_key — used by the schema catalog, which
+// only knows what's actually been ingested (event_type/schema_version),
+// never the authoring-time tool_key.
+func eventContractByType(definition json.RawMessage, eventType string, schemaVersion int) (*domain.EventContract, error) {
+	return findEventNode(definition, func(node eventGraphNode) bool {
+		et, _ := node.Data.Config["event_type"].(string)
+		sv, _ := integer(node.Data.Config["schema_version"])
+		return et == eventType && sv == schemaVersion
+	})
+}
+
+// eventFieldsFromSchema flattens a JSON-Schema-shaped output_schema's flat
+// "properties"/"required" (the only shape Event Output authoring produces
+// today — see validatePayload) into a discoverable field list. Returns an
+// empty, non-nil slice for a schema with no declared properties.
+func eventFieldsFromSchema(schema map[string]any) []domain.EventField {
+	required := map[string]bool{}
+	if list, ok := schema["required"].([]any); ok {
+		for _, v := range list {
+			if name, _ := v.(string); name != "" {
+				required[name] = true
+			}
+		}
+	}
+	properties, _ := schema["properties"].(map[string]any)
+	fields := make([]domain.EventField, 0, len(properties))
+	for name, rawRule := range properties {
+		rule, _ := rawRule.(map[string]any)
+		fieldType, _ := rule["type"].(string)
+		fields = append(fields, domain.EventField{Name: name, Type: fieldType, Required: required[name]})
+	}
+	return fields
+}
+
+// ListEventTypeCatalog returns the project-wide schema catalog: every
+// distinct Event type/schema_version actually ingested, with its
+// discoverable fields resolved from the owning published version.
+func (uc *UseCase) ListEventTypeCatalog(ctx context.Context, projectID string) ([]CatalogEntry, error) {
+	summaries, err := uc.events.ListEventTypeSummaries(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]CatalogEntry, 0, len(summaries))
+	for _, s := range summaries {
+		fields, err := uc.discoverFieldsForVersion(ctx, s.WorkflowVersionID, s.EventType, s.SchemaVersion)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, CatalogEntry{EventTypeSummary: s, Fields: fields})
+	}
+	return entries, nil
+}
+
+// DiscoverFields resolves the field list for one event_type+schema_version
+// within a project — a thin single-type read for callers (e.g. a query
+// builder validating a field name) that don't need the full catalog.
+// Looks up the most recent ingested event of that type to find which
+// published version defined it, matching ListEventTypeCatalog's resolution
+// path exactly.
+func (uc *UseCase) DiscoverFields(ctx context.Context, projectID, eventType string, schemaVersion int) ([]domain.EventField, error) {
+	summaries, err := uc.events.ListEventTypeSummaries(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range summaries {
+		if s.EventType == eventType && s.SchemaVersion == schemaVersion {
+			return uc.discoverFieldsForVersion(ctx, s.WorkflowVersionID, eventType, schemaVersion)
+		}
+	}
+	return nil, ErrContractMissing
+}
+
+func (uc *UseCase) discoverFieldsForVersion(ctx context.Context, workflowVersionID, eventType string, schemaVersion int) ([]domain.EventField, error) {
+	version, err := uc.workflows.GetWorkflowVersionByID(ctx, workflowVersionID)
+	if err != nil {
+		return nil, err
+	}
+	if version == nil {
+		return nil, ErrContractMissing
+	}
+	contract, err := eventContractByType(version.DefinitionJSON, eventType, schemaVersion)
+	if err != nil {
+		return nil, err
+	}
+	return eventFieldsFromSchema(contract.OutputSchema), nil
+}
+
+// CatalogEntry is one schema-catalog row: an EventTypeSummary plus its
+// resolved, discoverable fields.
+type CatalogEntry struct {
+	domain.EventTypeSummary
+	Fields []domain.EventField `json:"fields"`
 }
 
 func validatePayload(raw json.RawMessage, schema map[string]any) error {

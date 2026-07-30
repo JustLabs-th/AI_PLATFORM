@@ -13,7 +13,6 @@ import Dialog from "@mui/material/Dialog";
 import DialogContent from "@mui/material/DialogContent";
 import Button from "@mui/material/Button";
 import Typography from "@mui/material/Typography";
-import Divider from "@mui/material/Divider";
 import { useTheme } from "@mui/material/styles";
 import { useRouter } from "next/navigation";
 import LightModeIcon from "@mui/icons-material/LightMode";

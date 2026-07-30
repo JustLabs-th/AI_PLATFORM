@@ -1,0 +1,270 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"log"
+	"os/exec"
+	"strconv"
+	"time"
+)
+
+// liveSessionSem bounds concurrent live-preview sessions on this device.
+// Suggested 1 on Jetson initially (plan.md §7.1) — a device streaming live
+// preview is also expected to keep serving heartbeat/capture/event traffic,
+// so we don't want an unbounded number of persistent FFmpeg processes.
+const maxConcurrentLiveSessions = 1
+
+// maxLiveFrameBytes bounds the in-memory buffer while scanning ffmpeg's
+// MJPEG stdout for a JPEG frame boundary — guards against a corrupt stream
+// that never produces an EOI marker consuming unbounded memory.
+const maxLiveFrameBytes = 4 << 20
+
+// RunLivePreviewPoll continuously long-polls ai-service for a pending
+// live-preview session, then supervises one persistent FFmpeg process per
+// session, uploading frames as they're produced. Cancellable via ctx so
+// shutdown kills any in-flight FFmpeg process.
+func RunLivePreviewPoll(ctx context.Context, client *Client) {
+	sem := make(chan struct{}, maxConcurrentLiveSessions)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+
+		cfg := gConfig.Load()
+		if cfg.ServerURL == "" || cfg.APIToken == "" {
+			if !sleepCtx(ctx, cfg.HeartbeatDuration) {
+				return
+			}
+			continue
+		}
+		client.SetBase(cfg.ServerURL)
+
+		session, err := client.PollLiveSession(ctx, cfg)
+		if err != nil {
+			log.Printf("[live-preview] poll error: %v", err)
+			if !sleepCtx(ctx, cfg.HeartbeatDuration) {
+				return
+			}
+			continue
+		}
+		if session == nil {
+			continue // server already blocked for the long-poll window
+		}
+
+		select {
+		case sem <- struct{}{}:
+			go func(s *LiveSessionDTO) {
+				defer func() { <-sem }()
+				runLiveSession(ctx, client, s)
+			}(session)
+		default:
+			log.Printf("[live-preview] rejecting session %s: at max concurrent sessions (%d)", session.ID, maxConcurrentLiveSessions)
+			reportLiveFailure(client, gConfig.Load(), session.ID, "ffmpeg_failed", "edge is already streaming the maximum number of sessions")
+		}
+	}
+}
+
+func runLiveSession(parentCtx context.Context, client *Client, session *LiveSessionDTO) {
+	cfg := gConfig.Load()
+	if !cameraKeyKnown(cfg, session.CameraKey) {
+		reportLiveFailure(client, cfg, session.ID, "camera_unreachable", "camera not found in local config")
+		return
+	}
+
+	// Hard safety-net cap so a lost connection or backend restart can never
+	// leave an FFmpeg process running forever — the backend's own session
+	// expiry (plan.md's idle/hard timeout) is the primary control; this is
+	// only a local backstop.
+	ctx, cancel := context.WithTimeout(parentCtx, 20*time.Minute)
+	defer cancel()
+
+	if err := client.PostLiveSessionState(cfg, session.ID, "active", "", ""); err != nil {
+		log.Printf("[live-preview] session %s: failed to report active: %v", session.ID, err)
+	}
+
+	rtspURL := lookupCameraURL(cfg, session.CameraKey)
+	args := liveFFmpegArgs(rtspURL, session.FPS, session.MaxWidth, session.JPEGQuality)
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		reportLiveFailure(client, cfg, session.ID, "ffmpeg_failed", "capture failed")
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		reportLiveFailure(client, cfg, session.ID, "ffmpeg_failed", "capture failed")
+		return
+	}
+	log.Printf("[live-preview] session %s: streaming camera %s", session.ID, session.CameraKey)
+	defer func() {
+		cancel() // ensure ffmpeg is killed even on an early return
+		_ = cmd.Wait()
+	}()
+
+	frameCh := make(chan []byte, 1)
+	go func() {
+		defer close(frameCh)
+		_ = readMJPEGFrames(ctx, stdout, maxLiveFrameBytes, func(data []byte) bool {
+			pushLatestFrame(frameCh, data)
+			return true
+		})
+	}()
+
+	var seq uint64
+	consecutiveFailures := 0
+	for data := range frameCh {
+		if !cameraKeyKnown(gConfig.Load(), session.CameraKey) {
+			reportLiveFailure(client, cfg, session.ID, "camera_unreachable", "camera removed from local config")
+			return
+		}
+		seq++
+		cont, err := client.PostLiveSessionFrame(ctx, cfg, session.ID, seq, data)
+		if err != nil {
+			consecutiveFailures++
+			log.Printf("[live-preview] session %s: frame upload failed (%d consecutive): %v", session.ID, consecutiveFailures, err)
+			if consecutiveFailures >= 5 {
+				reportLiveFailure(client, cfg, session.ID, "ffmpeg_failed", "too many consecutive upload failures")
+				return
+			}
+			continue
+		}
+		consecutiveFailures = 0
+		if !cont {
+			log.Printf("[live-preview] session %s: server reported session ended, stopping", session.ID)
+			return
+		}
+	}
+
+	// frameCh closed: ffmpeg's stdout ended. If we didn't cancel the
+	// context ourselves, ffmpeg exited/errored on its own.
+	if ctx.Err() == nil {
+		reportLiveFailure(client, cfg, session.ID, "camera_unreachable", "camera stream ended unexpectedly")
+	}
+}
+
+// pushLatestFrame sends data on ch, dropping any previously-buffered unsent
+// frame first — this is what keeps a slow uploader from queuing up stale
+// frames behind a full ch (capacity 1): the newest frame always wins.
+func pushLatestFrame(ch chan []byte, data []byte) {
+	select {
+	case ch <- data:
+		return
+	default:
+	}
+	select {
+	case <-ch:
+	default:
+	}
+	select {
+	case ch <- data:
+	default:
+	}
+}
+
+func cameraKeyKnown(cfg *Config, cameraKey string) bool {
+	return lookupCameraURL(cfg, cameraKey) != ""
+}
+
+func lookupCameraURL(cfg *Config, cameraKey string) string {
+	for _, cam := range cfg.Cameras {
+		if cam.Key == cameraKey {
+			return cam.RtspURL
+		}
+	}
+	return ""
+}
+
+func reportLiveFailure(client *Client, cfg *Config, sessionID, code, message string) {
+	if err := client.PostLiveSessionState(cfg, sessionID, "failed", code, message); err != nil {
+		log.Printf("[live-preview] session %s: failure report failed: %v", sessionID, err)
+	}
+}
+
+// liveFFmpegArgs builds the ffmpeg argument array for a persistent MJPEG
+// stream: TCP transport with a connect/read timeout, frame-rate capped at
+// fps, width capped at maxWidth (aspect ratio preserved, even height
+// enforced), and MJPEG output piped to stdout at the requested quality
+// (ffmpeg -q:v scale: 2=best .. 31=worst).
+func liveFFmpegArgs(rtspURL string, fps, maxWidth, jpegQuality int) []string {
+	filter := fmt.Sprintf("fps=%d,scale=min(iw\\,%d):-2", fps, maxWidth)
+	return []string{
+		"-y",
+		// Some RTSP cameras emit non-monotonic/invalid PTS on their raw
+		// stream. Without regenerating timestamps, the fps filter has
+		// nothing valid to compute frame timing from and silently drops
+		// every single frame (confirmed on-device: zero bytes of output
+		// over a 6s capture until these flags were added).
+		"-fflags", "+genpts",
+		"-use_wallclock_as_timestamps", "1",
+		"-rtsp_transport", "tcp",
+		"-timeout", "10000000", // 10s connect/read timeout, in microseconds
+		"-i", rtspURL,
+		"-vf", filter,
+		"-q:v", strconv.Itoa(jpegQuality),
+		"-f", "mjpeg",
+		"-",
+	}
+}
+
+// readMJPEGFrames scans r for complete JPEG frames (SOI 0xFFD8 .. EOI
+// 0xFFD9) and calls onFrame for each one found, until ctx is cancelled, r
+// returns an error (ffmpeg exited), a frame exceeds maxFrameBytes (treated
+// as corrupt — dropped, scanning resumes), or onFrame returns false.
+func readMJPEGFrames(ctx context.Context, r io.Reader, maxFrameBytes int, onFrame func([]byte) bool) error {
+	br := bufio.NewReaderSize(r, 64*1024)
+	var buf bytes.Buffer
+	inFrame := false
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		b, err := br.ReadByte()
+		if err != nil {
+			return err
+		}
+
+		if !inFrame {
+			if b != 0xFF {
+				continue
+			}
+			next, err := br.Peek(1)
+			if err != nil || len(next) != 1 || next[0] != 0xD8 {
+				continue
+			}
+			_, _ = br.ReadByte() // consume the 0xD8
+			buf.Reset()
+			buf.WriteByte(0xFF)
+			buf.WriteByte(0xD8)
+			inFrame = true
+			continue
+		}
+
+		buf.WriteByte(b)
+		if buf.Len() > maxFrameBytes {
+			inFrame = false
+			buf.Reset()
+			continue
+		}
+		if buf.Len() >= 2 {
+			tail := buf.Bytes()[buf.Len()-2:]
+			if tail[0] == 0xFF && tail[1] == 0xD9 {
+				frame := make([]byte, buf.Len())
+				copy(frame, buf.Bytes())
+				inFrame = false
+				if !onFrame(frame) {
+					return nil
+				}
+			}
+		}
+	}
+}

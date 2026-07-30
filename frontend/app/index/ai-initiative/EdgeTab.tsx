@@ -11,7 +11,9 @@ import RefreshIcon from '@mui/icons-material/Refresh';
 import KeyIcon from '@mui/icons-material/Key';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import MemoryIcon from '@mui/icons-material/Memory';
+import VideocamIcon from '@mui/icons-material/Videocam';
 import { aiFetch } from '@/lib/aiAuth';
+import { workflowApi, type EdgeCamera } from '@/lib/workflowApi';
 import { CenteredSpinner } from '@/components/CenteredSpinner';
 import { useAlertDialog } from '@/components/AlertDialog';
 
@@ -26,6 +28,7 @@ interface EdgeDevice {
   status?: string;
   last_heartbeat_at?: string | null;
   created_at: string;
+  cameras?: EdgeCamera[];
 }
 
 const heartbeatText = (iso?: string | null) => {
@@ -59,7 +62,22 @@ export default function EdgeTab({ projectKey, visible }: { projectKey: string; v
       const res = await aiFetch(`/projects/${projectKey}/edges`);
       const body = await res.json();
       if (!res.ok) throw new Error(body?.detail || body?.title || 'Failed to load edge devices');
-      setEdges(Array.isArray(body?.data) ? body.data : []);
+      const rows: EdgeDevice[] = Array.isArray(body?.data) ? body.data : [];
+      const detailed = await Promise.all(rows.map(async (edge) => {
+        try {
+          const detail = await workflowApi.getEdge(projectKey, edge.edge_key);
+          const uniqueCameras = Array.from(
+            new Map((Array.isArray(detail.cameras) ? detail.cameras : [])
+              .map((camera) => [camera.camera_key, camera])).values(),
+          );
+          return { ...edge, cameras: uniqueCameras };
+        } catch {
+          // Keep the fleet usable while an older backend (without GET edge
+          // detail) is rolling out; the next refresh fills cameras in.
+          return edge;
+        }
+      }));
+      setEdges(detailed);
     } catch (error: any) {
       await showAlert(error?.message || 'Failed to load edge devices.');
     } finally {
@@ -172,6 +190,38 @@ export default function EdgeTab({ projectKey, visible }: { projectKey: string; v
                     <Typography variant="caption" color="text.secondary">
                       Last heartbeat: {heartbeatText(edge.last_heartbeat_at)}
                     </Typography>
+                    <Box sx={{ mt: 1.5, pt: 1.25, borderTop: '1px solid', borderColor: 'divider' }}>
+                      <Stack direction="row" alignItems="center" spacing={0.75} mb={0.75}>
+                        <VideocamIcon sx={{ fontSize: 16, color: 'text.secondary' }} />
+                        <Typography variant="caption" fontWeight={700}>
+                          Cameras {edge.cameras ? `(${edge.cameras.length})` : ''}
+                        </Typography>
+                      </Stack>
+                      {!edge.cameras ? (
+                        <Typography variant="caption" color="text.disabled">Camera status unavailable</Typography>
+                      ) : edge.cameras.length === 0 ? (
+                        <Typography variant="caption" color="text.secondary">No cameras reported</Typography>
+                      ) : (
+                        <Stack spacing={0.5}>
+                          {edge.cameras.map((camera) => {
+                            const status = (camera.status || 'unknown').toLowerCase();
+                            const isOnline = camera.enabled && ['ok', 'online', 'connected'].includes(status);
+                            return (
+                              <Stack key={camera.id} direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
+                                <Typography variant="caption" noWrap title={camera.camera_key}>{camera.camera_key}</Typography>
+                                <Chip
+                                  size="small"
+                                  label={!camera.enabled ? 'Disabled' : status}
+                                  color={isOnline ? 'success' : status === 'unknown' ? 'default' : 'error'}
+                                  variant={isOnline ? 'filled' : 'outlined'}
+                                  sx={{ height: 20, fontSize: '0.65rem' }}
+                                />
+                              </Stack>
+                            );
+                          })}
+                        </Stack>
+                      )}
+                    </Box>
                     <Stack direction="row" justifyContent="flex-end" spacing={0.5} mt={1}>
                       <IconButton title="Rotate token" onClick={() => rotateToken(edge)}><RefreshIcon fontSize="small" /></IconButton>
                       <IconButton title="Delete edge" color="error" onClick={() => deleteEdge(edge)}><DeleteIcon fontSize="small" /></IconButton>

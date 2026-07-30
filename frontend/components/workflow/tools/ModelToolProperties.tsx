@@ -1,16 +1,36 @@
 'use client';
 
-import React from 'react';
-import { Alert, MenuItem, Stack, TextField } from '@mui/material';
+import React, { useEffect, useState } from 'react';
+import { Alert, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import { ToolPropertyEditorProps } from './types';
+import { workflowApi, type ProjectModelVersion } from '@/lib/workflowApi';
+
+// Empty model_key means "use this project's latest trained model version" —
+// resolved fresh by ai-service on every Edge download request (see
+// edgeGetDeploymentModel/modelKeyForNode in workflow_handler.go), not baked
+// into the published definition. A non-empty value is a pinned
+// model_version_id UUID, resolved once and never silently swapped out from
+// under the author.
+const LATEST_MODEL_VALUE = '';
 
 export const ModelToolProperties: React.FC<ToolPropertyEditorProps> = ({
   config,
   onChange,
   errors,
+  projectKey,
 }) => {
   const safeConfig = config || {};
   const safeErrors = errors || {};
+
+  const [projectModels, setProjectModels] = useState<ProjectModelVersion[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void workflowApi.listModelVersions(projectKey)
+      .then((rows) => { if (!cancelled) setProjectModels(rows); })
+      .catch(() => { /* best-effort — the model list is informational here */ });
+    return () => { cancelled = true; };
+  }, [projectKey]);
 
   const setField = (field: string, value: any) => {
     onChange({
@@ -26,14 +46,26 @@ export const ModelToolProperties: React.FC<ToolPropertyEditorProps> = ({
       </Alert>
 
       <TextField
+        select
         size="small"
-        label="Model ID / Version Key"
-        value={safeConfig.model_key || ''}
+        label="Model"
+        value={safeConfig.model_key || LATEST_MODEL_VALUE}
         onChange={(e) => setField('model_key', e.target.value)}
         error={Boolean(safeErrors.model_key)}
-        placeholder="yolov8n-defect-v1"
-        helperText="Published model version identifier"
-      />
+        helperText={
+          projectModels.length === 0
+            ? 'This project has no trained model versions yet.'
+            : 'Pick a specific version to pin it, or leave on Latest to always run this project\'s newest trained model.'
+        }
+      >
+        <MenuItem value={LATEST_MODEL_VALUE}>Latest trained version (auto-updates)</MenuItem>
+        {projectModels.map((model) => (
+          <MenuItem key={model.id} value={model.id}>
+            {model.name || `Version ${model.version_num}`}
+            {model.is_pretrained ? ' · Pretrained' : ''}
+          </MenuItem>
+        ))}
+      </TextField>
 
       <TextField
         size="small"

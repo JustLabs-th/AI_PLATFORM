@@ -7,7 +7,7 @@ import { SnackbarProvider } from "notistack";
 import { useRouter, usePathname } from "next/navigation";
 
 import CircularProgress from "@mui/material/CircularProgress";
-import { useMediaQuery, useTheme, Box } from "@mui/material";
+import { Box } from "@mui/material";
 
 type ProvidersProps = {
   children: React.ReactNode;
@@ -29,12 +29,10 @@ const canAccessRoute = (pathname: string, isAdmin: boolean | null): boolean => {
 
 export const Providers: React.FC<ProvidersProps> = ({ children }) => {
   const router = useRouter();
-  const themex = useTheme();
   const pathname = usePathname();
   const [themeMode, setThemeMode] = useState<"light" | "dark">("dark");
   const [mounted, setMounted] = useState<boolean>(false);
   const [isCheckingAccess, setIsCheckingAccess] = useState<boolean>(true);
-  const isMobile = useMediaQuery(themex.breakpoints.down("sm"));
 
   // Load theme from localStorage
   useEffect(() => {

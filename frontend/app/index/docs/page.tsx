@@ -14,7 +14,6 @@ import CircularProgress from "@mui/material/CircularProgress";
 import Alert from "@mui/material/Alert";
 import Link from "@mui/material/Link";
 import { useTheme, Theme } from "@mui/material/styles";
-import MenuBookIcon from "@mui/icons-material/MenuBook";
 import { getAuthHeaders } from "@/app/callback/index";
 
 interface DocMeta {

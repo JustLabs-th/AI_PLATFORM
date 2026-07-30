@@ -16,6 +16,22 @@ type RuntimeState struct {
 	ModelVersion  int
 	Cameras       []CameraStatus
 	EventDelivery EventDeliveryStatus
+	Deployments   []DeploymentStatus
+}
+
+// DeploymentStatus is the operator-visible view of one supervised Workflow
+// deployment process — no payload, no secrets, no config.
+type DeploymentStatus struct {
+	ID       string `json:"id"`
+	Status   string `json:"status"`
+	Restarts int    `json:"restarts"`
+	LastErr  string `json:"last_error,omitempty"`
+}
+
+func (s *RuntimeState) SetDeployments(deployments []DeploymentStatus) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Deployments = deployments
 }
 
 // global singleton
@@ -48,6 +64,7 @@ type StatusSnapshot struct {
 	ModelVersion  int                 `json:"model_version"`
 	Cameras       []CameraStatus      `json:"cameras"`
 	EventDelivery EventDeliveryStatus `json:"event_delivery"`
+	Deployments   []DeploymentStatus  `json:"deployments"`
 }
 
 type EventDeliveryStatus struct {
@@ -80,5 +97,6 @@ func (s *RuntimeState) Snapshot() StatusSnapshot {
 		ModelVersion:  s.ModelVersion,
 		Cameras:       cams,
 		EventDelivery: s.EventDelivery,
+		Deployments:   append([]DeploymentStatus{}, s.Deployments...),
 	}
 }

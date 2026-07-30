@@ -1,0 +1,8 @@
+node_modules
+.next
+.git
+.env
+.env.*
+!.env.example
+frontend-dev.*.log
+npm-debug.log*

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"log"
 	"os"
+	"os/signal"
 	"runtime"
+	"syscall"
 )
 
 const version = "1.0.0"
@@ -53,10 +56,24 @@ func main() {
 	}
 	gRuntimeManager = NewRuntimeManager(cfg.RuntimeDir, cfg.PythonExecutable, cfg.PythonVersion, cfg.PackageIndexURL)
 
+	// Only the capture long-poll loop gets a cancellable context today —
+	// RunHeartbeat/RunEventDispatcher have no shutdown handling of their own
+	// (pre-existing; out of scope here to retrofit both uniformly).
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
 	go StartWebServer(cfg.WebPort)
 	go RunEventDispatcher(client)
+	go RunCapturePoll(ctx, client)
+	go RunLivePreviewPoll(ctx, client)
+	go RunDeploymentSupervisor(ctx, client, gRuntimeManager)
+	go RunHeartbeat(client)
 
-	RunHeartbeat(client)
+	// The heartbeat loop predates cancellable shutdown and blocks forever.
+	// Run it alongside the other workers so main can return as soon as the
+	// signal context is cancelled; process exit then tears down the remaining
+	// legacy loops without forcing systemd to wait for StopTimeoutSec.
+	<-ctx.Done()
 }
 
 func RuntimeCapabilities() EdgeCapabilities {

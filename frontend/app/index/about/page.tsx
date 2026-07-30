@@ -24,7 +24,6 @@ import thumbnail_image_d from "../../../public/thumbnail_image_d.jpg";
 import thumbnail_image_f from "../../../public/thumbnail_image_f.jpg";
 import srt_logo from "../../../public/srt_logo.png";
 import tsx from "../../../public/tsx.png";
-import sql from "../../../public/sql.png";
 import react from "../../../public/react.png";
 import redis from "../../../public/redis.png";
 import sumitomo from "../../../public/sumitomo.png";
