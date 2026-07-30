@@ -2143,6 +2143,25 @@ duration; stable error code; redacted error message; core resource metrics.
     artifacts" backlog item in Phase 6, not solved by this feature). This delivers the
     *local-network* offline case specifically — full air-gapped (zero network reachability at all)
     wheel bundling remains a distinct, unimplemented, and still-listed Phase 6 item.
+  - **Deployed to production (2026-07-30, same day).** Confirmed live infrastructure differs from
+    prior documentation: `192.168.89.15` is the gateway/nginx reverse proxy only — `ai-service`
+    itself runs on `192.168.89.10` (container `jmadmin-ai-service-1`, project name `jmadmin`); its
+    Postgres is on `192.168.89.11`. Applied migration 025 there directly (additive-only, verified no
+    prior rows existed to conflict), built/pushed
+    `192.168.89.12:5000/sumitomorubber_thailand/ai-service:0.1.0` (first versioned tag — previously
+    only `:latest` existed), and redeployed via `deploy/deploy.ps1 -Component ai-service -Execute`
+    (new `deploy/config.psd1`, gitignored, pointed at the confirmed real host/user/dir). Verified
+    healthy through the real gateway (`GET https://192.168.89.15/api/ai/health`) and confirmed
+    `GET https://192.168.89.15/api/ai/v1/pip/simple/` serves valid empty-index HTML in production.
+  - **Follow-up (user-directed, same day): removed the 30 placeholder packages migration 018 seeded**
+    (numpy, opencv-python-headless, ultralytics, shapely, etc.) from the registry — new migration
+    `026_remove_seeded_package_registry_mockups.sql` (`DELETE ... WHERE name IN (...)`, the exact 30
+    seeded names only, so it can never touch a real package an admin has since added under a
+    different name). Applied to production: `python_package_registry` now has 0 rows, ready for the
+    admin's own real package list. Tool-declared runtime packages (Camera's opencv, Model's
+    ultralytics, etc.) resolve independently of this table (`ResolveRuntime`'s "Tool packages" path
+    never checks the allowlist) — removing these rows only affects the admin UI list and the
+    allowlist warning for user-added extra packages, not real Workflow package resolution.
 
 ---
 
