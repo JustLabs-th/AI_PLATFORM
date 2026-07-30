@@ -5,10 +5,15 @@
 1. AI Service
 2. AI Worker
 3. Edge Agent ARM64 artifact build (manual device deployment)
+4. Frontend
 
-Frontend deployment is temporarily excluded from `-Component all` while its Docker build is being
-adapted to use npmmirror. `-Component frontend` remains available for an explicit test, but should
-not be used for the production release yet.
+Frontend's Docker build previously hung indefinitely inside `npm ci` — `package-lock.json` had a
+mix of `registry.npmjs.org` and `registry.npmmirror.com` "resolved" URLs, and the build network can
+reach `npmmirror.com` but not `npmjs.org` (2026-07-30: confirmed live, `npmjs.org` times out from
+inside the build). Fixed by regenerating the lockfile fully against `npmmirror.com` and adding
+`frontend/.npmrc` (now copied into the Docker build) so this stays consistent going forward — a full
+multi-stage build now completes in under two minutes. `-Component frontend` (and `-Component all`)
+are safe to use for production releases again.
 
 It is a dry-run by default. Remote mutation and registry push require `-Execute`.
 

@@ -30,8 +30,7 @@ if ($Version -notmatch "^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$") {
 }
 
 $selected = if ($Component -eq "all") {
-    # Frontend is temporarily excluded until the npmmirror-based image build is configured.
-    @("ai-service", "ai-worker", "edge-agent")
+    @("ai-service", "frontend", "ai-worker", "edge-agent")
 } else {
     @($Component)
 }

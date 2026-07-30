@@ -29,6 +29,7 @@ import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import Inventory2OutlinedIcon from '@mui/icons-material/Inventory2Outlined';
 import FolderZipOutlinedIcon from '@mui/icons-material/FolderZipOutlined';
 import UploadFileOutlinedIcon from '@mui/icons-material/UploadFileOutlined';
+import CloudDownloadOutlinedIcon from '@mui/icons-material/CloudDownloadOutlined';
 import ProtectedRoute from '@/components/ProtectedRoute';
 import { CenteredSpinner } from '@/components/CenteredSpinner';
 import { useAlertDialog } from '@/components/AlertDialog';
@@ -113,6 +114,8 @@ export default function PythonPackageRegistryPage() {
   const [packageFiles, setPackageFiles] = useState<PythonPackageFile[]>([]);
   const [filesLoading, setFilesLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [pypiVersion, setPypiVersion] = useState('');
+  const [fetching, setFetching] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -228,6 +231,7 @@ export default function PythonPackageRegistryPage() {
 
   const openFiles = async (item: PythonPackage) => {
     setFilesPackage(item);
+    setPypiVersion('');
     setFilesLoading(true);
     try {
       const files = await adminRequest<PythonPackageFile[]>(
@@ -256,6 +260,22 @@ export default function PythonPackageRegistryPage() {
       await showAlert(error instanceof Error ? error.message : 'Failed to upload package file.');
     } finally {
       setUploading(false);
+    }
+  };
+
+  const fetchFromPyPI = async () => {
+    if (!filesPackage) return;
+    setFetching(true);
+    try {
+      const fetched = await adminRequest<PythonPackageFile[]>(
+        `/admin/python-packages/${encodeURIComponent(filesPackage.name)}/fetch`,
+        { method: 'POST', body: pypiVersion.trim() ? { version: pypiVersion.trim() } : {} },
+      );
+      setPackageFiles((current) => [...current, ...(fetched || [])]);
+    } catch (error) {
+      await showAlert(error instanceof Error ? error.message : 'Failed to fetch package from PyPI.');
+    } finally {
+      setFetching(false);
     }
   };
 
@@ -424,7 +444,7 @@ export default function PythonPackageRegistryPage() {
           </DialogActions>
         </Dialog>
 
-        <Dialog open={Boolean(filesPackage)} onClose={() => !uploading && setFilesPackage(null)} fullWidth maxWidth="sm">
+        <Dialog open={Boolean(filesPackage)} onClose={() => !uploading && !fetching && setFilesPackage(null)} fullWidth maxWidth="sm">
           <DialogTitle component="div">
             Uploaded files — {filesPackage?.display_name || filesPackage?.name}
             <Typography variant="body2" color="text.secondary">
@@ -438,7 +458,7 @@ export default function PythonPackageRegistryPage() {
                 component="label"
                 variant="outlined"
                 startIcon={<UploadFileOutlinedIcon />}
-                disabled={uploading || filesLoading}
+                disabled={uploading || fetching || filesLoading}
               >
                 Upload wheel file
                 <input
@@ -452,6 +472,30 @@ export default function PythonPackageRegistryPage() {
                   }}
                 />
               </Button>
+
+              <Stack direction="row" gap={1} alignItems="flex-start">
+                <TextField
+                  size="small"
+                  label="Version (optional)"
+                  placeholder="latest"
+                  value={pypiVersion}
+                  onChange={(event) => setPypiVersion(event.target.value)}
+                  disabled={fetching}
+                  sx={{ flex: 1 }}
+                />
+                <Button
+                  variant="outlined"
+                  startIcon={<CloudDownloadOutlinedIcon />}
+                  onClick={() => void fetchFromPyPI()}
+                  disabled={fetching || filesLoading}
+                >
+                  Fetch from PyPI
+                </Button>
+              </Stack>
+              <Typography variant="caption" color="text.secondary" sx={{ mt: -1.5 }}>
+                Downloads the prebuilt wheel file(s) for this package straight from PyPI — no need to
+                download and upload it by hand. Leave version blank for the latest release.
+              </Typography>
 
               {filesLoading ? (
                 <CenteredSpinner />
@@ -471,7 +515,7 @@ export default function PythonPackageRegistryPage() {
                             {(file.size_bytes / (1024 * 1024)).toFixed(2)} MB · uploaded by {file.uploaded_by}
                           </Typography>
                         </Box>
-                        <IconButton size="small" color="error" title="Remove file" disabled={uploading} onClick={() => void deleteFile(file)}>
+                        <IconButton size="small" color="error" title="Remove file" disabled={uploading || fetching} onClick={() => void deleteFile(file)}>
                           <DeleteOutlineIcon fontSize="small" />
                         </IconButton>
                       </Stack>
@@ -482,7 +526,7 @@ export default function PythonPackageRegistryPage() {
             </Stack>
           </DialogContent>
           <DialogActions>
-            <Button onClick={() => setFilesPackage(null)} disabled={uploading}>Close</Button>
+            <Button onClick={() => setFilesPackage(null)} disabled={uploading || fetching}>Close</Button>
           </DialogActions>
         </Dialog>
 

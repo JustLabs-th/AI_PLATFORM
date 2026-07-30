@@ -18,13 +18,13 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 
 | # | Phase | Status | Where it stands / what's left before done |
 |---|-------|:------:|-------------------------------------------|
-| 0 | Workspace & Architecture | 🟡 | Runbooks, ADRs, topology, compatibility/release policy, manifest, and all CI gates are implemented and locally verified. Left: merge the workflow, then enable required checks on `master`. |
+| 0 | Workspace & Architecture | 🟡 | Runbooks, ADRs, topology, compatibility/release policy, manifest, and all CI gates are implemented and locally verified. **2026-07-30: fixed the frontend Docker build hanging indefinitely in `npm ci` (mixed npmjs.org/npmmirror.com lockfile, build network can only reach the latter) — `deploy/deploy.ps1 -Component all` includes frontend again.** Left: merge the workflow, then enable required checks on `master`. |
 | 1 | Identity & Authorization | 🟡 | JWT + refresh, admin guards, project membership. Left: owner/editor/viewer roles, authz tests, audit events. |
 | 2 | Dataset & Labeling | 🟡 | Labeling loop, AI-assist, job-linked annotations. Left: dataset snapshots, review states, quality reports. |
 | 3 | Model Training & Testing | 🟡 | Train/test/metrics/versions live. Left: reproducibility metadata, version compare, promotion/rollback. |
 | 4 | Workflow Builder | 🟡 | Editor, blocks, publish, optimistic lock. Left: hook extraction, migrations, undo/redo, autosave. |
 | 5 | Workflow Tool Nodes | 🟡 | Registry + typed editors + Python adapters authored. **2026-07-30: fixed a critical bug where no tool node authored through the real UI could ever publish or bind at runtime (`tool_key`/`toolType` shape mismatch) — live-verified for Event; shipped per-node Model version selection (published-with-workflow, no separate deploy-time step); fixed camera bindings crashing every deployment (`config_overrides` shape mismatch); Model tool: dropped the broken "Execution Device" control, added IoU/max-detections tunables, YOLO object tracking with persistent `track_id`, and track-based stability filtering/confidence smoothing; removed the standalone "Zone / ROI" tool node (duplicated Camera's own zone/ROI system, which is the real one).** Left: live-verify remaining tool types, custom-tool admin. |
-| 6 | Python Runtime & Packages | 🟡 | Admin registry, locks, isolated venvs. **2026-07-30: fixed `ResolveRuntime` never resolving any tool's packages for a real UI-authored workflow, and a malformed pip requirement line for range-constraint packages — both live-verified; shipped an internal PEP 503 package index (admin-uploaded wheels) so local-network-only Edges can install without public PyPI.** Left: full air-gapped wheel bundles (distinct from the local-network case just delivered), install task contract, arch artifacts, scanning. |
+| 6 | Python Runtime & Packages | 🟡 | Admin registry, locks, isolated venvs. **2026-07-30: fixed `ResolveRuntime` never resolving any tool's packages for a real UI-authored workflow, and a malformed pip requirement line for range-constraint packages — both live-verified; shipped an internal PEP 503 package index (admin-uploaded wheels) so local-network-only Edges can install without public PyPI; admin can now fetch a package's wheel(s) directly from PyPI by name instead of downloading/uploading by hand.** Left: full air-gapped wheel bundles (distinct from the local-network case just delivered), install task contract, arch artifacts, scanning. |
 | 7 | Edge Deploy & Execution | 🟡 | Registration, heartbeat, deploy API, **process supervisor running published Workflows end-to-end with per-node model download/injection, revision reconcile, upgrade-in-place restart (2s backoff), automatic rollback on repeated post-upgrade crash-loop, and a memory resource limit**. Left: persistent local state across Edge restart. |
 | 8 | Interactive Sessions | ⬜ | Not started. Depends on Edge supervisor + sandbox. |
 | 9 | Deploy Ops & Observability | ⬜ | Not started. Logs/metrics/alerts UI. |
@@ -2162,6 +2162,69 @@ duration; stable error code; redacted error message; core resource metrics.
     ultralytics, etc.) resolve independently of this table (`ResolveRuntime`'s "Tool packages" path
     never checks the allowlist) — removing these rows only affects the admin UI list and the
     allowlist warning for user-added extra packages, not real Workflow package resolution.
+
+- **Feature: fetch package wheels directly from PyPI (admin types a name, no manual
+  download/upload) — user-directed follow-up.** `ai-service` (unlike an Edge) has real public
+  internet access, so there's no reason to make the admin manually download a `.whl` to their own
+  machine first.
+  - **New, `ai-service`:** `packages.UseCase.FetchPackageFromPyPI(ctx, packageName, version,
+    uploadedBy string) ([]*domain.PythonPackageFile, error)` — same allowlist gate as
+    `UploadPackageFile`; calls PyPI's JSON API (`GET /pypi/{name}/json` for latest, or
+    `/pypi/{name}/{version}/json` pinned — both shapes return the resolved version's files under a
+    top-level `urls` array); filters to `packagetype == "bdist_wheel"` only (`ErrNoWheelAvailable` if
+    a release only ships an `sdist` — building from source isn't something this backend attempts);
+    **validates each file's URL host is exactly `files.pythonhosted.org`** before ever issuing the
+    download request (the package name is already admin-curated, but this is the only place
+    ai-service follows a URL sourced from an external API response, so it gets an explicit allowlist
+    rather than trusting the response shape implicitly); streams each matching wheel straight into
+    MinIO via `storage.S3.Upload` (existing `io.Reader`-based method — avoids buffering
+    multi-hundred-MB wheels like `torch`'s fully in memory the way the manual multipart path does)
+    and trusts PyPI's own reported `digests.sha256` rather than re-hashing a large stream. New route
+    `POST /v1/admin/python-packages/{package_name}/fetch` (huma, JSON body `{version?}`, admin-only,
+    same pattern as the other admin package routes). Frontend: the existing "Uploaded files" dialog
+    gained a "Version (optional)" field + "Fetch from PyPI" button alongside the manual upload
+    button.
+  - **Verification:** `go build`/`go vet`/`go test ./...` clean (8 new usecase tests using a local
+    `httptest.Server` swapped in for `pypiBaseURL` — no real network in tests — covering: unknown/
+    not-allowed package rejected before any PyPI call; PyPI 404 → `ErrPyPIPackageNotFound`; an
+    sdist-only release → `ErrNoWheelAvailable`; a file URL host other than `files.pythonhosted.org`
+    rejected). `npx tsc --noEmit` clean in frontend. **Manual local end-to-end proof:** fetched the
+    real `toml` package (no version → latest) against the live local stack — `toml-0.10.2-py2.py3-
+    none-any.whl` downloaded with correct size/sha256 and immediately appeared correctly in
+    `GET /v1/pip/simple/toml/` with a working link; separately confirmed both 404 paths (unknown
+    local package name vs. a locally-registered-but-nonexistent-on-PyPI name) return distinct,
+    correct error messages.
+
+- **Fix: the frontend's Docker build hung indefinitely inside `npm ci` — found while investigating
+  why frontend deployment was excluded from the production release toolkit.** Root cause was the
+  opposite of the initial guess: `package-lock.json` had a mix of `registry.npmjs.org` (708 entries)
+  and `registry.npmmirror.com` (300 entries) "resolved" URLs, and **the Docker build's network can
+  reach `npmmirror.com` but `npmjs.org` times out** (confirmed live via a plain `node:20-alpine`
+  container: `npmmirror.com` responded in ~3s, `npmjs.org` timed out at 10s) — so `npm ci` hung
+  trying to reach the unreachable host for the majority of packages. Matches the deploy toolkit's own
+  README note ("Docker build is being adapted to use npmmirror") — this is that adaptation.
+  - **Fix:** deleted `node_modules` and `package-lock.json`, ran a clean `npm install` with the
+    host's already-npmmirror-configured `~/.npmrc` in effect, producing a lockfile with all 996
+    `resolved` entries consistently on `registry.npmmirror.com` (0 on `npmjs.org`). Added
+    `frontend/.npmrc` (`registry=https://registry.npmmirror.com/`) to the repo so this no longer
+    depends on whoever's local global npm config happens to be, and updated `frontend/Dockerfile`'s
+    `dependencies` stage to `COPY package.json package-lock.json .npmrc ./` so the Docker build
+    always uses it too.
+  - **Re-enabled frontend in the release toolkit:** `deploy/deploy.ps1`'s `-Component all` again
+    includes `frontend` (previously hardcoded to skip it); `deploy/README.md` updated to describe the
+    real root cause and fix instead of the "temporarily excluded" placeholder note.
+  - **Verification:** full clean reinstall didn't change dependency resolution in any way that broke
+    anything — `npx tsc --noEmit` clean, `eslint .` clean (0 errors, only pre-existing warnings
+    unrelated to this change), `npm run build` (production build) succeeds,
+    `npx tsx --test components/workflow/definition.test.ts` 4/4 pass. **Manual proof, the actual bug
+    this was about:** `docker build --target dependencies` (the `npm ci` stage alone) completed in
+    42s (previously hung indefinitely, 10+ minutes with no progress); the full multi-stage build
+    (`npm run build` included) completed in 77s. Also live-verified `-Component frontend`'s dry-run
+    end to end (build + generated push/deploy commands) against the confirmed-real production host
+    (`192.168.89.10`, see the internal-package-index entry above for how that was confirmed).
+  - **Known limitation:** the frontend has not yet actually been deployed to production this session
+    (only dry-run verified) — the fix makes it possible again, but the actual production frontend
+    redeploy is a separate, not-yet-taken action.
 
 ---
 
