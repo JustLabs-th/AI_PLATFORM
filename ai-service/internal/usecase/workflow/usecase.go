@@ -223,6 +223,12 @@ func (uc *UseCase) EdgeUpdateInstallProgress(ctx context.Context, id, status str
 	return uc.repo.UpdateInstallationProgress(ctx, id, status, progress, message, errMsg)
 }
 
+// ListDeploymentIDsByEdgeAndRuntime finds every deployment waiting on a
+// shared runtime install, so its progress can be fanned out to each of them.
+func (uc *UseCase) ListDeploymentIDsByEdgeAndRuntime(ctx context.Context, edgeID, runtimeID string) ([]string, error) {
+	return uc.repo.ListDeploymentIDsByEdgeAndRuntime(ctx, edgeID, runtimeID)
+}
+
 func (uc *UseCase) GetWorkflowVersion(ctx context.Context, workflowID string, versionNum int) (*domain.WorkflowVersion, error) {
 	v, err := uc.repo.GetWorkflowVersion(ctx, workflowID, versionNum)
 	if err != nil {

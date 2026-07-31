@@ -2,11 +2,13 @@ package http
 
 import (
 	"ai-service/internal/domain"
+	"ai-service/internal/hub"
 	"ai-service/internal/rtspsafe"
 	edgeuc "ai-service/internal/usecase/edge"
 	modeluc "ai-service/internal/usecase/model"
 	packageuc "ai-service/internal/usecase/packages"
 	projectuc "ai-service/internal/usecase/project"
+	quicksetupuc "ai-service/internal/usecase/quicksetup"
 	workflowuc "ai-service/internal/usecase/workflow"
 	"ai-service/pkg/middleware"
 	"ai-service/pkg/storage"
@@ -26,6 +28,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 )
 
 // ── Tool Registry (static manifests) ─────────────────────────────────────────
@@ -630,6 +633,52 @@ type ValidateOutput struct {
 	}
 }
 
+type GenerateQuickSetupCodeInput struct {
+	ProjectKey  string `path:"project_key"`
+	WorkflowKey string `path:"workflow_key"`
+	Body        struct {
+		Zones []struct {
+			Name string `json:"name"`
+		} `json:"zones"`
+		ExtraLogic string `json:"extra_logic"`
+	}
+}
+
+type GenerateQuickSetupCodeOutput struct {
+	Body struct {
+		Data struct {
+			Code string `json:"code"`
+		} `json:"data"`
+	}
+}
+
+func (h *WorkflowHandler) generateQuickSetupCode(ctx context.Context, input *GenerateQuickSetupCodeInput) (*GenerateQuickSetupCodeOutput, error) {
+	_, caller, err := h.callerFromCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := h.resolveWorkflow(ctx, input.ProjectKey, input.WorkflowKey, caller); err != nil {
+		return nil, err
+	}
+
+	zones := make([]quicksetupuc.ZoneInput, 0, len(input.Body.Zones))
+	for _, z := range input.Body.Zones {
+		zones = append(zones, quicksetupuc.ZoneInput{Name: z.Name})
+	}
+
+	code, err := h.quicksetupUC.GenerateQuickSetupCode(ctx, zones, input.Body.ExtraLogic)
+	if err != nil {
+		if errors.Is(err, quicksetupuc.ErrNotConfigured) || errors.Is(err, quicksetupuc.ErrInvalidGeneration) {
+			return nil, huma.Error503ServiceUnavailable("quick setup code generation is unavailable")
+		}
+		return nil, huma.Error502BadGateway("failed to reach generation service")
+	}
+
+	out := &GenerateQuickSetupCodeOutput{}
+	out.Body.Data.Code = code
+	return out, nil
+}
+
 // Versions
 
 type PublishVersionInput struct {
@@ -829,19 +878,21 @@ type RuntimeOutput struct {
 // ── Handler ───────────────────────────────────────────────────────────────────
 
 type WorkflowHandler struct {
-	workflowUC  *workflowuc.UseCase
-	projectUC   *projectuc.UseCase
-	edgeUC      *edgeuc.UseCase
-	packageUC   *packageuc.UseCase
-	modelUC     *modeluc.UseCase
-	storage     *storage.S3
-	bucket      string
-	allowlistMu sync.RWMutex
-	allowlist   map[string]bool
+	workflowUC      *workflowuc.UseCase
+	projectUC       *projectuc.UseCase
+	edgeUC          *edgeuc.UseCase
+	packageUC       *packageuc.UseCase
+	modelUC         *modeluc.UseCase
+	quicksetupUC    *quicksetupuc.UseCase
+	storage         *storage.S3
+	bucket          string
+	allowlistMu     sync.RWMutex
+	allowlist       map[string]bool
+	deployStatusHub *hub.JobHub
 }
 
-func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.UseCase, projectUC *projectuc.UseCase, edgeUC *edgeuc.UseCase, pkgUC *packageuc.UseCase, modelUC *modeluc.UseCase, s3 *storage.S3, bucket string) {
-	h := &WorkflowHandler{workflowUC: workflowUC, projectUC: projectUC, edgeUC: edgeUC, packageUC: pkgUC, modelUC: modelUC, storage: s3, bucket: bucket}
+func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.UseCase, projectUC *projectuc.UseCase, edgeUC *edgeuc.UseCase, pkgUC *packageuc.UseCase, modelUC *modeluc.UseCase, quicksetupUC *quicksetupuc.UseCase, s3 *storage.S3, bucket string, deployStatusHub *hub.JobHub) {
+	h := &WorkflowHandler{workflowUC: workflowUC, projectUC: projectUC, edgeUC: edgeUC, packageUC: pkgUC, modelUC: modelUC, quicksetupUC: quicksetupUC, storage: s3, bucket: bucket, deployStatusHub: deployStatusHub}
 
 	// Load allowlist from DB; fall back to built-in defaults on error.
 	if al, err := pkgUC.AllowlistMap(context.Background()); err == nil {
@@ -860,6 +911,13 @@ func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.
 	router.Get("/v1/edge/deployments", h.edgePollDeployments)
 	router.Get("/v1/edge/workflow-versions/{id}", h.edgeGetWorkflowVersion)
 	router.Get("/v1/edge/deployments/{deployment_id}/model", h.edgeGetDeploymentModel)
+
+	// ── Browser-facing deployment status stream (raw chi: WebSocket upgrade) ────
+	// Auth: the global Auth middleware already validates the JWT for any path
+	// ending in "/stream" via ?token= (see pkg/middleware/auth.go), the same
+	// mechanism /v1/jobs/{id}/stream relies on — no separate token handling
+	// needed here, just read claims from context like every other handler.
+	router.Get("/v1/deployments/{deployment_id}/stream", h.streamDeployment)
 
 	// ── Admin: internal package index upload (multipart, raw chi) ───────────────
 	router.Post("/v1/admin/python-packages/{package_name}/files", h.adminUploadPackageFile)
@@ -931,6 +989,15 @@ func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.
 		Tags:        []string{"Workflows"},
 		Middlewares: huma.Middlewares{requireAuth},
 	}, h.validateWorkflow)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "generate-quick-setup-code",
+		Method:      http.MethodPost,
+		Path:        "/v1/projects/{project_key}/workflows/{workflow_key}/quick-setup/generate-code",
+		Summary:     "Generate Quick Setup pipeline code via the internal LLM",
+		Tags:        []string{"Workflows"},
+		Middlewares: huma.Middlewares{requireAuth},
+	}, h.generateQuickSetupCode)
 
 	// ── Versions ─────────────────────────────────────────────────────────────
 	huma.Register(api, huma.Operation{
@@ -1585,7 +1652,98 @@ func (h *WorkflowHandler) edgeReportDeploymentStatus(w http.ResponseWriter, r *h
 		jsonError(w, "failed to update deployment status", http.StatusInternalServerError)
 		return
 	}
+	eventType := "progress"
+	if body.Status == domain.DeployStatusFailed {
+		eventType = "failed"
+	}
+	h.deployStatusHub.Publish(deploymentID, hub.Event{
+		Type: eventType, Status: body.Status, Progress: body.Progress, Message: body.Message, Error: body.Error,
+	})
 	jsonOK(w, map[string]bool{"ok": true})
+}
+
+// streamDeployment upgrades to WebSocket and streams hub.Events for a single
+// deployment's status and (if it shares a runtime install with other
+// deployments) that install's progress. Any path ending in "/stream" is
+// already exempted from requiring the standard header-based JWT by the
+// global Auth middleware, which instead validates ?token= itself and
+// populates the same claims context — so this reads claims exactly like
+// every huma-registered handler does, no separate token handling needed.
+func (h *WorkflowHandler) streamDeployment(w http.ResponseWriter, r *http.Request) {
+	claims := middleware.ClaimsFrom(r.Context())
+	if claims == nil {
+		http.Error(w, `{"error":"missing token"}`, http.StatusUnauthorized)
+		return
+	}
+	deploymentID := chi.URLParam(r, "deployment_id")
+	dep, err := h.workflowUC.GetDeployment(r.Context(), deploymentID)
+	if err != nil || dep == nil {
+		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+		return
+	}
+	caller := projectuc.Caller{UserID: claims.UserID, IsAdmin: claims.IsAdmin}
+	if err := h.projectUC.Authorize(r.Context(), dep.ProjectID, caller, domain.ProjectActionRead); err != nil {
+		http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
+		return
+	}
+
+	conn, err := wsUpgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+
+	// Send a snapshot from current DB state so the client isn't blank on
+	// connect, then close immediately if already terminal.
+	switch dep.Status {
+	case domain.DeployStatusFailed:
+		errMsg := ""
+		if dep.LastError != nil {
+			errMsg = *dep.LastError
+		}
+		_ = conn.WriteJSON(hub.Event{Type: "failed", Status: dep.Status, Error: errMsg})
+		return
+	case domain.DeployStatusRunning, domain.DeployStatusDeployed:
+		_ = conn.WriteJSON(hub.Event{Type: "complete", Status: dep.Status, Progress: 100})
+		return
+	default:
+		msg := ""
+		if dep.InstallMessage != nil {
+			msg = *dep.InstallMessage
+		}
+		_ = conn.WriteJSON(hub.Event{Type: "progress", Status: dep.Status, Progress: dep.InstallProgress, Message: msg})
+	}
+
+	ch := h.deployStatusHub.Subscribe(deploymentID)
+	defer h.deployStatusHub.Unsubscribe(deploymentID, ch)
+
+	ping := time.NewTicker(30 * time.Second)
+	defer ping.Stop()
+
+	for {
+		select {
+		case event, ok := <-ch:
+			if !ok {
+				return
+			}
+			if err := conn.WriteJSON(event); err != nil {
+				return
+			}
+			// A deployment reaching a running/ready state is this view's
+			// finish line (the dialog's "Ready/Running" step) even though,
+			// unlike a one-shot training job, the deployment itself keeps
+			// living — reconnecting later shows whatever state it's in then.
+			if event.Type == "failed" || (event.Type == "progress" && (event.Status == domain.DeployStatusRunning || event.Status == domain.DeployStatusDeployed)) {
+				return
+			}
+		case <-ping.C:
+			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return
+			}
+		case <-r.Context().Done():
+			return
+		}
+	}
 }
 
 // edgePollDeployments is the Edge process supervisor's discovery endpoint:
@@ -1998,6 +2156,7 @@ func (h *WorkflowHandler) edgeInstallProgress(w http.ResponseWriter, r *http.Req
 		jsonError(w, "failed to update progress", http.StatusInternalServerError)
 		return
 	}
+	h.publishInstallEvent(r.Context(), inst, hub.Event{Type: "progress", Status: body.Status, Progress: body.Progress, Message: body.Message})
 	jsonOK(w, map[string]bool{"ok": true})
 }
 
@@ -2008,11 +2167,11 @@ func (h *WorkflowHandler) edgeInstallComplete(w http.ResponseWriter, r *http.Req
 		jsonError(w, err.Error(), http.StatusUnauthorized)
 		return
 	}
-	_ = inst
 	if err := h.workflowUC.EdgeUpdateInstallProgress(r.Context(), id, domain.InstallStatusReady, 100, "Installation complete", ""); err != nil {
 		jsonError(w, "failed to update status", http.StatusInternalServerError)
 		return
 	}
+	h.publishInstallEvent(r.Context(), inst, hub.Event{Type: "progress", Status: domain.InstallStatusReady, Progress: 100, Message: "Installation complete"})
 	jsonOK(w, map[string]bool{"ok": true})
 }
 
@@ -2023,7 +2182,6 @@ func (h *WorkflowHandler) edgeInstallFailed(w http.ResponseWriter, r *http.Reque
 		jsonError(w, err.Error(), http.StatusUnauthorized)
 		return
 	}
-	_ = inst
 	var body struct {
 		Error string `json:"error"`
 	}
@@ -2035,7 +2193,22 @@ func (h *WorkflowHandler) edgeInstallFailed(w http.ResponseWriter, r *http.Reque
 		jsonError(w, "failed to update status", http.StatusInternalServerError)
 		return
 	}
+	h.publishInstallEvent(r.Context(), inst, hub.Event{Type: "failed", Status: domain.InstallStatusFailed, Error: body.Error})
 	jsonOK(w, map[string]bool{"ok": true})
+}
+
+// publishInstallEvent fans a runtime install's progress out to every
+// deployment on the same Edge waiting on that shared install — a runtime
+// install is keyed by (runtime, edge), not by deployment, so one install can
+// serve several deployments with identical locked packages at once.
+func (h *WorkflowHandler) publishInstallEvent(ctx context.Context, inst *domain.WorkflowRuntimeInstallation, event hub.Event) {
+	depIDs, err := h.workflowUC.ListDeploymentIDsByEdgeAndRuntime(ctx, inst.EdgeID, inst.RuntimeID)
+	if err != nil {
+		return
+	}
+	for _, depID := range depIDs {
+		h.deployStatusHub.Publish(depID, event)
+	}
 }
 
 // ── Admin: package registry handlers ─────────────────────────────────────────

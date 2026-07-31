@@ -95,6 +95,8 @@ type WorkflowDeployment struct {
 	DesiredRevision   int             `db:"desired_revision"    json:"desired_revision"`
 	DeployedRevision  int             `db:"deployed_revision"   json:"deployed_revision"`
 	Status            string          `db:"status"              json:"status"` // pending|deploying|deployed|running|stopped|failed|offline|remove_pending|removed
+	InstallProgress   int             `db:"install_progress"    json:"install_progress,omitempty"`
+	InstallMessage    *string         `db:"install_message"     json:"install_message,omitempty"`
 	ConfigOverrides   json.RawMessage `db:"config_overrides"    json:"config_overrides"`
 	SecretBindings    json.RawMessage `db:"secret_bindings"     json:"-"` // never sent in API responses
 	DeployedAt        *time.Time      `db:"deployed_at"         json:"deployed_at,omitempty"`

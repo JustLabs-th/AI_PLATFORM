@@ -1,15 +1,18 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -144,7 +147,29 @@ func (m *RuntimeManager) Prepare(
 		pipArgs = append(pipArgs, "--index-url", effectiveIndexURL)
 	}
 	pipArgs = append(pipArgs, "-r", lockPath)
-	if err := runCommand(ctx, venvPython(staging), pipArgs...); err != nil {
+
+	total := countLockPackages(spec.RequirementsLock)
+	installed := 0
+	onLine := func(line string) {
+		m := pipCollectingRe.FindStringSubmatch(line)
+		if m == nil {
+			return
+		}
+		installed++
+		progress := 30
+		if total > 0 {
+			progress = 30 + int(float64(installed)/float64(total)*55.0)
+			if progress > 85 {
+				progress = 85
+			}
+		}
+		report(RuntimeProgress{
+			Status:   "installing",
+			Progress: progress,
+			Message:  fmt.Sprintf("installing package %d/%d: %s", installed, total, m[1]),
+		})
+	}
+	if err := runCommandStreaming(ctx, onLine, venvPython(staging), pipArgs...); err != nil {
 		return fmt.Errorf("install locked packages: %w", err)
 	}
 
@@ -257,6 +282,72 @@ func runCommand(ctx context.Context, name string, args ...string) error {
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		message := strings.TrimSpace(string(output))
+		if len(message) > 2000 {
+			message = message[len(message)-2000:]
+		}
+		return fmt.Errorf("%w: %s", err, message)
+	}
+	return nil
+}
+
+// countLockPackages counts requirement lines in a requirements.lock — one
+// package per non-blank, non-comment line (mirrors the line classification
+// lockHasHashes already uses; ai-service's lock renderer never emits
+// continuation lines, see edge-agent's translateRuntimeLock).
+func countLockPackages(content string) int {
+	count := 0
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		count++
+	}
+	return count
+}
+
+// pipCollectingRe matches pip's own "Collecting <name>..." line, printed
+// once per requirement as it starts resolving/downloading it. This only
+// gives one event per package (not per download chunk), which is exactly
+// the milestone-rate granularity already proven reliable for the
+// deployment status WebSocket, unlike per-batch training progress.
+var pipCollectingRe = regexp.MustCompile(`^Collecting\s+(\S+)`)
+
+// runCommandStreaming runs name with args, invoking onLine for each line of
+// combined stdout+stderr as it is produced (unlike runCommand, which only
+// returns output after the process exits). Output is still buffered for the
+// error message on failure, identically to runCommand.
+func runCommandStreaming(ctx context.Context, onLine func(line string), name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	pr, pw := io.Pipe()
+	cmd.Stdout = pw
+	cmd.Stderr = pw
+
+	var buf strings.Builder
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		scanner := bufio.NewScanner(pr)
+		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		for scanner.Scan() {
+			line := scanner.Text()
+			buf.WriteString(line)
+			buf.WriteByte('\n')
+			if onLine != nil {
+				onLine(line)
+			}
+		}
+	}()
+
+	err := cmd.Start()
+	if err == nil {
+		err = cmd.Wait()
+	}
+	_ = pw.Close()
+	<-done
+
+	if err != nil {
+		message := strings.TrimSpace(buf.String())
 		if len(message) > 2000 {
 			message = message[len(message)-2000:]
 		}

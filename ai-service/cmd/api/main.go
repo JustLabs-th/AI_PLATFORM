@@ -14,6 +14,7 @@ import (
 	modeluc "ai-service/internal/usecase/model"
 	packageuc "ai-service/internal/usecase/packages"
 	projectuc "ai-service/internal/usecase/project"
+	quicksetupuc "ai-service/internal/usecase/quicksetup"
 	workflowuc "ai-service/internal/usecase/workflow"
 	"ai-service/pkg/jwt"
 	apimiddleware "ai-service/pkg/middleware"
@@ -78,6 +79,11 @@ func main() {
 	workflowUC := workflowuc.New(workflowRepo)
 	workflowUC.SetDeploymentHub(hub.NewDeploymentHub())
 	pkgUC := packageuc.New(packageRepo, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
+	quicksetupUC := quicksetupuc.New(
+		getEnv("OLLAMA_BASE_URL", ""),
+		getEnv("OLLAMA_MODEL", "qwen3.6:35b"),
+		getEnvDuration("OLLAMA_TIMEOUT_SECONDS", 20*time.Second),
+	)
 	eventUC := eventuc.New(eventRepo, workflowRepo)
 	go eventUC.RunRetentionSweeper(context.Background(), getEnvDuration("EVENT_RETENTION_SWEEP_SECONDS", 1*time.Hour))
 	captureHub := hub.NewCaptureHub()
@@ -171,6 +177,7 @@ func main() {
 	router.Get("/docs", serveAPIDocs)
 
 	jobHub := hub.New()
+	deployStatusHub := hub.New()
 
 	// handlers
 	httphandler.NewAuthHandler(api, authUC)
@@ -180,7 +187,7 @@ func main() {
 	workerH := httphandler.NewWorkerHandler(api, router, modelUC, mediaUC, projectUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"), jobHub, jwtManager)
 	workerH.RegisterImportRoute(router)
 	httphandler.NewEdgeHandler(router, edgeUC, modelUC, mediaUC, projectUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
-	httphandler.NewWorkflowHandler(api, router, workflowUC, projectUC, edgeUC, pkgUC, modelUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
+	httphandler.NewWorkflowHandler(api, router, workflowUC, projectUC, edgeUC, pkgUC, modelUC, quicksetupUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"), deployStatusHub)
 	httphandler.NewEventHandler(api, router, eventUC, projectUC, edgeUC)
 	httphandler.NewCaptureHandler(api, router, captureUC, edgeUC, mediaUC, projectUC)
 	httphandler.NewLivePreviewHandler(api, router, livePreviewUC, edgeUC, mediaUC, projectUC)

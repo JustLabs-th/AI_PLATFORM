@@ -273,7 +273,8 @@ func (r *postgresWorkflowRepo) GetDeployment(ctx context.Context, id string) (*d
 	var d domain.WorkflowDeployment
 	err := r.db.GetContext(ctx, &d,
 		`SELECT id, project_id, workflow_version_id, edge_id, model_version_id,
-		        desired_revision, deployed_revision, status, config_overrides,
+		        desired_revision, deployed_revision, status, install_progress, install_message,
+		        config_overrides,
 		        deployed_at, last_heartbeat_at, last_error, created_by, created_at, updated_at
 		 FROM workflow_deployments WHERE id = $1`,
 		id)
@@ -287,7 +288,8 @@ func (r *postgresWorkflowRepo) ListDeployments(ctx context.Context, projectID st
 	var rows []domain.WorkflowDeployment
 	err := r.db.SelectContext(ctx, &rows,
 		`SELECT id, project_id, workflow_version_id, edge_id, model_version_id,
-		        desired_revision, deployed_revision, status, config_overrides,
+		        desired_revision, deployed_revision, status, install_progress, install_message,
+		        config_overrides,
 		        deployed_at, last_heartbeat_at, last_error, created_by, created_at, updated_at
 		 FROM workflow_deployments WHERE project_id = $1 ORDER BY created_at DESC`,
 		projectID)
@@ -298,7 +300,8 @@ func (r *postgresWorkflowRepo) ListDeploymentsByEdge(ctx context.Context, edgeID
 	var rows []domain.WorkflowDeployment
 	err := r.db.SelectContext(ctx, &rows,
 		`SELECT id, project_id, workflow_version_id, edge_id, model_version_id,
-		        desired_revision, deployed_revision, status, config_overrides,
+		        desired_revision, deployed_revision, status, install_progress, install_message,
+		        config_overrides,
 		        deployed_at, last_heartbeat_at, last_error, created_by, created_at, updated_at
 		 FROM workflow_deployments WHERE edge_id = $1 AND status <> $2 ORDER BY created_at ASC`,
 		edgeID, domain.DeployStatusRemoved)
@@ -446,4 +449,16 @@ func (r *postgresWorkflowRepo) ReportDeploymentProgress(ctx context.Context, id,
 		 WHERE id = $1`,
 		id, status, progress, message, errPtr, deployedRevision)
 	return err
+}
+
+func (r *postgresWorkflowRepo) ListDeploymentIDsByEdgeAndRuntime(ctx context.Context, edgeID, runtimeID string) ([]string, error) {
+	var ids []string
+	err := r.db.SelectContext(ctx, &ids,
+		`SELECT DISTINCT d.id
+		 FROM workflow_deployments d
+		 JOIN workflow_versions v ON v.id = d.workflow_version_id
+		 JOIN workflow_runtimes rt ON rt.runtime_hash = v.runtime_hash
+		 WHERE d.edge_id = $1 AND rt.id = $2 AND d.status != 'removed'`,
+		edgeID, runtimeID)
+	return ids, err
 }

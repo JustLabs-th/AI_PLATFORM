@@ -84,4 +84,7 @@ export interface WorkflowDefinition {
     python_version: string;
     packages: WorkflowPackageDefinition[];
   };
+  quickSetup?: {
+    extraLogic?: string;
+  };
 }

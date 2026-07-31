@@ -99,6 +99,10 @@ export const workflowApi = {
   validate: (projectKey: string, workflowKey: string, definition: WorkflowJson) =>
     request<{ valid: boolean; errors?: unknown[]; warnings?: unknown[] }>(
       `${workflow(projectKey, workflowKey)}/validate`, { method: 'POST', body: { definition_json: definition } }),
+  generateQuickSetupCode: (projectKey: string, workflowKey: string, zones: Array<{ name: string }>, extraLogic: string) =>
+    request<{ code: string }>(`${workflow(projectKey, workflowKey)}/quick-setup/generate-code`, {
+      method: 'POST', body: { zones, extra_logic: extraLogic },
+    }),
   publish: (projectKey: string, workflowKey: string, changeNote = '') =>
     request<WorkflowVersion>(`${workflow(projectKey, workflowKey)}/versions`, {
       method: 'POST', body: { change_note: changeNote },

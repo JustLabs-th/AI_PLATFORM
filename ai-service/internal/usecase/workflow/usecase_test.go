@@ -162,6 +162,27 @@ func (r *fakeRepo) ReportDeploymentProgress(ctx context.Context, id, status stri
 	return nil
 }
 
+// ListDeploymentIDsByEdgeAndRuntime's fake treats runtimeID as if it were
+// directly the version's RuntimeHash (the fake has no workflow_runtimes
+// table to translate a runtime row ID into a hash) — good enough to test
+// the usecase-layer fan-out logic; the real join is exercised live.
+func (r *fakeRepo) ListDeploymentIDsByEdgeAndRuntime(ctx context.Context, edgeID, runtimeID string) ([]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var ids []string
+	for _, d := range r.deployments {
+		if d.EdgeID != edgeID || d.Status == "removed" {
+			continue
+		}
+		v, ok := r.versions[d.WorkflowVersionID]
+		if !ok || v.RuntimeHash == nil || *v.RuntimeHash != runtimeID {
+			continue
+		}
+		ids = append(ids, d.ID)
+	}
+	return ids, nil
+}
+
 func (r *fakeRepo) GetOrCreateRuntime(ctx context.Context, runtimeHash, pythonVersion, platform string, lockJSON []byte) (*domain.WorkflowRuntime, error) {
 	return nil, nil
 }
@@ -406,6 +427,44 @@ func TestReportDeploymentProgress_DeployedRevisionOnlyUpdatedWhenNonNil(t *testi
 	}
 	if got.Status != "running" {
 		t.Fatalf("expected status running, got %q", got.Status)
+	}
+}
+
+func TestListDeploymentIDsByEdgeAndRuntime(t *testing.T) {
+	repo := newFakeRepo()
+	uc := New(repo)
+	hashA := "sha256:aaaa"
+	hashB := "sha256:bbbb"
+	repo.versions["v-a1"] = &domain.WorkflowVersion{ID: "v-a1", RuntimeHash: &hashA}
+	repo.versions["v-a2"] = &domain.WorkflowVersion{ID: "v-a2", RuntimeHash: &hashA}
+	repo.versions["v-b"] = &domain.WorkflowVersion{ID: "v-b", RuntimeHash: &hashB}
+
+	// Two deployments on edge-1 share runtime hashA (same shared install).
+	d1 := &domain.WorkflowDeployment{EdgeID: "edge-1", WorkflowVersionID: "v-a1"}
+	d2 := &domain.WorkflowDeployment{EdgeID: "edge-1", WorkflowVersionID: "v-a2"}
+	// A deployment with a different runtime hash on the same edge must not match.
+	d3 := &domain.WorkflowDeployment{EdgeID: "edge-1", WorkflowVersionID: "v-b"}
+	// A deployment with the same runtime hash but a different edge must not match.
+	d4 := &domain.WorkflowDeployment{EdgeID: "edge-2", WorkflowVersionID: "v-a1"}
+	for _, d := range []*domain.WorkflowDeployment{d1, d2, d3, d4} {
+		if err := repo.CreateDeployment(context.Background(), d); err != nil {
+			t.Fatalf("seed deployment: %v", err)
+		}
+	}
+
+	ids, err := uc.ListDeploymentIDsByEdgeAndRuntime(context.Background(), "edge-1", hashA)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got := map[string]bool{}
+	for _, id := range ids {
+		got[id] = true
+	}
+	if len(got) != 2 || !got[d1.ID] || !got[d2.ID] {
+		t.Fatalf("expected exactly {%s, %s}, got %v", d1.ID, d2.ID, ids)
+	}
+	if got[d3.ID] || got[d4.ID] {
+		t.Fatalf("expected d3/d4 excluded, got %v", ids)
 	}
 }
 

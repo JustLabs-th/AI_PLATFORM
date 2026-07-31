@@ -1,0 +1,52 @@
+"use client";
+
+import { AI_API_BASE, getAccessToken } from "@/lib/aiAuth";
+
+export type DeploymentStatusEvent =
+  | { type: "progress"; status: string; progress: number; message: string }
+  | { type: "complete"; status: string; progress: number }
+  | { type: "failed"; status: string; error: string };
+
+// Mirrors lib/jobProgressStream.ts's subscribeToJobProgress exactly, pointed
+// at the deployment status stream instead of the training job stream. Unlike
+// a training job, a deployment isn't inherently one-shot — the backend closes
+// the socket once the deployment reaches a running/deployed state or fails,
+// but nothing stops the caller from reconnecting later to check on it again.
+export function subscribeToDeploymentStatus(
+  deploymentId: string,
+  onEvent: (event: DeploymentStatusEvent) => void,
+  onConnectionChange?: (connected: boolean) => void
+): () => void {
+  let socket: WebSocket | null = null;
+  let cancelled = false;
+
+  void getAccessToken().then((token) => {
+    if (cancelled || !token) return;
+    const base = AI_API_BASE.replace(/^https:/, "wss:").replace(/^http:/, "ws:");
+    const url = `${base}/v1/deployments/${encodeURIComponent(deploymentId)}/stream?token=${encodeURIComponent(token)}`;
+    socket = new WebSocket(url);
+    socket.onopen = () => onConnectionChange?.(true);
+    socket.onmessage = (message) => {
+      try {
+        const event = JSON.parse(String(message.data)) as DeploymentStatusEvent;
+        if (
+          event.type === "progress" ||
+          event.type === "complete" ||
+          event.type === "failed"
+        ) {
+          onEvent(event);
+        }
+      } catch {
+        // Ignore malformed/non-JSON frames.
+      }
+    };
+    socket.onerror = () => onConnectionChange?.(false);
+    socket.onclose = () => onConnectionChange?.(false);
+  });
+
+  return () => {
+    cancelled = true;
+    if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
+    socket = null;
+  };
+}

@@ -13,6 +13,34 @@ export const keyFromName = (value: string) =>
     .replace(/[^\p{L}\p{N}]+/gu, '-')
     .replace(/^-+|-+$/g, '');
 
+// Deterministic fallback for QuickSetupForm's Camera -> Model -> Event
+// pipeline (see components/workflow/QuickSetupForm.tsx for the fixed node
+// keys this assumes). WorkflowTab.tsx asks the backend's LLM-backed
+// quick-setup/generate-code endpoint first; this template only runs when
+// that request fails for any reason (not configured, unreachable, or
+// output that failed the backend's own validator), so it never blocks
+// someone configuring a camera on the LLM being available.
+// Only auto-inserts a zone filter when exactly one zone is configured;
+// multiple zones are left for manual/Canvas editing in this prototype.
+export const generateQuickSetupCode = (cameraConfig: Record<string, any> | undefined): string => {
+  const zones = Array.isArray(cameraConfig?.zones) ? cameraConfig!.zones : [];
+  const lines = [
+    'import tools',
+    '',
+    'frame = tools.camera.capture("camera-1")',
+    'result = tools.model.predict("model-1", frame)',
+    'detections = result.get("detections", [])',
+  ];
+  if (zones.length === 1 && zones[0]?.name) {
+    lines.push(`detections = tools.camera.filter_by_zone("camera-1", ${JSON.stringify(zones[0].name)}, detections)`);
+  }
+  lines.push(
+    'event_id = tools.event.emit("event-output-1", {"detections": detections})',
+    'print("emitted", event_id, "detections:", len(detections), flush=True)',
+  );
+  return lines.join('\n') + '\n';
+};
+
 export const isCameraType = (type?: string) =>
   Boolean(type?.toLowerCase().includes('camera'));
 
@@ -29,6 +57,7 @@ export const newWorkflowDefinition = (): WorkflowDefinition => ({
   ],
   edges: [],
   runtime: { python_version: '3.12', packages: [] },
+  quickSetup: { extraLogic: '' },
   code_blocks: [
     {
       id: crypto.randomUUID(),
@@ -109,6 +138,7 @@ export const toApiWorkflowDefinition = (
       };
     }),
     runtime: definition.runtime,
+    quick_setup: { extra_logic: definition.quickSetup?.extraLogic || '' },
   };
 };
 
@@ -220,6 +250,7 @@ export const parseWorkflowDefinition = (
           packages: Array.isArray(parsed.runtime.packages) ? parsed.runtime.packages : [],
         }
         : { python_version: '3.12', packages: [] },
+      quickSetup: { extraLogic: String(parsed.quick_setup?.extra_logic || '') },
     };
   } catch {
     return newWorkflowDefinition();

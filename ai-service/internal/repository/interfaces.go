@@ -254,6 +254,12 @@ type WorkflowRepository interface {
 	// deployedRevision is nil except on the "running" report, where the Edge
 	// sends the DesiredRevision it just converged to.
 	ReportDeploymentProgress(ctx context.Context, id, status string, progress int, message, errMsg string, deployedRevision *int) error
+	// ListDeploymentIDsByEdgeAndRuntime finds every non-removed deployment on
+	// edgeID whose published version resolves to runtimeID (workflow_runtimes.id)
+	// — used to fan out a runtime install's progress to every deployment that
+	// is waiting on it, since one shared runtime install can serve multiple
+	// deployments with identical locked packages on the same Edge.
+	ListDeploymentIDsByEdgeAndRuntime(ctx context.Context, edgeID, runtimeID string) ([]string, error)
 
 	// ── Workflow Runtimes ─────────────────────────────────────────────────────
 	// GetOrCreateRuntime upserts a workflow_runtimes record by runtime_hash.

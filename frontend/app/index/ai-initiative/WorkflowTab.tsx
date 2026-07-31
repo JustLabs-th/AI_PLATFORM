@@ -1,19 +1,7 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  Background,
-  Controls,
-  MiniMap,
-  ReactFlow,
-  addEdge,
-  useEdgesState,
-  useNodesState,
-  type Connection,
-  type Edge,
-  type Node,
-} from '@xyflow/react';
-import '@xyflow/react/dist/style.css';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Edge, Node } from '@xyflow/react';
 import {
   Alert,
   Box,
@@ -22,6 +10,7 @@ import {
   CardActionArea,
   CardContent,
   Chip,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
@@ -56,30 +45,27 @@ import {
   type WorkflowVersion,
 } from '@/lib/workflowApi';
 import { CodeEditor } from '@/components/CodeEditor';
-import { ReactFlowThemeScope } from '@/components/ReactFlowThemeScope';
 import { CenteredSpinner } from '@/components/CenteredSpinner';
 import { useAlertDialog } from '@/components/AlertDialog';
 import WorkflowDeployDialog from '@/components/workflow/WorkflowDeployDialog';
 import {
+  generateQuickSetupCode,
   keyFromName,
   newWorkflowDefinition,
   parseWorkflowDefinition,
   toApiWorkflowDefinition,
 } from '@/components/workflow/definition';
+import QuickSetupForm, { QUICK_SETUP_NODE_KEYS } from '@/components/workflow/QuickSetupForm';
 import {
   DEFAULT_TOOL_MANIFESTS,
   ensureCameraZoneFunctions,
   getToolDefinition,
   isCameraType,
 } from '@/components/workflow/tools';
-import {
-  toolIcon,
-  workflowNodeTypes,
-} from '@/components/workflow/WorkflowNodes';
+import { toolIcon } from '@/components/workflow/WorkflowNodes';
 import type {
   CodeBlock,
   FlowData,
-  JsonMap,
   ToolManifest,
   Workflow,
   WorkflowDefinition,
@@ -90,13 +76,13 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [selected, setSelected] = useState<Workflow | null>(null);
   const [tools, setTools] = useState<ToolManifest[]>([]);
-  const [nodes, setNodes, onNodesChange] = useNodesState<Node<FlowData>>([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
-  const [rfInstance, setRfInstance] = useState<any>(null);
+  const [nodes, setNodes] = useState<Node<FlowData>[]>([]);
+  const [edges, setEdges] = useState<Edge[]>([]);
   const [blocks, setBlocks] = useState<CodeBlock[]>([]);
   const [runtime, setRuntime] = useState<WorkflowDefinition['runtime']>(
     () => newWorkflowDefinition().runtime,
   );
+  const [quickSetupExtraLogic, setQuickSetupExtraLogic] = useState('');
   const [activeBlockId, setActiveBlockId] = useState('');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -106,13 +92,6 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
   const [workflowKey, setWorkflowKey] = useState('');
   const [description, setDescription] = useState('');
   const [validation, setValidation] = useState<{ valid: boolean; messages: string[] } | null>(null);
-  const [propertyNodeId, setPropertyNodeId] = useState<string | null>(null);
-  const [propertyNodeName, setPropertyNodeName] = useState('');
-  const [propertyValues, setPropertyValues] = useState<JsonMap>({});
-  const [propertyErrors, setPropertyErrors] = useState<Record<string, string>>({});
-  const [propertyEdges, setPropertyEdges] = useState<WorkflowEdge[]>([]);
-  const [propertyEdgeDetail, setPropertyEdgeDetail] = useState<WorkflowEdge | null>(null);
-  const [propertyCameraBusy, setPropertyCameraBusy] = useState(false);
   const [packagesOpen, setPackagesOpen] = useState(false);
   const [packageName, setPackageName] = useState('');
   const [packageVersion, setPackageVersion] = useState('');
@@ -121,6 +100,7 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
   const [packageBusy, setPackageBusy] = useState(false);
   const [deployOpen, setDeployOpen] = useState(false);
   const [deployBusy, setDeployBusy] = useState(false);
+  const [deployedDeploymentId, setDeployedDeploymentId] = useState<string | null>(null);
   const [versions, setVersions] = useState<WorkflowVersion[]>([]);
   const [deploymentEdges, setDeploymentEdges] = useState<WorkflowEdge[]>([]);
   const [deployVersionId, setDeployVersionId] = useState('');
@@ -158,6 +138,7 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
       setEdges(definition.edges);
       setBlocks(definition.code_blocks);
       setRuntime(definition.runtime);
+      setQuickSetupExtraLogic(definition.quickSetup?.extraLogic || '');
       setActiveBlockId(definition.code_blocks[0]?.id || '');
       setValidation(null);
       setDirty(false);
@@ -196,7 +177,8 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
     edges,
     code_blocks: blocks,
     runtime,
-  }), [nodes, edges, blocks, runtime]);
+    quickSetup: { extraLogic: quickSetupExtraLogic },
+  }), [nodes, edges, blocks, runtime, quickSetupExtraLogic]);
   const definition = useMemo(
     () => toApiWorkflowDefinition(editorDefinition),
     [editorDefinition],
@@ -300,12 +282,10 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
     }
   };
 
-  const connectedToolNodes = useMemo(() => {
-    const connectedNodeIds = new Set(
-      edges.filter((edge) => edge.target === 'main').map((edge) => edge.source)
-    );
-    return nodes.filter((node) => connectedNodeIds.has(node.id) && node.data.kind === 'tool');
-  }, [nodes, edges]);
+  const connectedToolNodes = useMemo(
+    () => nodes.filter((node) => node.data.kind === 'tool'),
+    [nodes],
+  );
   const cameraNodes = useMemo(
     () => nodes.filter((node) => node.data.kind === 'tool' && node.data.toolType?.toLowerCase().includes('camera')),
     [nodes],
@@ -330,6 +310,7 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
     if (!selected) return;
     setDeployBusy(true);
     setDeployOpen(true);
+    setDeployedDeploymentId(null);
     setCameraBindings({});
     setDeployEdgeDetail(null);
     try {
@@ -403,14 +384,16 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
           cameraBindings[node.data.nodeKey || node.id],
         ]),
       );
-      await workflowApi.createDeployment(projectKey, {
+      const created = await workflowApi.createDeployment(projectKey, {
         workflow_version_id: deployVersionId,
         edge_id: deployEdgeId,
         parameter_values: parameterValues,
         secret_bindings: {},
       });
-      setDeployOpen(false);
-      await showAlert('Workflow deployment queued successfully.');
+      // Switch the dialog to its live status view instead of closing —
+      // WorkflowDeployDialog subscribes to this deployment's WebSocket
+      // status stream once deployedDeploymentId is set.
+      setDeployedDeploymentId(created.id);
     } catch (error) {
       await showAlert(error instanceof Error ? error.message : 'Failed to deploy workflow.');
     } finally {
@@ -543,196 +526,65 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
     setDirty(true);
   };
 
-  const onDragOver = useCallback((event: React.DragEvent) => {
-    event.preventDefault();
-    event.dataTransfer.dropEffect = 'move';
+  const updateNodeConfigByKey = useCallback((nodeKey: string, config: Record<string, any>) => {
+    setNodes((current) => current.map((node) => (
+      node.data.nodeKey === nodeKey
+        ? { ...node, data: { ...node.data, config, configComplete: true } }
+        : node
+    )));
+    setDirty(true);
+  }, [setNodes]);
+
+  // Quick Setup's code generation is manual, not automatic — regenerating on
+  // every zone/extra-logic edit would silently clobber any hand-editing the
+  // user did to the generated block. Generation is asked of the internal LLM
+  // first (see quicksetupuc on the backend); a request failure of any kind —
+  // not configured, unreachable, or output that failed the backend's
+  // allowlist validator — silently falls back to the deterministic local
+  // template rather than blocking the user.
+  const quickSetupCameraConfig = nodes.find(
+    (node) => node.data.nodeKey === QUICK_SETUP_NODE_KEYS.camera,
+  )?.data.config;
+  const quickSetupZones = useMemo(() => {
+    const zones = quickSetupCameraConfig?.zones;
+    return Array.isArray(zones)
+      ? zones.map((zone: any) => ({ name: String(zone?.name || '') })).filter((zone) => zone.name)
+      : [];
+  }, [quickSetupCameraConfig]);
+  const [quickSetupSource, setQuickSetupSource] = useState<'llm' | 'fallback' | null>(null);
+  const [quickSetupGenerating, setQuickSetupGenerating] = useState(false);
+  const [showConnectedFunctions, setShowConnectedFunctions] = useState(false);
+  const quickSetupRequestId = useRef(0);
+
+  const applyQuickSetupCode = useCallback((code: string, source: 'llm' | 'fallback') => {
+    setQuickSetupSource(source);
+    setBlocks((current) => {
+      if (current.length === 0) {
+        return [{ id: crypto.randomUUID(), name: 'Quick Setup', code }];
+      }
+      if (current[0].code === code) return current;
+      return [{ ...current[0], code }, ...current.slice(1)];
+    });
+    setDirty(true);
   }, []);
 
-  const onDrop = useCallback(
-    (event: React.DragEvent) => {
-      event.preventDefault();
-      const toolType = event.dataTransfer.getData('application/reactflow');
-      if (!toolType) return;
-      const tool = tools.find((t) => t.type === toolType);
-      if (!tool) return;
-
-      let position = { x: 80, y: 80 };
-      if (rfInstance) {
-        if (typeof rfInstance.screenToFlowPosition === 'function') {
-          position = rfInstance.screenToFlowPosition({
-            x: event.clientX - 90,
-            y: event.clientY - 25,
-          });
-        } else if (typeof rfInstance.project === 'function') {
-          const bounds = event.currentTarget.getBoundingClientRect();
-          position = rfInstance.project({
-            x: event.clientX - bounds.left - 90,
-            y: event.clientY - bounds.top - 25,
-          });
-        }
-      } else {
-        const bounds = event.currentTarget.getBoundingClientRect();
-        position = {
-          x: Math.max(20, event.clientX - bounds.left - 90),
-          y: Math.max(20, event.clientY - bounds.top - 25),
-        };
-      }
-      addTool(tool, position);
-    },
-    [tools, nodes, rfInstance]
-  );
-
-  const onNodesDelete = useCallback(
-    (deletedNodes: Node<FlowData>[]) => {
-      const ids = new Set(deletedNodes.filter((node) => node.data?.kind !== 'main').map((node) => node.id));
-      if (ids.size === 0) return;
-      setNodes((current) => current.filter((node) => !ids.has(node.id)));
-      setEdges((current) => current.filter((edge) => !ids.has(edge.source) && !ids.has(edge.target)));
-      setDirty(true);
-    },
-    [setNodes, setEdges]
-  );
-
-  const onConnect = useCallback((connection: Connection) => {
-    const source = nodes.find((node) => node.id === connection.source);
-    const target = nodes.find((node) => node.id === connection.target);
-    if (!source || !target) return;
-
-    const isToolToMain = source.data?.kind === 'tool' && target.data?.kind === 'main';
-    const isMainToTool = source.data?.kind === 'main' && target.data?.kind === 'tool';
-
-    if (isToolToMain || isMainToTool) {
-      const toolNode = isToolToMain ? source : target;
-      const mainNode = isToolToMain ? target : source;
-      setEdges((current) => addEdge({
-        ...connection,
-        source: toolNode.id,
-        target: mainNode.id,
-        animated: true,
-      }, current));
-      setDirty(true);
-    }
-  }, [nodes, setEdges]);
-
-  const removeSelectedNodes = useCallback(() => {
-    const ids = new Set(nodes.filter((node) => node.selected && node.data.kind !== 'main').map((node) => node.id));
-    if (ids.size === 0) return;
-    setNodes((current) => current.filter((node) => !ids.has(node.id)));
-    setEdges((current) => current.filter((edge) => !ids.has(edge.source) && !ids.has(edge.target)));
-    setDirty(true);
-  }, [nodes, setNodes, setEdges]);
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const activeElement = document.activeElement;
-      const isInput =
-        activeElement &&
-        (activeElement.tagName === 'INPUT' ||
-          activeElement.tagName === 'TEXTAREA' ||
-          (activeElement as HTMLElement).isContentEditable);
-      if (isInput) return;
-
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        const selectedTools = nodes.filter((n) => n.selected && n.data.kind !== 'main');
-        if (selectedTools.length > 0) {
-          e.preventDefault();
-          removeSelectedNodes();
-        }
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [nodes, removeSelectedNodes]);
-
-  const propertyNode = propertyNodeId ? nodes.find((node) => node.id === propertyNodeId) : undefined;
-  const propertyTool = tools.find((tool) => tool.type === propertyNode?.data.toolType);
-  const propertySchema = propertyTool?.config_schema;
-  const propertyIsCamera = isCameraType(propertyNode?.data.toolType);
-
-  const openToolProperties = (node: Node<FlowData>) => {
-    if (node.data.kind !== 'tool') return;
-    const toolDef = getToolDefinition(node.data.toolType || '');
-    setPropertyNodeId(node.id);
-    setPropertyNodeName(String(node.data.label || node.data.toolType || 'Tool'));
-    const initialConfig = {
-      ...(toolDef.defaultConfig ? toolDef.defaultConfig(node.data.nodeKey || node.id) : {}),
-      ...(node.data.config || {}),
-    };
-    setPropertyValues(initialConfig);
-    setPropertyErrors({});
-    setPropertyEdgeDetail(null);
-    if (isCameraType(node.data.toolType)) {
-      setPropertyCameraBusy(true);
-      workflowApi.listEdges(projectKey)
-        .then(setPropertyEdges)
-        .catch(async (error) => {
-          setPropertyEdges([]);
-          await showAlert(error instanceof Error ? error.message : 'Failed to load Edge devices.');
-        })
-        .finally(() => setPropertyCameraBusy(false));
-    }
-  };
-
-  useEffect(() => {
-    if (!propertyNodeId || !propertyIsCamera || propertyValues.connection_mode !== 'edge_camera') {
-      setPropertyEdgeDetail(null);
-      return;
-    }
-    const edgeId = String(propertyValues.edge_id || '');
-    if (!edgeId) {
-      setPropertyEdgeDetail(null);
-      return;
-    }
-    const edge = propertyEdges.find((item) => item.id === edgeId);
-    if (!edge) return;
-    setPropertyCameraBusy(true);
-    workflowApi.getEdge(projectKey, edge.edge_key)
-      .then(setPropertyEdgeDetail)
-      .catch(async (error) => {
-        setPropertyEdgeDetail(null);
-        await showAlert(error instanceof Error ? error.message : 'Failed to load cameras from Edge heartbeat.');
+  const generateQuickSetupCodeNow = useCallback(() => {
+    if (!selected) return;
+    const requestId = ++quickSetupRequestId.current;
+    setQuickSetupGenerating(true);
+    workflowApi.generateQuickSetupCode(projectKey, selected.workflow_key, quickSetupZones, quickSetupExtraLogic)
+      .then((result) => {
+        if (quickSetupRequestId.current !== requestId) return;
+        applyQuickSetupCode(result.code, 'llm');
       })
-      .finally(() => setPropertyCameraBusy(false));
-  }, [
-    propertyNodeId,
-    propertyIsCamera,
-    propertyValues.connection_mode,
-    propertyValues.edge_id,
-    propertyEdges,
-    projectKey,
-    showAlert,
-  ]);
-
-  const saveToolProperties = () => {
-    if (!propertyNodeId) return;
-    const toolDef = getToolDefinition(propertyNode?.data.toolType || '');
-    const valResult = toolDef.validate(propertyValues, propertySchema);
-    if (!valResult.valid) {
-      setPropertyErrors(valResult.errors);
-      return;
-    }
-    const normKey = propertyNode?.data.nodeKey || propertyNode?.id || '';
-    const savedPropertyValues = toolDef.normalizeConfig
-      ? toolDef.normalizeConfig(propertyValues, normKey)
-      : propertyValues;
-
-    setNodes((current) => current.map((node) =>
-      node.id === propertyNodeId
-        ? {
-          ...node,
-          data: {
-            ...node.data,
-            label: propertyNodeName.trim() || node.data.label,
-            config: savedPropertyValues,
-            configComplete: true,
-          },
-        }
-        : node
-    ));
-    setPropertyNodeId(null);
-    setDirty(true);
-  };
+      .catch(() => {
+        if (quickSetupRequestId.current !== requestId) return;
+        applyQuickSetupCode(generateQuickSetupCode(quickSetupCameraConfig), 'fallback');
+      })
+      .finally(() => {
+        if (quickSetupRequestId.current === requestId) setQuickSetupGenerating(false);
+      });
+  }, [selected, projectKey, quickSetupZones, quickSetupExtraLogic, quickSetupCameraConfig, applyQuickSetupCode]);
 
   if (!selected) {
     return (
@@ -820,7 +672,9 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
               <Typography fontWeight={850}>{selected.name}</Typography>
               {dirty && <Chip size="small" color="warning" label="Unsaved" />}
             </Stack>
-            <Typography variant="caption" color="text.secondary">Connect tools to Python Main to grant capabilities.</Typography>
+            <Typography variant="caption" color="text.secondary">
+              Quick Setup: Camera → Model → Event, configured as a form.
+            </Typography>
           </Box>
         </Stack>
         <Stack direction="row" gap={1} flexWrap="wrap">
@@ -854,95 +708,50 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
         </Alert>
       )}
 
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '210px minmax(420px, 1fr) minmax(340px, 0.72fr)' }, gap: 1.5 }}>
-        <Paper
-          variant="outlined"
-          sx={{ p: 1.25, height: { lg: 'calc(100vh - 285px)' }, minHeight: { lg: 650 }, overflow: 'auto' }}
-        >
-          <Typography fontSize={12} fontWeight={850} mb={1}>TOOLS</Typography>
-          {tools.length === 0 && <Typography variant="caption" color="text.secondary">No tools returned by registry.</Typography>}
-          <Stack gap={0.75}>
-            {tools.map((tool) => (
-              <Button
-                key={tool.type}
-                variant="outlined"
-                color="inherit"
-                draggable
-                onDragStart={(e) => {
-                  e.dataTransfer.setData('application/reactflow', tool.type);
-                  e.dataTransfer.effectAllowed = 'move';
-                }}
-                onClick={() => addTool(tool)}
-                sx={{
-                  justifyContent: 'flex-start',
-                  textAlign: 'left',
-                  px: 1,
-                  py: 0.8,
-                  cursor: 'grab',
-                  '&:active': { cursor: 'grabbing' },
-                }}
-                startIcon={toolIcon(tool.type)}
-              >
-                <Box minWidth={0}>
-                  <Typography fontSize={11} fontWeight={750} noWrap>{tool.display_name || tool.name || tool.type}</Typography>
-                  <Typography fontSize={9} color="text.secondary" noWrap>{tool.category || tool.type}</Typography>
-                </Box>
-              </Button>
-            ))}
-          </Stack>
-        </Paper>
-
-        <Paper
-          variant="outlined"
-          onDragOver={onDragOver}
-          onDrop={onDrop}
-          sx={{
-            height: { xs: 500, lg: 'calc(100vh - 285px)' },
-            minHeight: { lg: 650 },
-            position: 'relative',
-            overflow: 'hidden',
+      <Box>
+        <QuickSetupForm
+          projectKey={projectKey}
+          tools={tools}
+          nodes={nodes}
+          onAddNode={addTool}
+          onUpdateNodeConfig={updateNodeConfigByKey}
+          extraLogic={quickSetupExtraLogic}
+          onExtraLogicChange={(value) => {
+            setQuickSetupExtraLogic(value);
+            setDirty(true);
           }}
-        >
-          <Tooltip title="Delete selected tool (or press Del / Backspace key)">
-            <IconButton onClick={removeSelectedNodes} size="small" sx={{ position: 'absolute', right: 8, top: 8, zIndex: 5, bgcolor: 'background.paper' }}>
-              <DeleteOutlineIcon fontSize="small" />
-            </IconButton>
-          </Tooltip>
-          <ReactFlowThemeScope>
-            <ReactFlow
-              nodes={nodes}
-              edges={edges}
-              nodeTypes={workflowNodeTypes}
-              onInit={setRfInstance}
-              onNodesChange={(changes) => { onNodesChange(changes); if (changes.some((change) => change.type === 'position' && !change.dragging)) setDirty(true); }}
-              onEdgesChange={(changes) => { onEdgesChange(changes); setDirty(true); }}
-              onConnect={onConnect}
-              onNodesDelete={onNodesDelete}
-              onNodeDoubleClick={(_, node) => openToolProperties(node)}
-              fitView
-              deleteKeyCode={['Backspace', 'Delete']}
-            >
-              <Background gap={18} size={1} />
-              <Controls />
-              <MiniMap pannable zoomable />
-            </ReactFlow>
-          </ReactFlowThemeScope>
-        </Paper>
-
-        <Paper
-          variant="outlined"
+          onGenerateCode={generateQuickSetupCodeNow}
+          generatingCode={quickSetupGenerating}
+          onSaveDraft={() => void saveDraft()}
+          saving={saving}
+          dirty={dirty}
+          notebookPanel={
+        <Box
           sx={{
-            minHeight: { lg: 'max(650px, calc(100vh - 285px))' },
             overflow: 'hidden',
             bgcolor: 'background.default',
-            alignSelf: 'start',
+            borderRadius: 1,
+            border: '1px solid',
+            borderColor: 'divider',
           }}
         >
           <Box sx={{ p: 1.25, bgcolor: 'background.paper', borderBottom: '1px solid', borderColor: 'divider' }}>
             <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1}>
               <Box>
                 <Typography fontSize={12} fontWeight={850}>PYTHON NOTEBOOK</Typography>
-                <Typography fontSize={10} color="text.secondary">{blocks.length} code block{blocks.length === 1 ? '' : 's'}</Typography>
+                <Stack direction="row" alignItems="center" gap={0.5}>
+                  <Typography fontSize={10} color="text.secondary">{blocks.length} code block{blocks.length === 1 ? '' : 's'}</Typography>
+                  {quickSetupGenerating ? (
+                    <Stack direction="row" alignItems="center" gap={0.4}>
+                      <CircularProgress size={9} thickness={6} />
+                      <Typography fontSize={10} color="text.secondary">· Generating…</Typography>
+                    </Stack>
+                  ) : quickSetupSource ? (
+                    <Typography fontSize={10} color="text.secondary">
+                      · {quickSetupSource === 'llm' ? 'Generated by AI' : 'Generated locally'}
+                    </Typography>
+                  ) : null}
+                </Stack>
               </Box>
               <Stack direction="row" gap={0.5}>
                 <Tooltip title="Python runtime is not available yet">
@@ -968,8 +777,21 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
           </Box>
 
           <Box sx={{ px: 1.25, py: 1, bgcolor: 'background.paper', borderBottom: '1px solid', borderColor: 'divider' }}>
-            <Typography fontSize={11} fontWeight={850}>CONNECTED FUNCTIONS</Typography>
-            {connectedToolNodes.length === 0 ? (
+            <Stack
+              direction="row"
+              alignItems="center"
+              justifyContent="space-between"
+              onClick={() => setShowConnectedFunctions((value) => !value)}
+              sx={{ cursor: 'pointer' }}
+            >
+              <Typography fontSize={11} fontWeight={850}>
+                CONNECTED FUNCTIONS {connectedToolNodes.length > 0 ? `(${connectedToolNodes.length})` : ''}
+              </Typography>
+              {showConnectedFunctions
+                ? <KeyboardArrowUpIcon sx={{ fontSize: 16 }} />
+                : <KeyboardArrowDownIcon sx={{ fontSize: 16 }} />}
+            </Stack>
+            {!showConnectedFunctions ? null : connectedToolNodes.length === 0 ? (
               <Typography fontSize={9.5} color="text.secondary" sx={{ mt: 0.5 }}>
                 Connect a tool to Python Main to unlock its functions.
               </Typography>
@@ -1213,65 +1035,10 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
               </Paper>
             ))}
           </Stack>
-        </Paper>
+        </Box>
+          }
+        />
       </Box>
-
-      <Dialog
-        open={Boolean(propertyNodeId)}
-        onClose={() => setPropertyNodeId(null)}
-        maxWidth="sm"
-        fullWidth
-        PaperProps={{ sx: { borderRadius: 2, backgroundImage: 'none' } }}
-      >
-        <DialogTitle component="div">
-          <Stack direction="row" gap={1} alignItems="center">
-            {toolIcon(propertyTool?.type)}
-            <Box>
-              <Typography fontWeight={850}>{propertyTool?.name || propertyNode?.data.label || 'Tool'} Properties</Typography>
-              <Typography variant="caption" color="text.secondary">
-                {propertyTool?.type} · Settings are stored with this workflow node.
-              </Typography>
-            </Box>
-          </Stack>
-        </DialogTitle>
-        <DialogContent dividers>
-          <Stack gap={2} sx={{ mb: 2 }}>
-            <TextField
-              label="Node Name"
-              value={propertyNodeName}
-              onChange={(event) => setPropertyNodeName(event.target.value)}
-              required
-              helperText="A friendly name used to distinguish this tool on the canvas."
-            />
-          </Stack>
-          {propertyNode && (() => {
-            const toolDef = getToolDefinition(propertyNode.data.toolType || '');
-            const PropertyEditorComponent = toolDef.PropertyEditor;
-            return (
-              <PropertyEditorComponent
-                tool={propertyTool || ({ type: propertyNode.data.toolType, name: propertyNode.data.toolType, config_schema: propertySchema } as ToolManifest)}
-                nodeKey={propertyNode.data.nodeKey || propertyNode.id}
-                config={propertyValues}
-                onChange={(newConfig) => {
-                  setPropertyValues(newConfig);
-                  setPropertyErrors({});
-                }}
-                errors={propertyErrors}
-                projectKey={projectKey}
-                edges={propertyEdges}
-                edgeDetail={propertyEdgeDetail}
-                isLoadingEdge={propertyCameraBusy}
-                workflowNodes={nodes}
-                workflowEdges={edges}
-              />
-            );
-          })()}
-        </DialogContent>
-        <DialogActions sx={{ px: 3, py: 2 }}>
-          <Button color="inherit" onClick={() => setPropertyNodeId(null)}>Cancel</Button>
-          <Button variant="contained" onClick={saveToolProperties}>Save properties</Button>
-        </DialogActions>
-      </Dialog>
 
       <Dialog
         open={packagesOpen}
@@ -1459,6 +1226,7 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
           [nodeKey]: cameraKey,
         }))}
         onDeploy={() => void createDeployment()}
+        deployedDeploymentId={deployedDeploymentId}
       />
 
       {saving && <CenteredSpinner />}
