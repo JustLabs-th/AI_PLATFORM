@@ -34,9 +34,20 @@ def main() -> int:
     shutdown = GracefulShutdown()
     shutdown.install()
 
-    # Registry: register once and keep worker_id
+    # Registration tolerates control-plane rollouts and temporary network loss.
     registry = WorkerRegistry(cfg)
-    worker_id = registry.register()
+    worker_id = ""
+    while not shutdown.stop_event().is_set():
+        try:
+            worker_id = registry.register()
+            break
+        except Exception as exc:
+            log.warning("registration_failed", extra={"error": str(exc)})
+            shutdown.stop_event().wait(cfg.startup_retry_sec)
+    registry.close()
+    if not worker_id:
+        log.info("shutdown_before_registration")
+        return 0
     log.info("worker_registered", extra={"workerId": worker_id, "workerKey": cfg.worker_key, "workerType": cfg.worker_type})
 
     # Runner: bounded concurrency

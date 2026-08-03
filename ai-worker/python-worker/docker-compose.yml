@@ -18,7 +18,7 @@
 
 services:
   python-worker:
-    image: ${WORKER_IMAGE:-localhost:5000/just-mango/python-worker:latest}
+    image: ${WORKER_IMAGE:?Set WORKER_IMAGE to an immutable version tag or digest}
     deploy:
       resources:
         reservations:
@@ -30,27 +30,24 @@ services:
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       # Required — must be set in .env
-      WORKER_KEY: ${WORKER_KEY}
+      WORKER_KEY: ${WORKER_KEY:?Set WORKER_KEY}
       WORKER_TYPE: ${WORKER_TYPE:-training}
-      SERVER_BASE_URL: ${SERVER_BASE_URL}
-      SERVICE_TOKEN: ${SERVICE_TOKEN}
+      SERVER_BASE_URL: ${SERVER_BASE_URL:?Set SERVER_BASE_URL}
+      SERVICE_TOKEN: ${SERVICE_TOKEN:?Set SERVICE_TOKEN}
       # Media-service (internal auth — dataset download uses presigned URLs via media-service)
-      MEDIA_SERVICE_URL: ${MEDIA_SERVICE_URL}
-      SERVICE_TOKEN: ${SERVICE_TOKEN}
+      MEDIA_SERVICE_URL: ${MEDIA_SERVICE_URL:-${SERVER_BASE_URL}}
+      TLS_VERIFY: ${TLS_VERIFY:-true}
+      TLS_CA_BUNDLE: ${TLS_CA_BUNDLE:-}
+      MAX_CONCURRENT_JOBS: ${MAX_CONCURRENT_JOBS:-1}
     volumes:
       - worker_work:/work
       - worker_artifacts:/artifacts
     shm_size: 16gb
     restart: unless-stopped
-
-  watchtower:
-    image: containrrr/watchtower
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    command: --interval 300 --cleanup python-worker
-    environment:
-      WATCHTOWER_INSECURE_REGISTRIES: ${REGISTRY:-localhost:5000}
-    restart: unless-stopped
+    init: true
+    stop_grace_period: 2m
+    security_opt:
+      - no-new-privileges:true
 
 volumes:
   worker_work:

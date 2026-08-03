@@ -41,6 +41,11 @@ Optional:
 - `ARTIFACT_DIR` (default `/artifacts`)
 - `JOB_CANCEL_GRACE_SEC` (default `30`) (best-effort cooperative)
 - `LOG_LEVEL` (default `INFO`)
+- `TLS_VERIFY` (default `true`)
+- `TLS_CA_BUNDLE` (private CA PEM path; preferred over disabling verification)
+- `HTTP_TIMEOUT_SEC`, `HTTP_MAX_RETRIES`, and bounded backoff settings
+- `STARTUP_RETRY_SEC` (registration retry interval)
+- `MAX_DOWNLOAD_BYTES` (per-image download limit; default 100 MiB)
 
 ---
 

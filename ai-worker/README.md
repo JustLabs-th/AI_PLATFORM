@@ -34,11 +34,12 @@ a worker that requires a newer worker contract.
 
 ## Verify and build
 
-The repository currently has no isolated unit-test suite; the required source gate is syntax
-compilation plus a complete container build:
+The worker includes CPU-safe unit tests for configuration, transport security, and job lifecycle.
+Run them together with syntax compilation and a complete container build:
 
 ```bash
 python3 -m compileall -q python-worker
+cd python-worker && python3 -m unittest discover -s tests -v
 docker build -t ai-worker:local python-worker
 ```
 
@@ -51,3 +52,19 @@ docker run --rm --gpus all ai-worker:local \
 
 CI performs the CPU-safe source gate and image build. GPU execution is a deployment-host release
 gate because hosted CI runners do not provide the target GPU.
+
+## Production baseline
+
+- Set `WORKER_IMAGE` to an immutable release tag or digest; Compose intentionally has no `latest`
+  fallback.
+- TLS verification is enabled by default. Mount the organization's CA bundle and set
+  `TLS_CA_BUNDLE` for private PKI. `TLS_VERIFY=false` is an explicit development-only escape hatch.
+- The container runs as UID/GID `10001`, uses `no-new-privileges`, an init process, named data
+  volumes, and a two-minute stop grace period.
+- Registration retries through temporary control-plane outages. HTTP calls retry transient
+  `429/5xx` responses with bounded exponential jitter and honor numeric `Retry-After` values.
+- Deploy updates explicitly (`docker compose pull && docker compose up -d`). The production
+  manifest does not mount the Docker socket or run an auto-updater.
+
+Secrets should be supplied by the deployment secret manager. Do not put `SERVICE_TOKEN` in the
+Compose file, image, shell history, or committed `.env` files.

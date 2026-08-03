@@ -1,4 +1,6 @@
 import logging
+import os
+import platform
 from typing import Any
 
 from worker.http_client import HttpClient
@@ -15,9 +17,11 @@ class WorkerRegistry:
             "workerKey": self._cfg.worker_key,
             "workerType": self._cfg.worker_type,
             "capabilities": {
-                "gpu": True,
-                "memoryMb": 65536,
+                "gpu": _gpu_available(),
+                "memoryMb": _memory_mb(),
                 "frameworks": ["yolo", "onnx"],
+                "platform": platform.platform(),
+                "appVersion": os.getenv("APP_VERSION", "dev"),
             },
         }
         data = self._http.post_json("/v1/workers/register", payload)
@@ -36,4 +40,20 @@ class WorkerRegistry:
 
     def close(self) -> None:
         self._http.close()
+
+
+def _gpu_available() -> bool:
+    try:
+        import torch
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
+
+
+def _memory_mb() -> int:
+    try:
+        import psutil
+        return int(psutil.virtual_memory().total // (1024 * 1024))
+    except Exception:
+        return 0
 

@@ -1,5 +1,5 @@
 # 1. ใช้ Ultralytics เป็น Base (มันมาพร้อม CUDA 12.x และ PyTorch ล่าสุดอยู่แล้ว)
-ARG BASE_IMAGE=ultralytics/ultralytics:latest
+ARG BASE_IMAGE=ultralytics/ultralytics@sha256:cd267498550657cc88c389b14024556bd0db9800044e1f72e0715e2cbb290373
 FROM ${BASE_IMAGE}
 
 WORKDIR /app
@@ -14,14 +14,20 @@ RUN grep -vE '^\s*(#|$)' requirements.txt | grep -q . && \
 COPY main.py ./
 COPY worker/ ./worker/
 
-RUN mkdir -p /work /artifacts
+RUN groupadd --gid 10001 worker && \
+    useradd --uid 10001 --gid worker --groups video --no-create-home --shell /usr/sbin/nologin worker && \
+    mkdir -p /work /artifacts && \
+    chown -R worker:worker /app /work /artifacts
 
 # Inject version last — changing APP_VERSION only invalidates this layer
 ARG APP_VERSION=dev
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app \
+    YOLO_CONFIG_DIR=/tmp \
     APP_VERSION=${APP_VERSION}
+
+USER 10001:10001
 
 # ใช้ -u เพื่อให้ Log แสดงผลแบบ Real-time
 CMD ["python", "-u", "main.py"]

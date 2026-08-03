@@ -10,6 +10,7 @@ import os
 import random
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
 import yaml
@@ -120,7 +121,7 @@ def download_dataset(cfg, dataset_id: str, run_id: str, negative_ratio: float = 
             # Download image via presigned URL
             download_url = img.get("downloadUrl", "")
             try:
-                _download_image(download_url, str(img_path))
+                _download_image(cfg, download_url, str(img_path))
             except Exception as e:
                 log.warning("image_download_failed", extra={
                     "imageId": img_id,
@@ -326,7 +327,7 @@ def download_verify_dataset(cfg, dataset_id: str, run_id: str) -> str:
         out_path = base / split / cls / img_filename
 
         try:
-            _download_image(download_url, str(out_path))
+            _download_image(cfg, download_url, str(out_path))
             return True
         except Exception as e:
             log.warning("verify_image_download_failed", extra={
@@ -361,13 +362,36 @@ def download_verify_dataset(cfg, dataset_id: str, run_id: str) -> str:
     return str(base)
 
 
-def _download_image(url: str, dest: str) -> None:
+def _tls_verify(cfg) -> bool | str:
+    return getattr(cfg, "tls_ca_bundle", "") or bool(getattr(cfg, "tls_verify", True))
+
+
+def _download_image(cfg, url: str, dest: str) -> None:
     """Download image from presigned URL to local path."""
-    resp = requests.get(url, stream=True, verify=False, timeout=60)
-    resp.raise_for_status()
-    with open(dest, "wb") as f:
-        for chunk in resp.iter_content(chunk_size=65536):
-            f.write(chunk)
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise RuntimeError("image download URL must use http(s)")
+    limit = int(getattr(cfg, "max_download_bytes", 100 * 1024 * 1024))
+    tmp = f"{dest}.partial"
+    try:
+        with requests.get(url, stream=True, verify=_tls_verify(cfg), timeout=(10, 60)) as resp:
+            resp.raise_for_status()
+            declared = int(resp.headers.get("Content-Length", "0") or 0)
+            if declared > limit:
+                raise RuntimeError(f"image exceeds MAX_DOWNLOAD_BYTES ({limit})")
+            written = 0
+            with open(tmp, "wb") as f:
+                for chunk in resp.iter_content(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    written += len(chunk)
+                    if written > limit:
+                        raise RuntimeError(f"image exceeds MAX_DOWNLOAD_BYTES ({limit})")
+                    f.write(chunk)
+        os.replace(tmp, dest)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 def _fetch_export(cfg, dataset_id: str) -> dict[str, Any]:
@@ -384,7 +408,7 @@ def _fetch_export(cfg, dataset_id: str) -> dict[str, Any]:
         "Accept": "application/json",
     }
 
-    resp = requests.get(url, headers=headers, verify=False, timeout=30)
+    resp = requests.get(url, headers=headers, verify=_tls_verify(cfg), timeout=(10, 30))
     if resp.status_code != 200:
         raise RuntimeError(f"dataset export failed: {resp.status_code} {resp.text[:500]}")
 

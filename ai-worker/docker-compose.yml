@@ -1,9 +1,13 @@
 services:
   python-worker:
-    image: 192.168.1.10:5000/just-mango/python-worker:latest
+    image: ${WORKER_IMAGE:?Set WORKER_IMAGE to an immutable version tag or digest}
     # build: ./python-worker
     env_file: [.env]
-    restart: always
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 2m
+    security_opt:
+      - no-new-privileges:true
     shm_size: '16gb' 
     # runtime: nvidia  <-- (ถ้าใช้หมวด deploy ด้านล่าง บางเครื่องอาจไม่ต้องใส่บรรทัดนี้แล้ว)
     deploy:
@@ -14,15 +18,16 @@ services:
               count: all
               capabilities: [gpu]
     volumes:
-      - ./work:/work
-      - ./artifacts:/artifacts
+      - worker_work:/work
+      - worker_artifacts:/artifacts
       # แนะนำ: ถ้าอยากแก้โค้ดแล้วเห็นผลทันทีโดยไม่ต้อง Build ใหม่บ่อยๆ ให้เพิ่มบรรทัดนี้ครับ
-      - ./python-worker:/app
 
 
+volumes:
+  worker_work:
+  worker_artifacts:
 
-
-
+# Legacy development example (not used by the production service above):
 # services:
 #   python-worker:
 #     build: ./python-worker

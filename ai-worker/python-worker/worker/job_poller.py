@@ -38,7 +38,7 @@ class JobPoller:
                     continue
 
                 payload = {
-                    "maxJobs": min(int(self._cfg.max_concurrent_jobs), 1),
+                    "maxJobs": self._runner.available_capacity(),
                     "supportedJobTypes": self._supported_job_types(),
                 }
                 data = self._http.post_json(f"/v1/workers/{self._worker_id}/jobs/pull", payload)
@@ -55,7 +55,7 @@ class JobPoller:
                     time.sleep(interval)
             except Exception as e:
                 self._log.warning("poll_failed", extra={"workerId": self._worker_id, "error": str(e)})
-                time.sleep(min(interval, 5))
+                self._stop_event.wait(min(interval, 5))
 
         try:
             self._http.close()

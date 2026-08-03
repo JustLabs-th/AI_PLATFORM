@@ -34,7 +34,7 @@ class JobRunner:
         self._max = max(1, int(cfg.max_concurrent_jobs))
         self._exec = ThreadPoolExecutor(max_workers=self._max, thread_name_prefix="job")
         self._lock = threading.Lock()
-        self._inflight: Dict[str, Future] = {}
+        self._inflight: Dict[str, Future | None] = {}
         self._progress: Dict[str, int] = {}
         self._cancel_events: Dict[str, threading.Event] = {}
 
@@ -54,12 +54,15 @@ class JobRunner:
         with self._lock:
             return len(self._inflight) < self._max
 
+    def available_capacity(self) -> int:
+        with self._lock:
+            return max(0, self._max - len(self._inflight))
+
     def cancel_jobs(self, job_ids: list[str]) -> None:
         with self._lock:
             for job_id in job_ids:
-                if job_id in self._inflight and job_id not in self._cancel_events:
-                    ev = threading.Event()
-                    self._cancel_events[job_id] = ev
+                ev = self._cancel_events.get(job_id)
+                if job_id in self._inflight and ev is not None and not ev.is_set():
                     ev.set()
                     self._log.info("job_cancel_signalled", extra={"jobId": job_id})
 
@@ -97,13 +100,24 @@ class JobRunner:
             if len(self._inflight) >= self._max:
                 return
             self._progress[job_id] = 0
-
-        cancel_event = threading.Event()
-        with self._lock:
+            # Reserve capacity before submitting. A very short job can finish
+            # before ThreadPoolExecutor.submit returns; without this sentinel,
+            # its finally block removes nothing and submit then leaves a stale
+            # completed Future in _inflight forever.
+            self._inflight[job_id] = None
+            cancel_event = threading.Event()
             self._cancel_events[job_id] = cancel_event
-        fut = self._exec.submit(self._run_job, job_id, job_type, payload, handler, cancel_event)
+        try:
+            fut = self._exec.submit(self._run_job, job_id, job_type, payload, handler, cancel_event)
+        except Exception:
+            with self._lock:
+                self._inflight.pop(job_id, None)
+                self._progress.pop(job_id, None)
+                self._cancel_events.pop(job_id, None)
+            raise
         with self._lock:
-            self._inflight[job_id] = fut
+            if job_id in self._inflight:
+                self._inflight[job_id] = fut
 
         self._log.info("job_started", extra={"jobId": job_id, "jobType": job_type})
 

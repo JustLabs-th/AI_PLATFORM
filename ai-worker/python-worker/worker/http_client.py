@@ -1,13 +1,10 @@
 import json
 import logging
+import threading
 from dataclasses import dataclass
 from typing import Any, Optional
 
 import requests
-import urllib3
-
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-
 from worker.utils import backoff_sleep
 
 
@@ -37,6 +34,8 @@ class HttpConfig:
     max_retries: int
     backoff_base_sec: float
     backoff_max_sec: float
+    tls_verify: bool
+    tls_ca_bundle: str
 
 
 class HttpError(RuntimeError):
@@ -57,13 +56,29 @@ class HttpClient:
             max_retries=int(getattr(cfg, "http_max_retries", 5)),
             backoff_base_sec=float(getattr(cfg, "http_backoff_base_sec", 0.5)),
             backoff_max_sec=float(getattr(cfg, "http_backoff_max_sec", 10.0)),
+            tls_verify=bool(getattr(cfg, "tls_verify", True)),
+            tls_ca_bundle=str(getattr(cfg, "tls_ca_bundle", "")),
         )
-        self._s = requests.Session()
-        self._s.verify = False  # self-signed cert on LAN server
+        self._local = threading.local()
+        self._sessions: list[requests.Session] = []
+        self._sessions_lock = threading.Lock()
+
+    def _session(self) -> requests.Session:
+        session = getattr(self._local, "session", None)
+        if session is None:
+            session = requests.Session()
+            session.verify = self._cfg.tls_ca_bundle or self._cfg.tls_verify
+            self._local.session = session
+            with self._sessions_lock:
+                self._sessions.append(session)
+        return session
 
     def close(self) -> None:
         try:
-            self._s.close()
+            with self._sessions_lock:
+                sessions, self._sessions = self._sessions, []
+            for session in sessions:
+                session.close()
         except Exception:
             return
 
@@ -78,7 +93,7 @@ class HttpClient:
         last_exc: Optional[Exception] = None
         for attempt in range(1, self._cfg.max_retries + 1):
             try:
-                resp = self._s.post(
+                resp = self._session().post(
                     url,
                     data=json.dumps(payload, cls=_NumpyEncoder),
                     headers=headers,
@@ -86,12 +101,12 @@ class HttpClient:
                 )
 
                 # Retry on transient statuses
-                if resp.status_code in {502, 503, 504}:
+                if resp.status_code in {429, 500, 502, 503, 504}:
                     self._log.warning(
                         "http_transient",
                         extra={"url": url, "status": resp.status_code, "attempt": attempt},
                     )
-                    backoff_sleep(attempt, self._cfg.backoff_base_sec, self._cfg.backoff_max_sec)
+                    self._retry_sleep(attempt, resp)
                     continue
 
                 body_text = resp.text
@@ -148,7 +163,7 @@ class HttpClient:
         for attempt in range(1, self._cfg.max_retries + 1):
             try:
                 with open(file_path, "rb") as f:
-                    resp = self._s.post(
+                    resp = self._session().post(
                         url,
                         files={"file": (name, f, content_type)},
                         data={"name": name},
@@ -156,12 +171,12 @@ class HttpClient:
                         timeout=upload_timeout,
                     )
 
-                if resp.status_code in {502, 503, 504}:
+                if resp.status_code in {429, 500, 502, 503, 504}:
                     self._log.warning(
                         "upload_transient",
                         extra={"url": url, "status": resp.status_code, "attempt": attempt},
                     )
-                    backoff_sleep(attempt, self._cfg.backoff_base_sec, self._cfg.backoff_max_sec)
+                    self._retry_sleep(attempt, resp)
                     continue
 
                 body_text = resp.text
@@ -197,6 +212,14 @@ class HttpClient:
                 continue
 
         raise RuntimeError(f"file upload failed after retries: {url}; last_error={last_exc}")
+
+    def _retry_sleep(self, attempt: int, response: requests.Response) -> None:
+        retry_after = response.headers.get("Retry-After", "").strip()
+        if retry_after.isdigit():
+            import time
+            time.sleep(min(float(retry_after), self._cfg.backoff_max_sec))
+            return
+        backoff_sleep(attempt, self._cfg.backoff_base_sec, self._cfg.backoff_max_sec)
 
     def _unwrap_success(self, body: Any) -> Any:
         # Control plane services use global success envelope.
