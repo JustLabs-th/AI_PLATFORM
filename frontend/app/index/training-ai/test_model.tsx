@@ -275,6 +275,10 @@ const ModelTesting: React.FC<{ projectKey: string; visible?: boolean }> = ({ pro
           dataset_id: selectedTestDatasetId,
           model_version_id: selectedModelVersionId,
           confidence,
+          // Testing a model must never write to the dataset's real
+          // annotations — omitting this (defaults to false server-side) is
+          // what keeps "Test" from behaving like "Auto-Label Dataset".
+          save_annotations: false,
         },
       });
       const body = await res.json();

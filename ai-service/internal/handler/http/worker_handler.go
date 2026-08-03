@@ -311,6 +311,13 @@ func (h *WorkerHandler) buildJobPayload(j domain.TrainingJob) map[string]any {
 			confidence = c
 		}
 		p["confidence"] = confidence
+		// Defaults to false (persist nothing) unless the caller explicitly
+		// requested the real "Auto-Label Dataset" behavior — see
+		// CreateJobInput.SaveAnnotations. A missing/non-bool value in stored
+		// (e.g. an older job created before this field existed) also lands on
+		// false, which is the safe direction for this default.
+		saveAnnotations, _ := stored["save_annotations"].(bool)
+		p["saveAnnotations"] = saveAnnotations
 
 		if mvID, ok := stored["model_version_id"].(string); ok && mvID != "" {
 			mv, err := h.modelUC.GetModelVersion(context.Background(), mvID)

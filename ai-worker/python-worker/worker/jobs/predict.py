@@ -35,6 +35,11 @@ def predict_job(
 
     job_id = payload.get("jobId") or ""
     confidence = float(payload.get("confidence") or 0.5)
+    # Defaults to False (don't touch the dataset's real annotations) unless
+    # ai-service forwarded an explicit true — the "Auto-Label Dataset"
+    # callers (DatasetsTab.tsx/LabelingTab.tsx) set this; the Model Testing
+    # tab does not, so a "Test" click never writes to the dataset.
+    save_annotations = bool(payload.get("saveAnnotations", False))
 
     report(5, "Downloading model weights")
 
@@ -62,12 +67,18 @@ def predict_job(
 
         # Build class_name → label_id map (lowercase for case-insensitive match)
         name_to_label_id: dict[str, str] = {}
+        label_id_to_name: dict[str, str] = {}
         for lbl in labels:
             name_to_label_id[lbl["name"].strip().lower()] = lbl["id"]
+            label_id_to_name[lbl["id"]] = lbl["name"]
 
         total = len(images)
         processed = 0
         annotated = 0
+        # Collected instead of persisted when save_annotations is False — the
+        # test-only path; see the resultAnnotation shape ai-service's
+        # listJobAnnotations expects (model_handler.go).
+        test_annotations: list[dict[str, Any]] = []
 
         for img_meta in images:
             if stop_event.is_set():
@@ -144,16 +155,36 @@ def predict_job(
                     })
 
             if annotations:
-                _post_annotations(cfg, img_id, annotations, job_id)
+                if save_annotations:
+                    _post_annotations(cfg, img_id, annotations, job_id)
+                else:
+                    for i, ann in enumerate(annotations):
+                        geom = json.loads(ann["geometry"])
+                        test_annotations.append({
+                            "id": f"test-{img_id}-{i}",
+                            "image_id": img_id,
+                            "job_id": job_id,
+                            "label_id": ann["labelId"],
+                            "label_name": label_id_to_name.get(ann["labelId"], ""),
+                            "bbox": {
+                                "x": geom["x"], "y": geom["y"],
+                                "w": geom["width"], "h": geom["height"],
+                            },
+                        })
                 annotated += 1
 
             _rm(img_path)
             processed += 1
             _report_progress(report, processed, total)
 
-    report(100, f"Pre-labeling complete: annotated {annotated}/{total} images")
-    log.info("predict_job_done", extra={"datasetId": dataset_id, "annotated": annotated, "total": total})
-    return {"artifacts": []}
+    verb = "Pre-labeling" if save_annotations else "Test run"
+    report(100, f"{verb} complete: annotated {annotated}/{total} images")
+    log.info("predict_job_done", extra={
+        "datasetId": dataset_id, "annotated": annotated, "total": total, "saveAnnotations": save_annotations,
+    })
+    if save_annotations:
+        return {"artifacts": []}
+    return {"artifacts": [], "annotations": test_annotations}
 
 
 def _report_progress(report, processed: int, total: int) -> None:

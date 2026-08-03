@@ -654,6 +654,44 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ### 2026-08-03
 
+- **Fixed: testing a model on the Model Testing tab was writing detections into the dataset as
+  real annotations.** Root cause: there is a single `predict` job type shared between the genuine
+  "Auto-Label Dataset" feature (`DatasetsTab.tsx`/`LabelingTab.tsx`) and the Model Testing tab's
+  "Test" button (`test_model.tsx`) — `ai-worker`'s `predict.py` unconditionally posted every
+  detection to media-service's real annotation store regardless of which caller triggered it. Added
+  a `save_annotations` flag threaded through the whole chain: `CreateJobInput` (handler) →
+  `CreateJobParams` (usecase) → job `Payload` JSON → `buildJobPayload`'s `saveAnnotations` (worker
+  payload) → `predict_job`'s branch (`worker/jobs/predict.py`) — defaults to `false` at every layer
+  (Go zero-value, Python `payload.get(..., False)`), so a job created without the field, or an older
+  job from before this field existed, is safe by default. When `false`, `predict.py` returns
+  detections in the job's own `result` JSON instead of persisting them;
+  `listJobAnnotations` (`model_handler.go`) now checks the job's stored `save_annotations` and reads
+  from `job.Result` instead of querying media-service for that case, so the Testing tab's result
+  view is unaffected. Only `DatasetsTab.tsx`/`LabelingTab.tsx` now explicitly pass
+  `save_annotations: true`; `test_model.tsx` passes `false` (equivalent to omitting it).
+  Verification: `ai-service` `go build`/`go vet`/`go test ./...` clean; `predict.py` syntax-checked;
+  frontend `tsc`/`eslint` clean on the three changed files. **Not live-tested against a real worker
+  run this session** — no training/predict job was actually executed end-to-end to confirm the
+  Testing tab's result view still renders correctly from `job.Result` instead of the annotations
+  table; worth a real click-through before considering this fully closed.
+
+- **Traffic Stop vehicle-zone-entry Workflow runtime implemented and locally verified; live rollout
+  waiting for the target Edge to become reachable.** Preserved the agreed cardinality: one Edge may
+  run many Workflows/processes, while each camera-bearing Workflow is bound to one Edge; deploying
+  it to a different Edge now fails at the API boundary and again at the Edge boundary. Edge Agent
+  resolves `camera_key` to the RTSP URL from its own local config immediately before launch, so
+  camera credentials never need to be persisted in Workflow JSON or returned by ai-service;
+  missing/wrong-Edge cameras fail deployment. `tools.camera.capture` is now fail-closed and keeps a
+  real OpenCV stream instead of returning synthetic frames. Added `zone_entries()` using normalized
+  bottom-center geometry plus YOLO `track_id` state: car outside→inside emits once, remaining inside
+  emits nothing, and exit→re-entry emits again. The deterministic frontend generator emits one
+  `traffic` payload per returned entry rather than one event per video frame; the tool registry and
+  notebook expose the new function. Verification: Edge Go test/vet/build, all 22 Python tool tests,
+  AI Service test/vet/build, frontend node tests/typecheck/lint/build all pass (lint has 33 existing
+  warnings, zero errors). Gateway `GET /api/ai/health` returned 200. **Not deployed:** the known
+  Jetson endpoint `192.168.55.1:9090` timed out, so provider-first rollout was intentionally stopped
+  before backend/frontend deployment rather than leaving an incompatible old Edge runtime live.
+
 - **AI Worker production baseline hardened and verified locally.** Environment values now fail fast
   on invalid URLs/types/ranges; TLS verifies by default with private-CA bundle support; transient
   HTTP retries include 429/500 and numeric `Retry-After`; registration survives temporary control

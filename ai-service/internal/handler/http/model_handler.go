@@ -7,6 +7,7 @@ import (
 	projectuc "ai-service/internal/usecase/project"
 	"ai-service/pkg/middleware"
 	"context"
+	"encoding/json"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -23,6 +24,12 @@ type CreateJobInput struct {
 		ModelSize      string  `json:"model_size,omitempty"`       // n | s | m | l | x
 		ModelVersionID string  `json:"model_version_id,omitempty"` // for predict jobs
 		Confidence     float64 `json:"confidence,omitempty"`       // for predict jobs (0.1–0.95)
+		// SaveAnnotations controls whether a predict job persists its detections
+		// as real dataset annotations (the "Auto-Label Dataset" use case,
+		// DatasetsTab.tsx/LabelingTab.tsx — must pass true) or only returns them
+		// for a one-off test view (Model Testing tab — omits this, defaulting to
+		// false so a "Test" click never pollutes the dataset's real labels).
+		SaveAnnotations bool `json:"save_annotations,omitempty"` // for predict jobs
 	}
 }
 
@@ -340,14 +347,15 @@ func (h *ModelHandler) createJob(ctx context.Context, input *CreateJobInput) (*J
 	}
 
 	j, err := h.modelUC.CreateJob(ctx, modeluc.CreateJobParams{
-		ProjectID:      p.ID,
-		DatasetID:      input.Body.DatasetID,
-		JobType:        jobType,
-		Epochs:         epochs,
-		ModelSize:      modelSize,
-		ModelVersionID: input.Body.ModelVersionID,
-		Confidence:     confidence,
-		CreatedBy:      caller.UserID,
+		ProjectID:       p.ID,
+		DatasetID:       input.Body.DatasetID,
+		JobType:         jobType,
+		Epochs:          epochs,
+		ModelSize:       modelSize,
+		ModelVersionID:  input.Body.ModelVersionID,
+		Confidence:      confidence,
+		SaveAnnotations: input.Body.SaveAnnotations,
+		CreatedBy:       caller.UserID,
 	})
 	if err != nil {
 		return nil, huma.Error500InternalServerError("failed to create job")
@@ -458,6 +466,18 @@ func (h *ModelHandler) listJobAnnotations(ctx context.Context, input *JobByIDInp
 			return nil, huma.Error403Forbidden("access denied")
 		}
 	}
+	// A predict/predict_video job created without save_annotations=true (the
+	// Model Testing tab's "Test" button — see CreateJobInput.SaveAnnotations)
+	// never wrote to the dataset's real annotation store; its detections only
+	// exist in the job's own Result JSON (predict.py's non-persisting
+	// branch). Reading mediaUC in that case would just return nothing, or
+	// worse, another job's/manual annotations that happen to share an image.
+	if (j.JobType == "predict" || j.JobType == "predict_video") && !jobRequestedSaveAnnotations(j) {
+		out := &ListJobAnnotationsOutput{}
+		out.Body.Data = testAnnotationsFromResult(j)
+		return out, nil
+	}
+
 	anns, err := h.mediaUC.GetAnnotationsByJobID(ctx, input.JobID)
 	if err != nil {
 		return nil, huma.Error500InternalServerError("failed to list annotations")
@@ -468,6 +488,62 @@ func (h *ModelHandler) listJobAnnotations(ctx context.Context, input *JobByIDInp
 	out := &ListJobAnnotationsOutput{}
 	out.Body.Data = anns
 	return out, nil
+}
+
+// jobRequestedSaveAnnotations reads the save_annotations flag a predict job
+// was created with, from its stored request Payload — mirrors
+// buildJobPayload's own read of the same field in worker_handler.go.
+func jobRequestedSaveAnnotations(j *domain.TrainingJob) bool {
+	if j.Payload == nil || len(*j.Payload) == 0 {
+		return false
+	}
+	var stored struct {
+		SaveAnnotations bool `json:"save_annotations"`
+	}
+	_ = json.Unmarshal(*j.Payload, &stored)
+	return stored.SaveAnnotations
+}
+
+// testAnnotationsFromResult decodes the {"annotations": [...]} shape
+// predict.py returns in its job result when it didn't persist anything (see
+// predict_job's save_annotations=false branch) into domain.Annotation.
+func testAnnotationsFromResult(j *domain.TrainingJob) []domain.Annotation {
+	out := []domain.Annotation{}
+	if j.Result == nil || len(*j.Result) == 0 {
+		return out
+	}
+	var parsed struct {
+		Annotations []struct {
+			ID        string  `json:"id"`
+			ImageID   string  `json:"image_id"`
+			JobID     string  `json:"job_id"`
+			LabelID   string  `json:"label_id"`
+			LabelName string  `json:"label_name"`
+			BBox      *domain.BBox `json:"bbox"`
+		} `json:"annotations"`
+	}
+	if err := json.Unmarshal(*j.Result, &parsed); err != nil {
+		return out
+	}
+	for _, a := range parsed.Annotations {
+		ann := domain.Annotation{
+			ID:        a.ID,
+			ImageID:   a.ImageID,
+			LabelName: a.LabelName,
+			BBox:      a.BBox,
+			Source:    "ai_assist",
+		}
+		if a.LabelID != "" {
+			labelID := a.LabelID
+			ann.LabelID = &labelID
+		}
+		if a.JobID != "" {
+			jobID := a.JobID
+			ann.JobID = &jobID
+		}
+		out = append(out, ann)
+	}
+	return out
 }
 
 func (h *ModelHandler) getJobMetrics(ctx context.Context, input *JobByIDInput) (*JobMetricsOutput, error) {

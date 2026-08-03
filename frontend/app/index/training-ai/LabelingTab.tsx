@@ -797,6 +797,10 @@ export default function LabelingTab({
           job_type: "predict",
           model_version_id: selectedModelVersionId,
           dataset_id: selectedDatasetId,
+          // This is the real auto-label feature — unlike the Model Testing
+          // tab's "Test" button, detections here are meant to be written
+          // into the dataset as real annotations.
+          save_annotations: true,
         },
       });
       const body = await res.json();

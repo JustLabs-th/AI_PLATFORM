@@ -19,15 +19,16 @@ func New(repo repository.ModelRepository) *UseCase {
 }
 
 type CreateJobParams struct {
-	ProjectID      string
-	DatasetID      string
-	JobType        string
-	Epochs         int
-	ModelSize      string  // n | s | m | l | x
-	ModelVersionID string  // for predict jobs
-	Confidence     float64 // for predict jobs
-	VideoKey       string  // for predict_video jobs: S3 key of the uploaded video
-	CreatedBy      string
+	ProjectID       string
+	DatasetID       string
+	JobType         string
+	Epochs          int
+	ModelSize       string  // n | s | m | l | x
+	ModelVersionID  string  // for predict jobs
+	Confidence      float64 // for predict jobs
+	VideoKey        string  // for predict_video jobs: S3 key of the uploaded video
+	SaveAnnotations bool    // for predict jobs: persist detections as dataset annotations vs test-only
+	CreatedBy       string
 }
 
 func (uc *UseCase) CreateJob(ctx context.Context, p CreateJobParams) (*domain.TrainingJob, error) {
@@ -37,6 +38,7 @@ func (uc *UseCase) CreateJob(ctx context.Context, p CreateJobParams) (*domain.Tr
 		"model_version_id": p.ModelVersionID,
 		"confidence":       p.Confidence,
 		"video_key":        p.VideoKey,
+		"save_annotations": p.SaveAnnotations,
 	})
 	raw := []byte(payload)
 	var datasetIDPtr *string
