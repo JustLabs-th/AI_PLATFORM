@@ -60,6 +60,20 @@ func TestResolveIndexURL_EmptyWhenNeitherConfigured(t *testing.T) {
 	}
 }
 
+func TestIndexURLHost(t *testing.T) {
+	cases := map[string]string{
+		"https://192.168.89.15/api/ai/v1/pip/simple/": "192.168.89.15",
+		"http://ai-service.local:8080/v1/pip/simple/":  "ai-service.local:8080",
+		"not a url \x7f":                                "",
+		"":                                              "",
+	}
+	for input, want := range cases {
+		if got := indexURLHost(input); got != want {
+			t.Errorf("indexURLHost(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
 func TestCountLockPackages(t *testing.T) {
 	lock := "# generated lock\n\nnumpy==2.4.1\nopencv-python-headless>=4.8,<5\n\n# comment\nPillow==10.0.0\n"
 	if got := countLockPackages(lock); got != 3 {

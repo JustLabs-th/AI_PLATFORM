@@ -12,6 +12,7 @@ import (
 const version = "1.0.0"
 
 var gRuntimeManager *RuntimeManager
+var gPythonToolsDir string
 
 func main() {
 	log.SetFlags(log.Ldate | log.Ltime | log.Lmsgprefix)
@@ -54,6 +55,11 @@ func main() {
 	if err := os.MkdirAll(cfg.EventSpoolDir, 0700); err != nil {
 		log.Fatalf("create event spool dir: %v", err)
 	}
+	pythonToolsDir, err := extractPythonTools(cfg.RuntimeDir)
+	if err != nil {
+		log.Fatalf("extract python_tools: %v", err)
+	}
+	gPythonToolsDir = pythonToolsDir
 	gRuntimeManager = NewRuntimeManager(cfg.RuntimeDir, cfg.PythonExecutable, cfg.PythonVersion, cfg.PackageIndexURL)
 
 	// Only the capture long-poll loop gets a cancellable context today —

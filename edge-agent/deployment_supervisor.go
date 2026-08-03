@@ -512,6 +512,13 @@ func (s *DeploymentSupervisor) launchAndSupervise(procCtx context.Context, clien
 
 	cmd := exec.CommandContext(procCtx, pythonPath, scriptPath)
 	cmd.Dir = workDir
+	if gPythonToolsDir != "" {
+		// python_tools isn't shipped alongside the bare binary (unlike the
+		// Docker image, which bakes it in via ENV PYTHONPATH) — see
+		// python_tools_embed.go. Prepend so it isn't shadowed by anything in
+		// the process's existing environment.
+		cmd.Env = append(os.Environ(), "PYTHONPATH="+gPythonToolsDir)
+	}
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
 		report("failed", "", err.Error(), nil)

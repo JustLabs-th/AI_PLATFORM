@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Edge, Node } from '@xyflow/react';
 import {
   Alert,
@@ -10,7 +10,6 @@ import {
   CardActionArea,
   CardContent,
   Chip,
-  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
@@ -19,6 +18,8 @@ import {
   MenuItem,
   Paper,
   Stack,
+  Tab,
+  Tabs,
   TextField,
   Tooltip,
   Typography,
@@ -27,14 +28,10 @@ import AddIcon from '@mui/icons-material/Add';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
-import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import PublishIcon from '@mui/icons-material/Publish';
 import SaveIcon from '@mui/icons-material/Save';
-import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import Inventory2OutlinedIcon from '@mui/icons-material/Inventory2Outlined';
 import RocketLaunchOutlinedIcon from '@mui/icons-material/RocketLaunchOutlined';
-import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
-import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
 import { Braces } from 'lucide-react';
 import {
   workflowApi,
@@ -44,25 +41,25 @@ import {
   type WorkflowPackage,
   type WorkflowVersion,
 } from '@/lib/workflowApi';
-import { CodeEditor } from '@/components/CodeEditor';
 import { CenteredSpinner } from '@/components/CenteredSpinner';
 import { useAlertDialog } from '@/components/AlertDialog';
 import WorkflowDeployDialog from '@/components/workflow/WorkflowDeployDialog';
 import {
-  generateQuickSetupCode,
   keyFromName,
   newWorkflowDefinition,
   parseWorkflowDefinition,
   toApiWorkflowDefinition,
 } from '@/components/workflow/definition';
-import QuickSetupForm, { QUICK_SETUP_NODE_KEYS } from '@/components/workflow/QuickSetupForm';
+import NodeSetupPanel from '@/components/workflow/nodeeditor/NodeSetupPanel';
+import GenerateCodeTab from '@/components/workflow/notebook/GenerateCodeTab';
+import DeployStatusTab from '@/components/workflow/deployment/DeployStatusTab';
+import { useWorkflowNotebook } from '@/hooks/useWorkflowNotebook';
 import {
   DEFAULT_TOOL_MANIFESTS,
   ensureCameraZoneFunctions,
   getToolDefinition,
   isCameraType,
 } from '@/components/workflow/tools';
-import { toolIcon } from '@/components/workflow/WorkflowNodes';
 import type {
   CodeBlock,
   FlowData,
@@ -82,8 +79,8 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
   const [runtime, setRuntime] = useState<WorkflowDefinition['runtime']>(
     () => newWorkflowDefinition().runtime,
   );
-  const [quickSetupExtraLogic, setQuickSetupExtraLogic] = useState('');
-  const [activeBlockId, setActiveBlockId] = useState('');
+  const [quickSetupExtraLogic, setQuickSetupExtraLogicRaw] = useState('');
+  const [innerTab, setInnerTab] = useState(0);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -114,7 +111,7 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
       const result = await workflowApi.listWorkflows(projectKey);
       setWorkflows(result as Workflow[]);
     } catch (error) {
-      await showAlert(error instanceof Error ? error.message : 'Failed to load workflows.');
+      await showAlert(error instanceof Error ? error.message : 'Failed to load automations.');
     } finally {
       setLoading(false);
     }
@@ -138,12 +135,12 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
       setEdges(definition.edges);
       setBlocks(definition.code_blocks);
       setRuntime(definition.runtime);
-      setQuickSetupExtraLogic(definition.quickSetup?.extraLogic || '');
-      setActiveBlockId(definition.code_blocks[0]?.id || '');
+      setQuickSetupExtraLogicRaw(definition.quickSetup?.extraLogic || '');
+      notebook.setActiveBlockId(definition.code_blocks[0]?.id || '');
       setValidation(null);
       setDirty(false);
     } catch (error) {
-      await showAlert(error instanceof Error ? error.message : 'Failed to open workflow.');
+      await showAlert(error instanceof Error ? error.message : 'Failed to open automation.');
     } finally {
       setLoading(false);
     }
@@ -165,7 +162,7 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
       await loadWorkflows();
       await openWorkflow(workflow as Workflow);
     } catch (error) {
-      await showAlert(error instanceof Error ? error.message : 'Failed to create workflow.');
+      await showAlert(error instanceof Error ? error.message : 'Failed to create automation.');
     } finally {
       setSaving(false);
     }
@@ -282,10 +279,6 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
     }
   };
 
-  const connectedToolNodes = useMemo(
-    () => nodes.filter((node) => node.data.kind === 'tool'),
-    [nodes],
-  );
   const cameraNodes = useMemo(
     () => nodes.filter((node) => node.data.kind === 'tool' && node.data.toolType?.toLowerCase().includes('camera')),
     [nodes],
@@ -395,30 +388,10 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
       // status stream once deployedDeploymentId is set.
       setDeployedDeploymentId(created.id);
     } catch (error) {
-      await showAlert(error instanceof Error ? error.message : 'Failed to deploy workflow.');
+      await showAlert(error instanceof Error ? error.message : 'Failed to deploy automation.');
     } finally {
       setDeployBusy(false);
     }
-  };
-
-  const insertToolFunction = (
-    node: Node<FlowData>,
-    tool: ToolManifest,
-    fn: NonNullable<ToolManifest['functions']>[number]
-  ) => {
-    const targetId = activeBlockId || blocks[0]?.id;
-    if (!targetId) return;
-    const nodeKey = node.data.nodeKey || node.id;
-    const snippet = (fn.snippet || `${tool.type}.${fn.name}()`)
-      .replaceAll('{{tool_key}}', nodeKey)
-      .replaceAll('{{node_key}}', nodeKey);
-    setBlocks((current) => current.map((block) => {
-      if (block.id !== targetId) return block;
-      const separator = block.code && !block.code.endsWith('\n') ? '\n' : '';
-      return { ...block, code: `${block.code}${separator}${snippet}\n` };
-    }));
-    setActiveBlockId(targetId);
-    setDirty(true);
   };
 
   const saveDraft = async () => {
@@ -435,7 +408,7 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
     } catch (error) {
       const status = error instanceof WorkflowApiError ? error.status : undefined;
       await showAlert(status === 409
-        ? 'This workflow was changed elsewhere. Reopen it before saving again.'
+        ? 'This automation was changed elsewhere. Reopen it before saving again.'
         : error instanceof Error ? error.message : 'Failed to save draft.');
       return false;
     } finally {
@@ -470,9 +443,9 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
     try {
       if (dirty && !(await saveDraft())) return;
       await workflowApi.publish(projectKey, selected.workflow_key, 'Published from workflow editor');
-      await showAlert('Workflow published successfully.');
+      await showAlert('Automation published successfully.');
     } catch (error) {
-      await showAlert(error instanceof Error ? error.message : 'Failed to publish workflow.');
+      await showAlert(error instanceof Error ? error.message : 'Failed to publish automation.');
     } finally {
       setSaving(false);
     }
@@ -535,72 +508,44 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
     setDirty(true);
   }, [setNodes]);
 
-  // Quick Setup's code generation is manual, not automatic — regenerating on
-  // every zone/extra-logic edit would silently clobber any hand-editing the
-  // user did to the generated block. Generation is asked of the internal LLM
+  const removeNodeByKey = useCallback((nodeKey: string) => {
+    setNodes((current) => current.filter((node) => node.data.nodeKey !== nodeKey));
+    setDirty(true);
+  }, [setNodes]);
+
+  // Code generation is manual, not automatic — regenerating on every
+  // zone/extra-logic edit would silently clobber any hand-editing the user
+  // did to the generated block. Generation is asked of the internal LLM
   // first (see quicksetupuc on the backend); a request failure of any kind —
   // not configured, unreachable, or output that failed the backend's
   // allowlist validator — silently falls back to the deterministic local
   // template rather than blocking the user.
-  const quickSetupCameraConfig = nodes.find(
-    (node) => node.data.nodeKey === QUICK_SETUP_NODE_KEYS.camera,
-  )?.data.config;
-  const quickSetupZones = useMemo(() => {
-    const zones = quickSetupCameraConfig?.zones;
-    return Array.isArray(zones)
-      ? zones.map((zone: any) => ({ name: String(zone?.name || '') })).filter((zone) => zone.name)
-      : [];
-  }, [quickSetupCameraConfig]);
-  const [quickSetupSource, setQuickSetupSource] = useState<'llm' | 'fallback' | null>(null);
-  const [quickSetupGenerating, setQuickSetupGenerating] = useState(false);
-  const [showConnectedFunctions, setShowConnectedFunctions] = useState(false);
-  const quickSetupRequestId = useRef(0);
-
-  const applyQuickSetupCode = useCallback((code: string, source: 'llm' | 'fallback') => {
-    setQuickSetupSource(source);
-    setBlocks((current) => {
-      if (current.length === 0) {
-        return [{ id: crypto.randomUUID(), name: 'Quick Setup', code }];
-      }
-      if (current[0].code === code) return current;
-      return [{ ...current[0], code }, ...current.slice(1)];
-    });
-    setDirty(true);
-  }, []);
-
-  const generateQuickSetupCodeNow = useCallback(() => {
-    if (!selected) return;
-    const requestId = ++quickSetupRequestId.current;
-    setQuickSetupGenerating(true);
-    workflowApi.generateQuickSetupCode(projectKey, selected.workflow_key, quickSetupZones, quickSetupExtraLogic)
-      .then((result) => {
-        if (quickSetupRequestId.current !== requestId) return;
-        applyQuickSetupCode(result.code, 'llm');
-      })
-      .catch(() => {
-        if (quickSetupRequestId.current !== requestId) return;
-        applyQuickSetupCode(generateQuickSetupCode(quickSetupCameraConfig), 'fallback');
-      })
-      .finally(() => {
-        if (quickSetupRequestId.current === requestId) setQuickSetupGenerating(false);
-      });
-  }, [selected, projectKey, quickSetupZones, quickSetupExtraLogic, quickSetupCameraConfig, applyQuickSetupCode]);
+  const notebook = useWorkflowNotebook({
+    projectKey,
+    selected,
+    nodes,
+    blocks,
+    setBlocks,
+    quickSetupExtraLogic,
+    setQuickSetupExtraLogicRaw,
+    setDirty,
+  });
 
   if (!selected) {
     return (
       <Box>
         <Stack direction="row" justifyContent="space-between" alignItems="center" mb={2}>
           <Box>
-            <Typography variant="h6" fontWeight={800}>Workflows</Typography>
-            <Typography variant="body2" color="text.secondary">Build Python workflows and connect runtime tools.</Typography>
+            <Typography variant="h6" fontWeight={800}>Automations</Typography>
+            <Typography variant="body2" color="text.secondary">Build Python automations and connect runtime tools.</Typography>
           </Box>
-          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setCreateOpen(true)}>New Workflow</Button>
+          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setCreateOpen(true)}>New Automation</Button>
         </Stack>
         {!loading && workflows.length === 0 ? (
           <Paper variant="outlined" sx={{ p: 6, textAlign: 'center' }}>
             <Braces size={34} />
-            <Typography fontWeight={750} mt={1}>No workflows yet</Typography>
-            <Typography variant="body2" color="text.secondary">Create the first workflow for this project.</Typography>
+            <Typography fontWeight={750} mt={1}>No automations yet</Typography>
+            <Typography variant="body2" color="text.secondary">Create the first automation for this project.</Typography>
           </Paper>
         ) : (
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 2 }}>
@@ -622,7 +567,7 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
           </Box>
         )}
         <Dialog open={createOpen} onClose={() => setCreateOpen(false)} fullWidth maxWidth="sm">
-          <DialogTitle component="div">New Workflow</DialogTitle>
+          <DialogTitle component="div">New Automation</DialogTitle>
           <DialogContent>
             <Stack gap={2} pt={1}>
               <TextField
@@ -637,9 +582,9 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
                 required
               />
               <TextField
-                label="Workflow Key"
+                label="Automation Key"
                 value={workflowKey}
-                helperText="Generated automatically from the workflow name"
+                helperText="Generated automatically from the automation name"
                 InputProps={{ readOnly: true }}
               />
               <TextField label="Description" value={description} onChange={(event) => setDescription(event.target.value)} multiline minRows={3} />
@@ -673,7 +618,7 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
               {dirty && <Chip size="small" color="warning" label="Unsaved" />}
             </Stack>
             <Typography variant="caption" color="text.secondary">
-              Quick Setup: Camera → Model → Event, configured as a form.
+              Configure Automation nodes, generate code, and check deploy status.
             </Typography>
           </Box>
         </Stack>
@@ -704,340 +649,31 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
 
       {validation && (
         <Alert severity={validation.valid ? 'success' : 'error'} sx={{ mb: 1 }}>
-          {validation.valid ? 'Workflow is valid.' : validation.messages.join(' · ') || 'Workflow is invalid.'}
+          {validation.valid ? 'Automation is valid.' : validation.messages.join(' · ') || 'Automation is invalid.'}
         </Alert>
       )}
 
-      <Box>
-        <QuickSetupForm
+      <Tabs value={innerTab} onChange={(_, value) => setInnerTab(value)} sx={{ minHeight: 36, mb: 1.5 }}>
+        <Tab label="Node Setup" sx={{ minHeight: 36, py: 0.5 }} />
+        <Tab label="Generate Code" sx={{ minHeight: 36, py: 0.5 }} />
+        <Tab label="Deploy Status" sx={{ minHeight: 36, py: 0.5 }} />
+      </Tabs>
+
+      <Box sx={{ display: innerTab === 0 ? 'block' : 'none' }}>
+        <NodeSetupPanel
           projectKey={projectKey}
           tools={tools}
           nodes={nodes}
           onAddNode={addTool}
           onUpdateNodeConfig={updateNodeConfigByKey}
-          extraLogic={quickSetupExtraLogic}
-          onExtraLogicChange={(value) => {
-            setQuickSetupExtraLogic(value);
-            setDirty(true);
-          }}
-          onGenerateCode={generateQuickSetupCodeNow}
-          generatingCode={quickSetupGenerating}
-          onSaveDraft={() => void saveDraft()}
-          saving={saving}
-          dirty={dirty}
-          notebookPanel={
-        <Box
-          sx={{
-            overflow: 'hidden',
-            bgcolor: 'background.default',
-            borderRadius: 1,
-            border: '1px solid',
-            borderColor: 'divider',
-          }}
-        >
-          <Box sx={{ p: 1.25, bgcolor: 'background.paper', borderBottom: '1px solid', borderColor: 'divider' }}>
-            <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1}>
-              <Box>
-                <Typography fontSize={12} fontWeight={850}>PYTHON NOTEBOOK</Typography>
-                <Stack direction="row" alignItems="center" gap={0.5}>
-                  <Typography fontSize={10} color="text.secondary">{blocks.length} code block{blocks.length === 1 ? '' : 's'}</Typography>
-                  {quickSetupGenerating ? (
-                    <Stack direction="row" alignItems="center" gap={0.4}>
-                      <CircularProgress size={9} thickness={6} />
-                      <Typography fontSize={10} color="text.secondary">· Generating…</Typography>
-                    </Stack>
-                  ) : quickSetupSource ? (
-                    <Typography fontSize={10} color="text.secondary">
-                      · {quickSetupSource === 'llm' ? 'Generated by AI' : 'Generated locally'}
-                    </Typography>
-                  ) : null}
-                </Stack>
-              </Box>
-              <Stack direction="row" gap={0.5}>
-                <Tooltip title="Python runtime is not available yet">
-                  <span>
-                    <Button size="small" variant="outlined" startIcon={<PlayArrowIcon />} disabled>Run all</Button>
-                  </span>
-                </Tooltip>
-                <Button
-                  size="small"
-                  variant="contained"
-                  startIcon={<AddIcon />}
-                  onClick={() => {
-                    const block = { id: crypto.randomUUID(), name: `Block ${blocks.length + 1}`, code: '' };
-                    setBlocks((current) => [...current, block]);
-                    setActiveBlockId(block.id);
-                    setDirty(true);
-                  }}
-                >
-                  Code
-                </Button>
-              </Stack>
-            </Stack>
-          </Box>
-
-          <Box sx={{ px: 1.25, py: 1, bgcolor: 'background.paper', borderBottom: '1px solid', borderColor: 'divider' }}>
-            <Stack
-              direction="row"
-              alignItems="center"
-              justifyContent="space-between"
-              onClick={() => setShowConnectedFunctions((value) => !value)}
-              sx={{ cursor: 'pointer' }}
-            >
-              <Typography fontSize={11} fontWeight={850}>
-                CONNECTED FUNCTIONS {connectedToolNodes.length > 0 ? `(${connectedToolNodes.length})` : ''}
-              </Typography>
-              {showConnectedFunctions
-                ? <KeyboardArrowUpIcon sx={{ fontSize: 16 }} />
-                : <KeyboardArrowDownIcon sx={{ fontSize: 16 }} />}
-            </Stack>
-            {!showConnectedFunctions ? null : connectedToolNodes.length === 0 ? (
-              <Typography fontSize={9.5} color="text.secondary" sx={{ mt: 0.5 }}>
-                Connect a tool to Python Main to unlock its functions.
-              </Typography>
-            ) : (
-              <Stack gap={0.75} sx={{ mt: 0.75 }}>
-                {connectedToolNodes.map((node) => {
-                  const tool = tools.find((item) => item.type === node.data.toolType);
-                  if (!tool) return null;
-                  const isCamera = isCameraType(node.data.toolType);
-                  const configuredZones: Array<{ id: string; name: string }> = isCamera && Array.isArray(node.data.config?.zones)
-                    ? node.data.config.zones
-                    : [];
-                  const nodeKey = node.data.nodeKey || node.id;
-
-                  // Filter out generic zone placeholders for camera tool
-                  const baseFunctions = (tool.functions || []).filter(
-                    (fn) => !isCamera || (fn.name !== 'in_zone' && fn.name !== 'filter_by_zone')
-                  );
-
-                  return (
-                    <Box key={`functions-${node.id}`}>
-                      <Stack direction="row" gap={0.5} alignItems="center" mb={0.5}>
-                        {toolIcon(tool.type)}
-                        <Typography fontSize={10} fontWeight={800}>{String(node.data.label)}</Typography>
-                        <Chip
-                          size="small"
-                          label={nodeKey}
-                          sx={{ height: 16, fontSize: 8, fontFamily: 'monospace' }}
-                        />
-                      </Stack>
-                      <Stack direction="row" gap={0.5} flexWrap="wrap">
-                        {baseFunctions.map((fn) => (
-                          <Tooltip key={`${node.id}-${fn.name}`} title={fn.signature || fn.snippet || fn.name}>
-                            <Button
-                              size="small"
-                              color="inherit"
-                              variant="outlined"
-                              onClick={() => insertToolFunction(node, tool, fn)}
-                              sx={{ px: 0.8, py: 0.35, minWidth: 0, fontSize: 9.5, textTransform: 'none' }}
-                            >
-                              + {fn.label || fn.name}
-                            </Button>
-                          </Tooltip>
-                        ))}
-
-                        {/* Render ONLY configured ready-to-use camera zones */}
-                        {configuredZones.map((zone) => {
-                          const filterSnippet = `zone_matches = tools.camera.filter_by_zone("${nodeKey}", "${zone.name}", detections)`;
-                          const inZoneSnippet = `inside = tools.camera.in_zone("${nodeKey}", "${zone.name}", x, y)`;
-
-                          return (
-                            <React.Fragment key={`zone-fns-${node.id}-${zone.id || zone.name}`}>
-                              <Tooltip title={filterSnippet}>
-                                <Button
-                                  size="small"
-                                  color="success"
-                                  variant="outlined"
-                                  onClick={() => {
-                                    const targetId = activeBlockId || blocks[0]?.id;
-                                    if (!targetId) return;
-                                    setBlocks((current) => current.map((b) => {
-                                      if (b.id !== targetId) return b;
-                                      const separator = b.code && !b.code.endsWith('\n') ? '\n' : '';
-                                      return { ...b, code: `${b.code}${separator}${filterSnippet}\n` };
-                                    }));
-                                    setActiveBlockId(targetId);
-                                    setDirty(true);
-                                  }}
-                                  sx={{ px: 0.8, py: 0.35, minWidth: 0, fontSize: 9.5, textTransform: 'none' }}
-                                >
-                                  + Filter: {zone.name}
-                                </Button>
-                              </Tooltip>
-                              <Tooltip title={inZoneSnippet}>
-                                <Button
-                                  size="small"
-                                  color="primary"
-                                  variant="outlined"
-                                  onClick={() => {
-                                    const targetId = activeBlockId || blocks[0]?.id;
-                                    if (!targetId) return;
-                                    setBlocks((current) => current.map((b) => {
-                                      if (b.id !== targetId) return b;
-                                      const separator = b.code && !b.code.endsWith('\n') ? '\n' : '';
-                                      return { ...b, code: `${b.code}${separator}${inZoneSnippet}\n` };
-                                    }));
-                                    setActiveBlockId(targetId);
-                                    setDirty(true);
-                                  }}
-                                  sx={{ px: 0.8, py: 0.35, minWidth: 0, fontSize: 9.5, textTransform: 'none' }}
-                                >
-                                  + Check: {zone.name}
-                                </Button>
-                              </Tooltip>
-                            </React.Fragment>
-                          );
-                        })}
-
-                        {!baseFunctions.length && !configuredZones.length && (
-                          <Typography fontSize={9.5} color="text.secondary">No functions available.</Typography>
-                        )}
-                      </Stack>
-                    </Box>
-                  );
-                })}
-              </Stack>
-            )}
-          </Box>
-
-          <Stack gap={1.25} sx={{ p: 1.25 }}>
-            {blocks.map((block, index) => (
-              <Paper
-                key={block.id}
-                variant="outlined"
-                onClick={() => setActiveBlockId(block.id)}
-                sx={{
-                  overflow: 'hidden',
-                  borderColor: activeBlockId === block.id ? 'primary.main' : 'divider',
-                  boxShadow: activeBlockId === block.id ? '0 0 0 1px rgba(25,118,210,.12)' : 'none',
-                }}
-              >
-                <Stack
-                  direction="row"
-                  alignItems="center"
-                  gap={0.5}
-                  sx={{ px: 0.75, py: 0.5, bgcolor: 'background.paper', borderBottom: '1px solid', borderColor: 'divider' }}
-                >
-                  <Typography
-                    component="span"
-                    sx={{ width: 34, flexShrink: 0, fontFamily: 'monospace', fontSize: 11, color: 'text.secondary', textAlign: 'center' }}
-                  >
-                    [ ]
-                  </Typography>
-                  <TextField
-                    variant="standard"
-                    value={block.name}
-                    onChange={(event) => {
-                      setBlocks((current) => current.map((item) => item.id === block.id ? { ...item, name: event.target.value } : item));
-                      setDirty(true);
-                    }}
-                    InputProps={{ disableUnderline: true }}
-                    inputProps={{ style: { fontSize: 11, fontWeight: 700 } }}
-                    sx={{ flex: 1 }}
-                  />
-                  <Tooltip title="Python runtime is not available yet">
-                    <span><IconButton size="small" disabled><PlayArrowIcon sx={{ fontSize: 18 }} /></IconButton></span>
-                  </Tooltip>
-                  <Tooltip title="Move up">
-                    <span>
-                      <IconButton
-                        size="small"
-                        disabled={index === 0}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          setBlocks((current) => {
-                            const next = [...current];
-                            [next[index - 1], next[index]] = [next[index], next[index - 1]];
-                            return next;
-                          });
-                          setDirty(true);
-                        }}
-                      >
-                        <KeyboardArrowUpIcon sx={{ fontSize: 18 }} />
-                      </IconButton>
-                    </span>
-                  </Tooltip>
-                  <Tooltip title="Move down">
-                    <span>
-                      <IconButton
-                        size="small"
-                        disabled={index === blocks.length - 1}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          setBlocks((current) => {
-                            const next = [...current];
-                            [next[index], next[index + 1]] = [next[index + 1], next[index]];
-                            return next;
-                          });
-                          setDirty(true);
-                        }}
-                      >
-                        <KeyboardArrowDownIcon sx={{ fontSize: 18 }} />
-                      </IconButton>
-                    </span>
-                  </Tooltip>
-                  <Tooltip title="Duplicate block">
-                    <IconButton
-                      size="small"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        const copy = { ...block, id: crypto.randomUUID(), name: `${block.name} copy` };
-                        setBlocks((current) => [...current.slice(0, index + 1), copy, ...current.slice(index + 1)]);
-                        setActiveBlockId(copy.id);
-                        setDirty(true);
-                      }}
-                    >
-                      <ContentCopyIcon sx={{ fontSize: 16 }} />
-                    </IconButton>
-                  </Tooltip>
-                  <Tooltip title={blocks.length === 1 ? 'A notebook needs at least one block' : 'Delete block'}>
-                    <span>
-                      <IconButton
-                        size="small"
-                        disabled={blocks.length === 1}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          const next = blocks.filter((item) => item.id !== block.id);
-                          setBlocks(next);
-                          if (activeBlockId === block.id) setActiveBlockId(next[Math.max(0, index - 1)]?.id || '');
-                          setDirty(true);
-                        }}
-                      >
-                        <DeleteOutlineIcon sx={{ fontSize: 18 }} />
-                      </IconButton>
-                    </span>
-                  </Tooltip>
-                </Stack>
-
-                <Box sx={{ display: 'grid', gridTemplateColumns: '42px minmax(0, 1fr)', bgcolor: '#1a1b26' }}>
-                  <Box sx={{ pt: 1.5, textAlign: 'center', color: '#7aa2f7', fontFamily: 'monospace', fontSize: 11 }}>
-                    In
-                  </Box>
-                  <CodeEditor
-                    value={block.code}
-                    minHeight={150}
-                    placeholder="# เชื่อม Tool แล้วเลือก Function เพื่อเพิ่มคำสั่ง หรือเขียน Python ที่นี่"
-                    onChange={(code) => {
-                      setBlocks((current) => current.map((item) => item.id === block.id ? { ...item, code } : item));
-                      setDirty(true);
-                    }}
-                  />
-                </Box>
-                <Box sx={{ display: 'grid', gridTemplateColumns: '42px minmax(0, 1fr)', minHeight: 30, bgcolor: 'background.paper' }}>
-                  <Typography sx={{ pt: 0.75, textAlign: 'center', fontFamily: 'monospace', fontSize: 10, color: 'text.disabled' }}>
-                    Out
-                  </Typography>
-                  <Typography sx={{ py: 0.75, fontFamily: 'monospace', fontSize: 10, color: 'text.disabled' }}>
-                    Output will appear here when the Python runtime is available.
-                  </Typography>
-                </Box>
-              </Paper>
-            ))}
-          </Stack>
-        </Box>
-          }
+          onRemoveNode={removeNodeByKey}
         />
+      </Box>
+      <Box sx={{ display: innerTab === 1 ? 'block' : 'none' }}>
+        <GenerateCodeTab tools={tools} notebook={notebook} setDirty={setDirty} />
+      </Box>
+      <Box sx={{ display: innerTab === 2 ? 'block' : 'none' }}>
+        <DeployStatusTab projectKey={projectKey} workflowKey={selected.workflow_key} visible={innerTab === 2} />
       </Box>
 
       <Dialog
@@ -1050,7 +686,7 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
         <DialogTitle component="div">
           <Typography fontWeight={850}>Python Packages</Typography>
           <Typography variant="caption" color="text.secondary">
-            Dependencies are saved in the workflow draft and locked when publishing.
+            Dependencies are saved in the automation draft and locked when publishing.
           </Typography>
         </DialogTitle>
         <DialogContent dividers>
@@ -1138,7 +774,7 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
             <Box>
               <Stack direction="row" justifyContent="space-between" alignItems="center" mb={1}>
                 <Typography fontWeight={800} fontSize={13}>
-                  Workflow dependencies ({runtime.packages.length})
+                  Automation dependencies ({runtime.packages.length})
                 </Typography>
                 <Button
                   size="small"

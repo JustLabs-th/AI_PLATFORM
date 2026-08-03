@@ -237,7 +237,7 @@ const ProjectDetailPage: React.FC = () => {
               <Tab icon={<Tag size={17} />} iconPosition="start" label="Image Labeling" />
               <Tab icon={<BrainCircuit size={17} />} iconPosition="start" label="Model" />
               <Tab icon={<MemoryIcon sx={{ fontSize: 17 }} />} iconPosition="start" label="Edge" />
-              <Tab icon={<GitBranch size={17} />} iconPosition="start" label="Workflow" />
+              <Tab icon={<GitBranch size={17} />} iconPosition="start" label="Automation" />
               <Tab icon={<HistoryIcon sx={{ fontSize: 17 }} />} iconPosition="start" label="Event History" />
             </Tabs>
 

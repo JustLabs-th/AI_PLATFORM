@@ -38,7 +38,7 @@ func TestGenerateQuickSetupCode_NotConfigured(t *testing.T) {
 }
 
 func TestGenerateQuickSetupCode_HappyPath_NoZone(t *testing.T) {
-	srv := newTestServer(t, "```python\nframe = tools.camera.capture(\"camera-1\")\ndetections = tools.model.predict(\"model-1\", frame)\ntools.event.emit(\"event-output-1\", {\"count\": len(detections)})\n```")
+	srv := newTestServer(t, "```python\nwhile True:\n    frame = tools.camera.capture(\"camera-1\")\n    detections = tools.model.predict(\"model-1\", frame)\n    tools.event.emit(\"event-output-1\", {\"count\": len(detections)})\n    time.sleep(1.0)\n```")
 	defer srv.Close()
 
 	uc := New(srv.URL, "qwen3.6:35b", 5*time.Second)
@@ -52,7 +52,7 @@ func TestGenerateQuickSetupCode_HappyPath_NoZone(t *testing.T) {
 }
 
 func TestGenerateQuickSetupCode_HappyPath_WithZone_NoFence(t *testing.T) {
-	srv := newTestServer(t, "frame = tools.camera.capture(\"camera-1\")\ndetections = tools.model.predict(\"model-1\", frame)\nfiltered = tools.camera.filter_by_zone(\"camera-1\", \"line-a\", detections)\ntools.event.emit(\"event-output-1\", {\"count\": len(filtered)})")
+	srv := newTestServer(t, "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    detections = tools.model.predict(\"model-1\", frame)\n    filtered = tools.camera.filter_by_zone(\"camera-1\", \"line-a\", detections)\n    tools.event.emit(\"event-output-1\", {\"count\": len(filtered)})\n    time.sleep(1.0)")
 	defer srv.Close()
 
 	uc := New(srv.URL, "qwen3.6:35b", 5*time.Second)
@@ -66,7 +66,7 @@ func TestGenerateQuickSetupCode_HappyPath_WithZone_NoFence(t *testing.T) {
 }
 
 func TestGenerateQuickSetupCode_RejectsUnknownZone(t *testing.T) {
-	srv := newTestServer(t, "frame = tools.camera.capture(\"camera-1\")\ndetections = tools.model.predict(\"model-1\", frame)\nfiltered = tools.camera.filter_by_zone(\"camera-1\", \"not-configured\", detections)\ntools.event.emit(\"event-output-1\", {\"count\": len(filtered)})")
+	srv := newTestServer(t, "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    detections = tools.model.predict(\"model-1\", frame)\n    filtered = tools.camera.filter_by_zone(\"camera-1\", \"not-configured\", detections)\n    tools.event.emit(\"event-output-1\", {\"count\": len(filtered)})\n    time.sleep(1.0)")
 	defer srv.Close()
 
 	uc := New(srv.URL, "qwen3.6:35b", 5*time.Second)
@@ -81,9 +81,9 @@ func TestGenerateQuickSetupCode_HappyPath_SingleQuotesAndIntermediateVars(t *tes
 	// payload built as its own dict-literal / len() statement rather than
 	// an inline literal.
 	cases := map[string]string{
-		"single quotes":     "frame = tools.camera.capture('camera-1')\ndetections = tools.model.predict('model-1', frame)\ntools.event.emit('event-output-1', {'detection_count': len(detections)})",
-		"intermediate dict": "frame = tools.camera.capture(\"camera-1\")\ndetections = tools.model.predict(\"model-1\", frame)\npayload = {\"count\": len(detections)}\ntools.event.emit(\"event-output-1\", payload)",
-		"intermediate len":  "frame = tools.camera.capture(\"camera-1\")\ndetections = tools.model.predict(\"model-1\", frame)\ncount = len(detections)\ntools.event.emit(\"event-output-1\", {\"detection_count\": count})",
+		"single quotes":     "while True:\n    frame = tools.camera.capture('camera-1')\n    detections = tools.model.predict('model-1', frame)\n    tools.event.emit('event-output-1', {'detection_count': len(detections)})\n    time.sleep(1.0)",
+		"intermediate dict": "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    detections = tools.model.predict(\"model-1\", frame)\n    payload = {\"count\": len(detections)}\n    tools.event.emit(\"event-output-1\", payload)\n    time.sleep(1.0)",
+		"intermediate len":  "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    detections = tools.model.predict(\"model-1\", frame)\n    count = len(detections)\n    tools.event.emit(\"event-output-1\", {\"detection_count\": count})\n    time.sleep(1.0)",
 	}
 	for name, response := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -104,13 +104,15 @@ func TestGenerateQuickSetupCode_HappyPath_SingleQuotesAndIntermediateVars(t *tes
 
 func TestGenerateQuickSetupCode_HappyPath_Threshold(t *testing.T) {
 	cases := map[string]string{
-		"threshold alone": "frame = tools.camera.capture(\"camera-1\")\ndetections = tools.model.predict(\"model-1\", frame)\ncount = len(detections)\nif count > 3:\n    tools.event.emit(\"event-output-1\", {\"count\": count})",
-		"threshold with zone": "frame = tools.camera.capture(\"camera-1\")\n" +
-			"detections = tools.model.predict(\"model-1\", frame)\n" +
-			"filtered = tools.camera.filter_by_zone(\"camera-1\", \"line-a\", detections)\n" +
-			"count = len(filtered)\n" +
-			"if count >= 5:\n" +
-			"    tools.event.emit(\"event-output-1\", {\"count\": count})",
+		"threshold alone": "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    detections = tools.model.predict(\"model-1\", frame)\n    count = len(detections)\n    if count > 3:\n        tools.event.emit(\"event-output-1\", {\"count\": count})\n    time.sleep(1.0)",
+		"threshold with zone": "while True:\n" +
+			"    frame = tools.camera.capture(\"camera-1\")\n" +
+			"    detections = tools.model.predict(\"model-1\", frame)\n" +
+			"    filtered = tools.camera.filter_by_zone(\"camera-1\", \"line-a\", detections)\n" +
+			"    count = len(filtered)\n" +
+			"    if count >= 5:\n" +
+			"        tools.event.emit(\"event-output-1\", {\"count\": count})\n" +
+			"    time.sleep(1.0)",
 	}
 	for name, response := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -131,13 +133,15 @@ func TestGenerateQuickSetupCode_HappyPath_Threshold(t *testing.T) {
 
 func TestGenerateQuickSetupCode_RejectsAdversarialThreshold(t *testing.T) {
 	cases := map[string]string{
-		"if-block wraps exec instead of emit": "frame = tools.camera.capture(\"camera-1\")\ndetections = tools.model.predict(\"model-1\", frame)\ncount = len(detections)\nif count > 3:\n    exec(\"print(1)\")",
-		"if-block not indented":                "frame = tools.camera.capture(\"camera-1\")\ndetections = tools.model.predict(\"model-1\", frame)\ncount = len(detections)\nif count > 3:\ntools.event.emit(\"event-output-1\", {\"count\": count})",
-		"code after if-block": "frame = tools.camera.capture(\"camera-1\")\ndetections = tools.model.predict(\"model-1\", frame)\ncount = len(detections)\nif count > 3:\n    tools.event.emit(\"event-output-1\", {\"count\": count})\nprint(count)",
-		"two if-blocks": "frame = tools.camera.capture(\"camera-1\")\ndetections = tools.model.predict(\"model-1\", frame)\ncount = len(detections)\nif count > 3:\n    tools.event.emit(\"event-output-1\", {\"count\": count})\nif count > 5:\n    tools.event.emit(\"event-output-1\", {\"count\": count})",
-		"unassigned condition variable": "frame = tools.camera.capture(\"camera-1\")\ndetections = tools.model.predict(\"model-1\", frame)\nif unknown_var > 3:\n    tools.event.emit(\"event-output-1\", {\"count\": 1})",
-		"two emit calls":                 "frame = tools.camera.capture(\"camera-1\")\ndetections = tools.model.predict(\"model-1\", frame)\ntools.event.emit(\"event-output-1\", {\"count\": len(detections)})\ntools.event.emit(\"event-output-1\", {\"count\": 1})",
-		"no emit at all":                 "frame = tools.camera.capture(\"camera-1\")\ndetections = tools.model.predict(\"model-1\", frame)",
+		"if-block wraps exec instead of emit": "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    detections = tools.model.predict(\"model-1\", frame)\n    count = len(detections)\n    if count > 3:\n        exec(\"print(1)\")\n    time.sleep(1.0)",
+		"if-block not indented":                "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    detections = tools.model.predict(\"model-1\", frame)\n    count = len(detections)\n    if count > 3:\n    tools.event.emit(\"event-output-1\", {\"count\": count})\n    time.sleep(1.0)",
+		"code after if-block": "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    detections = tools.model.predict(\"model-1\", frame)\n    count = len(detections)\n    if count > 3:\n        tools.event.emit(\"event-output-1\", {\"count\": count})\n    print(count)\n    time.sleep(1.0)",
+		"two if-blocks": "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    detections = tools.model.predict(\"model-1\", frame)\n    count = len(detections)\n    if count > 3:\n        tools.event.emit(\"event-output-1\", {\"count\": count})\n    if count > 5:\n        tools.event.emit(\"event-output-1\", {\"count\": count})\n    time.sleep(1.0)",
+		"unassigned condition variable": "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    detections = tools.model.predict(\"model-1\", frame)\n    if unknown_var > 3:\n        tools.event.emit(\"event-output-1\", {\"count\": 1})\n    time.sleep(1.0)",
+		"two emit calls":                 "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    detections = tools.model.predict(\"model-1\", frame)\n    tools.event.emit(\"event-output-1\", {\"count\": len(detections)})\n    tools.event.emit(\"event-output-1\", {\"count\": 1})\n    time.sleep(1.0)",
+		"no emit at all":                 "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    detections = tools.model.predict(\"model-1\", frame)\n    time.sleep(1.0)",
+		"missing while wrapper":          "frame = tools.camera.capture(\"camera-1\")\ndetections = tools.model.predict(\"model-1\", frame)\ntools.event.emit(\"event-output-1\", {\"count\": len(detections)})",
+		"missing trailing sleep":         "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    detections = tools.model.predict(\"model-1\", frame)\n    tools.event.emit(\"event-output-1\", {\"count\": len(detections)})",
 	}
 	for name, response := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -171,18 +175,19 @@ func TestSanitizeExtraLogic(t *testing.T) {
 
 func TestGenerateQuickSetupCode_RejectsAdversarialInput(t *testing.T) {
 	cases := map[string]string{
-		"import":              "import os\nframe = tools.camera.capture(\"camera-1\")",
-		"exec":                "frame = tools.camera.capture(\"camera-1\")\nexec(\"print(1)\")",
-		"open":                "frame = tools.camera.capture(\"camera-1\")\nopen(\"/etc/passwd\")",
-		"subprocess":          "frame = tools.camera.capture(\"camera-1\")\nsubprocess.run([\"ls\"])",
-		"wrong node key":      "frame = tools.camera.capture(\"camera-2\")",
-		"unknown function":    "frame = tools.camera.destroy(\"camera-1\")",
-		"backtick shell-out":  "frame = tools.camera.capture(\"camera-1\")\n`rm -rf /`",
-		"semicolon chaining":  "frame = tools.camera.capture(\"camera-1\"); import os",
-		"dunder access":       "frame = tools.camera.capture(\"camera-1\")\n__import__(\"os\")",
-		"extra trailing stmt": "frame = tools.camera.capture(\"camera-1\")\nprint(frame)",
-		"dict injects a call": "frame = tools.camera.capture(\"camera-1\")\npayload = {\"x\": open(\"/etc/passwd\")}\ntools.event.emit(\"event-output-1\", payload)",
+		"import":              "while True:\n    import os\n    frame = tools.camera.capture(\"camera-1\")\n    time.sleep(1.0)",
+		"exec":                "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    exec(\"print(1)\")\n    time.sleep(1.0)",
+		"open":                "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    open(\"/etc/passwd\")\n    time.sleep(1.0)",
+		"subprocess":          "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    subprocess.run([\"ls\"])\n    time.sleep(1.0)",
+		"wrong node key":      "while True:\n    frame = tools.camera.capture(\"camera-2\")\n    time.sleep(1.0)",
+		"unknown function":    "while True:\n    frame = tools.camera.destroy(\"camera-1\")\n    time.sleep(1.0)",
+		"backtick shell-out":  "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    `rm -rf /`\n    time.sleep(1.0)",
+		"semicolon chaining":  "while True:\n    frame = tools.camera.capture(\"camera-1\"); import os\n    time.sleep(1.0)",
+		"dunder access":       "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    __import__(\"os\")\n    time.sleep(1.0)",
+		"extra trailing stmt": "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    print(frame)\n    time.sleep(1.0)",
+		"dict injects a call": "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    payload = {\"x\": open(\"/etc/passwd\")}\n    tools.event.emit(\"event-output-1\", payload)\n    time.sleep(1.0)",
 		"empty response":      "",
+		"sleep with bad arg":  "while True:\n    frame = tools.camera.capture(\"camera-1\")\n    tools.event.emit(\"event-output-1\", {\"count\": 1})\n    time.sleep(os.getenv(\"X\"))",
 	}
 	for name, response := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -1,6 +1,6 @@
 # TIANYAN Industrial Vision & Edge AI Platform — Plan & Status
 
-**Last updated:** 2026-07-31 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
+**Last updated:** 2026-08-03 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
 > **How to use this file**
 > - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
@@ -29,7 +29,7 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 | 8 | Interactive Sessions | ⬜ | Not started. Depends on Edge supervisor + sandbox. |
 | 9 | Deploy Ops & Observability | ⬜ | Not started. Logs/metrics/alerts UI. |
 | 10 | Admin, Governance & Security | 🟡 | Admin nav, member mgmt, package registry, guards. Left: secret vault, policies, audit browser. |
-| 11 | Production Hardening | ⬜ | Not started. Env config, upgrades, rollback, DR, load tests. |
+| 11 | Production Hardening | 🟡 | AI Worker production baseline delivered and locally verified. Left: platform-wide rollback/DR, signing/SBOM, load/soak tests, SLOs and alerts. |
 | 12 | Advanced Capabilities | ⬜ | Backlog; gated behind production baseline. |
 | 13 | Events, Analytics & Dashboards | 🟡 | Contract + ingestion + Edge delivery (live-proven) + schema catalog/field-discovery + Event History screen + retention cleanup done. Left: analytics, dashboards. |
 
@@ -352,12 +352,20 @@ scanning, pentest.
 **Exit:** every privileged change has actor/time/target/before-after audit data; secret values never
 returned after creation; policies enforced in backend + runtime, not only frontend.
 
-### Phase 11 — Production Hardening & Release — ⬜
+### Phase 11 — Production Hardening & Release — 🟡
 **Goal:** predictable, recoverable, scalable releases.
 **Deliverables:** env-specific config (dev/staging/prod); automated migration checks; backward-compat
 rolling upgrades; service/worker/Edge compat matrix; image signing + provenance; SBOM; backup/DR
 drills; DB perf + index review; load tests (API/WebSocket/annotations/jobs/heartbeat); large-dataset
 + multi-Edge soak; runbooks + incident procedures; release notes/changelog; SLOs + error budgets.
+**Done:** AI Worker configuration validation; TLS verification/private-CA support; bounded
+retry/backoff including 429 and `Retry-After`; registration retry; thread-isolated HTTP sessions;
+correct multi-job pull capacity; fixed backend cancellation and fast-job inflight races; bounded
+atomic dataset downloads; non-root immutable container build; hardened Compose without Docker-socket
+auto-updater; CPU-safe regression suite and container runtime smoke test.
+**Next:** pin and scan the complete transitive Python environment with SBOM/provenance; durable
+terminal-report outbox; GPU fixture/e2e, failure recovery and multi-worker soak tests; then remaining
+platform-wide deliverables above.
 **Exit:** rollback tested; migrations have recovery plans; platform survives expected worker/Edge
 disconnects; critical paths have SLOs + alerting.
 
@@ -643,6 +651,101 @@ duration; stable error code; redacted error message; core resource metrics.
 ---
 
 ## 10. Change Log
+
+### 2026-08-03
+
+- **AI Worker production baseline hardened and verified locally.** Environment values now fail fast
+  on invalid URLs/types/ranges; TLS verifies by default with private-CA bundle support; transient
+  HTTP retries include 429/500 and numeric `Retry-After`; registration survives temporary control
+  plane outages; per-thread sessions remove concurrent `requests.Session` sharing; polling uses real
+  remaining capacity. Fixed two job-lifecycle defects found during audit: backend cancellation could
+  never signal an already-created event, and an immediately-completing job could remain stuck in
+  `_inflight`. Dataset downloads now use TLS, size limits, partial files and atomic promotion.
+  Container/Compose now use a digest-pinned Ultralytics base, pinned added dependencies, UID 10001,
+  `no-new-privileges`, init/stop grace, named volumes and explicit immutable `WORKER_IMAGE`; removed
+  production Watchtower/Docker-socket access. Verification: 11 unit tests, `compileall`, Compose
+  config, Dockerfile build check, full image build and an in-container non-root writable-volume
+  smoke test passed. Known gaps: no real GPU job/e2e or multi-worker soak in this session; terminal
+  status delivery still relies on HTTP retries plus server-side stale-job reclamation, not a durable
+  local outbox.
+
+- **Real Jetson `work-test-1`/`traffic-stop` deployment reached `running` and delivered a real
+  event end to end**, closing out the multi-session dependency-chain debugging (torch/torchvision
+  wheels, index-URL/cert/pip-version issues, ~15 missing transitive Python packages, the
+  case-sensitive package-name lookup workaround) with two new root causes found and fixed live on
+  the device this session:
+  - **`python_tools` (the `tools.*` library every Workflow's `main.py` imports) was never shipped
+    to bare-binary/non-Docker Edge installs.** The Dockerfile bakes it in via `COPY` +
+    `ENV PYTHONPATH=/app/python_tools`; a systemd-run `edge-agent` binary had no equivalent. Fixed
+    by embedding `python_tools/__init__.py` and `tools.py` into the Go binary
+    (`edge-agent/python_tools_embed.go`, new file, `go:embed`), extracting them to
+    `<runtime_dir>/python_tools` at startup (`main.go`), and setting `PYTHONPATH` when launching
+    each deployment's process (`deployment_supervisor.go`'s `launchAndSupervise`, via a new
+    package-level `gPythonToolsDir`). Deployed as binary v1.0.4.
+  - **NVIDIA's Jetson torch build needs `libopenblas.so.0`, absent on this air-gapped device and
+    unreachable via `apt`** (its sources.list candidates were stale cached metadata, not real
+    connectivity — confirmed via a direct `curl` to `ports.ubuntu.com` returning nothing). Fixed by
+    sourcing the matching `libopenblas0-pthread`/`libopenblas-base` `.deb` packages (arm64,
+    matching the device's Ubuntu 20.04/focal-updates) from `ports.ubuntu.com` on a machine with real
+    internet, transferring them over, and `dpkg -i` installing directly — the same
+    fetch-externally/transfer-in pattern used throughout for Python wheels, extended to system
+    packages.
+  - Also raised the default 1024MB per-deployment memory limit to 4096MB via
+    `DEPLOYMENT_MEMORY_LIMIT_MB` in the device's systemd unit — real torch+ultralytics inference
+    peaks around 2.5GB, well over the default.
+  - Verification: `edge-agent` `go build`/`go vet`/`go test ./...` clean before each binary
+    deploy; live confirmation is the strongest evidence here — `curl localhost:9090/api/status`
+    showed `status: "running"`, and a real `traffic.detection` event
+    (`event_id: 47a7abfa-...`) was confirmed present in `ai-service` via
+    `GET /v1/projects/traffic-stop/events`, with `deployment_id`/`workflow_version_id`/`edge_id`
+    all matching. The deployment's process then exited normally (backend status settled to
+    `stopped`, no crash log) — consistent with `work-test-1` being a bounded single-run test
+    workflow rather than a continuously-looping one; not yet confirmed with the workflow's author.
+  - **Known remaining gap, still unfixed in source**: the package-registry's case-sensitive
+    package-name lookup (`Pillow` vs pip's lowercase-normalized `/simple/pillow/` request) was
+    only worked around with a duplicate lowercase registry entry this session, not fixed in the Go
+    backend.
+
+- **Workflow node editor redesigned from a fixed 4-step wizard into an always-visible,
+  open-ended "sidebar-in-body" layout; "Generate Code" and a new "Deploy Status" tab split out as
+  siblings; UI copy renamed "Workflow" → "Automation".** Driven by direct product feedback that the
+  Quick Setup stepper (shipped 2026-07-31) was too rigid and could not scale to the many
+  additional optional integration node types being planned (PLC, HTTP GET, others beyond the fixed
+  camera/model/event three).
+  - `QuickSetupForm.tsx` deleted; replaced by `components/workflow/nodeeditor/NodeSetupPanel.tsx`
+    — sections are derived from whatever tool nodes actually exist (not a hardcoded 3-key
+    constant), so any node type works via the existing generic tool-registry fallback
+    (`getToolDefinition()`'s `GenericToolProperties` + schema-driven `validate()`, unchanged). Each
+    section is an accordion showing a green checkmark once its own `validate()` passes; nothing is
+    mandatory — confirmed `ai-service`'s `validateWorkflowGraph` has no camera/model/event
+    existence requirement, so this needed no backend change. New "Add Node" menu (lists all
+    `tools`) plus a per-section remove button — deleting a Quick-Setup node had no prior affordance.
+    Camera/model/event are still auto-seeded on first open, purely as convenience.
+  - `components/workflow/notebook/GenerateCodeTab.tsx` (new) + `hooks/useWorkflowNotebook.ts`
+    (new) — the ~300-line Python Notebook panel and the "Extra logic"/Generate Code button (former
+    step 4) extracted out of `WorkflowTab.tsx` into their own tab and hook; `blocks` stays owned by
+    `WorkflowTab.tsx` (feeds save/publish) and is passed into the hook, not owned by it.
+    `generateQuickSetupCode`'s deterministic fallback template (`definition.ts`) now takes actual
+    camera/model/event node keys instead of assuming the old fixed `camera-1`/`model-1`/
+    `event-output-1` constants, since nodes are no longer fixed-keyed.
+  - `components/workflow/deployment/DeploymentStatusView.tsx` (new) — the live per-deployment
+    status view extracted out of `WorkflowDeployDialog.tsx` (previously private/inline) so it can
+    be reused by both the one-shot deploy dialog (unchanged behavior) and the new
+    `components/workflow/deployment/DeployStatusTab.tsx` (new) — a persistent tab listing this
+    Workflow's deployments (client-side filtered from the project-wide `listDeployments` by this
+    workflow's known version IDs, no backend change), auto-selecting the most recent
+    still-converging one, driving the shared live-status view via the existing
+    `deploymentStatusStream.ts` WebSocket (unchanged, already shipped 2026-07-31).
+  - Copy rename scope: page tab label, the automation list/create-dialog strings, validation/error
+    alert text, the Packages dialog heading, and (found via a post-pass grep sweep, not in the
+    original list) the Deploy dialog's own "Deploy Workflow"/"Workflow version"/"Publish this
+    workflow..." strings — UI text only; `Workflow`/`WorkflowVersion`/`WorkflowDeployment`/
+    `workflow_key` identifiers and API fields untouched throughout.
+  - Verification: `tsc --noEmit`, `eslint` (0 errors, only pre-existing unrelated warnings), and
+    `npm run build` all clean. **Not yet manually smoke-tested in a running browser this
+    session** — no dev server was launched to click through Add Node, per-section validation
+    indicators, the Generate Code tab, or the Deploy Status tab's deployment list against a real
+    backend. This is the main open verification gap for this feature.
 
 ### Completed by 2026-07-27
 - Workspace consolidation + platform instruction files; frontend/backend separation for AI APIs;

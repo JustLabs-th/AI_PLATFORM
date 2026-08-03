@@ -246,11 +246,21 @@ func buildBootstrapScript(definitionJSON []byte, context map[string]string) (str
 	// The container sets PYTHONPATH=/app/python_tools (Dockerfile), so the
 	// importable top-level module is "tools" (tools.py itself), not
 	// "python_tools" — matches python_tools/test_tools_event.py's own
-	// `from tools import configure_workflow`.
+	// `from tools import configure_workflow`. `import tools` is ALSO needed
+	// here (not just the `from tools import configure_workflow` above)
+	// because every generated/authored code block below calls bare
+	// `tools.camera.capture(...)` etc. — `from X import Y` never binds the
+	// name `X` itself. `time` is imported for the same reason: generated
+	// pipelines loop with `time.sleep(...)` between frames (see
+	// generateQuickSetupCode's frontend fallback and quicksetup.buildPrompt
+	// on the ai-service side) and neither generated-code path re-imports it
+	// itself, so it has to be available here.
 	header := fmt.Sprintf(`import base64
 import json
+import time
 
 from tools import configure_workflow
+import tools
 
 _definition = json.loads(base64.b64decode(%q))
 _context = json.loads(base64.b64decode(%q))

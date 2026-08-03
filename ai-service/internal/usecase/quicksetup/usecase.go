@@ -150,18 +150,21 @@ func buildPrompt(zones []string, extraLogic string) string {
 	b.WriteString("You are generating Python glue code for an industrial vision workflow pipeline. ")
 	b.WriteString("You may ONLY call these existing functions, nothing else: ")
 	b.WriteString(`tools.camera.capture(node_key), tools.model.predict(node_key, frame), `)
-	b.WriteString(`tools.camera.filter_by_zone(node_key, zone_name, detections), tools.event.emit(node_key, payload_dict). `)
+	b.WriteString(`tools.camera.filter_by_zone(node_key, zone_name, detections), tools.event.emit(node_key, payload_dict), time.sleep(seconds). `)
 	b.WriteString("You may also use Python's own len() and a single if statement, nothing else. ")
-	b.WriteString("Do not import anything, do not define classes, do not use any other library. ")
+	b.WriteString("Do not import anything, do not define classes, do not use any other library -- tools and time are already available. ")
 	b.WriteString("Always call functions with positional arguments in the exact order shown above -- never use keyword arguments (no name=value). ")
 	fmt.Fprintf(&b, "Node keys available: %s, %s, %s. ", cameraNodeKey, modelNodeKey, eventNodeKey)
 	fmt.Fprintf(&b, "%q is always the first argument to tools.camera.capture and tools.camera.filter_by_zone. ", cameraNodeKey)
 	fmt.Fprintf(&b, "%q is always the first argument to tools.model.predict. ", modelNodeKey)
 	fmt.Fprintf(&b, "%q is always the first argument to tools.event.emit. ", eventNodeKey)
+	b.WriteString("This is a continuously-running vision pipeline, not a one-shot script -- the ENTIRE body must be wrapped in \"while True:\" ")
+	b.WriteString("(the very first line, with no code before it) and every other line indented by exactly 4 spaces under it. ")
+	b.WriteString("The last line inside the loop, after everything else, must always be exactly \"time.sleep(1.0)\" so each iteration pauses one second before the next frame. ")
 
 	var basePipeline string
 	if len(zones) == 1 {
-		fmt.Fprintf(&b, "Write a short script that captures a frame, runs prediction, filters detections to zone %q, and emits an event with the filtered detection count. ", zones[0])
+		fmt.Fprintf(&b, "Write a script that captures a frame, runs prediction, filters detections to zone %q, and emits an event with the filtered detection count, once per loop iteration. ", zones[0])
 		basePipeline = fmt.Sprintf(
 			"frame = tools.camera.capture(%q)\n"+
 				"detections = tools.model.predict(%q, frame)\n"+
@@ -169,7 +172,7 @@ func buildPrompt(zones []string, extraLogic string) string {
 				"count = len(filtered)\n",
 			cameraNodeKey, modelNodeKey, cameraNodeKey, zones[0])
 	} else {
-		b.WriteString("Write a short script that captures a frame, runs prediction, and emits an event with the detection count. ")
+		b.WriteString("Write a script that captures a frame, runs prediction, and emits an event with the detection count, once per loop iteration. ")
 		basePipeline = fmt.Sprintf(
 			"frame = tools.camera.capture(%q)\n"+
 				"detections = tools.model.predict(%q, frame)\n"+
@@ -178,17 +181,28 @@ func buildPrompt(zones []string, extraLogic string) string {
 	}
 
 	if extraLogic == "" {
-		fmt.Fprintf(&b, "Example of the exact style to follow (adapt variable names as needed):\n%stools.event.emit(%q, {\"count\": count})\n",
-			basePipeline, eventNodeKey)
+		fmt.Fprintf(&b, "Example of the exact style to follow (adapt variable names as needed, and remember to indent every line by 4 spaces under while True:):\nwhile True:\n%stools.event.emit(%q, {\"count\": count})\n    time.sleep(1.0)\n",
+			indentPipeline(basePipeline), eventNodeKey)
 	} else {
 		fmt.Fprintf(&b, "The user also requested this additional behavior: %q. ", extraLogic)
-		b.WriteString("You may express this ONLY as a numeric threshold check immediately before the final emit, using an operator from > >= < <= ==, exactly like this example. ")
+		b.WriteString("You may express this ONLY as a numeric threshold check immediately before the emit, using an operator from > >= < <= ==, exactly like this example. ")
 		b.WriteString("If the request cannot be expressed as a single numeric threshold on the detection count, ignore it and just emit unconditionally instead. ")
-		fmt.Fprintf(&b, "Example of the exact style to follow when a threshold applies (adapt the number and operator to match the request):\n%sif count > 3:\n    tools.event.emit(%q, {\"count\": count})\n",
-			basePipeline, eventNodeKey)
+		fmt.Fprintf(&b, "Example of the exact style to follow when a threshold applies (adapt the number and operator to match the request):\nwhile True:\n%sif count > 3:\n        tools.event.emit(%q, {\"count\": count})\n    time.sleep(1.0)\n",
+			indentPipeline(basePipeline), eventNodeKey)
 	}
 	b.WriteString("Output ONLY the Python code, no explanation.")
 	return b.String()
+}
+
+// indentPipeline prefixes each line of a base pipeline snippet with 4 spaces,
+// for embedding inside the required "while True:" loop body in prompt
+// examples.
+func indentPipeline(pipeline string) string {
+	lines := strings.Split(strings.TrimRight(pipeline, "\n"), "\n")
+	for i, line := range lines {
+		lines[i] = "    " + line
+	}
+	return strings.Join(lines, "\n") + "\n"
 }
 
 var codeFenceRe = regexp.MustCompile("(?s)^```(?:python)?\\s*\\n?(.*?)\\n?```$")
@@ -206,6 +220,8 @@ const identPattern = `[a-z_][a-z0-9_]*`
 var (
 	identRe       = regexp.MustCompile(`^` + identPattern + `$`)
 	dictLiteralRe = regexp.MustCompile(`^\{\s*(?:` + dictPairPattern() + `(?:\s*,\s*` + dictPairPattern() + `)*\s*)?\}$`)
+	whileTrueRe   = regexp.MustCompile(`^while True:$`)
+	sleepLineRe   = regexp.MustCompile(`^time\.sleep\(\d+(?:\.\d+)?\)$`)
 	captureLineRe = regexp.MustCompile(`^` + identPattern + ` = tools\.camera\.capture\("` + cameraNodeKey + `"\)$`)
 	predictLineRe = regexp.MustCompile(`^` + identPattern + ` = tools\.model\.predict\("` + modelNodeKey + `", ` + identPattern + `\)$`)
 	filterLineRe  = regexp.MustCompile(`^(` + identPattern + `) = tools\.camera\.filter_by_zone\("` + cameraNodeKey + `", "([^"]*)", ` + identPattern + `\)$`)
@@ -238,24 +254,49 @@ type codeLine struct {
 	trimmed string
 }
 
-// validateGeneratedCode returns true only if every line is exactly one of the
-// allowed Quick Setup shapes, using only the fixed node keys, one of the
-// caller-provided zone names, and -- for the optional "extra logic" threshold
-// -- a single if-block wrapping nothing but the final emit.
+// validateGeneratedCode returns true only if the whole script is exactly
+// "while True:" followed by a 4-space-indented loop body ending in
+// "time.sleep(<number>)", where the rest of the (dedented) body is one of
+// the allowed Quick Setup shapes, using only the fixed node keys, one of the
+// caller-provided zone names, and -- for the optional "extra logic"
+// threshold -- a single if-block wrapping nothing but the emit. This is a
+// continuously-running vision pipeline, not a one-shot script (see
+// buildPrompt) -- edge-agent's process supervisor does not restart a process
+// that exits normally, so the loop has to be in the generated code itself.
 //
 // Python allows both single- and double-quoted string literals and models
 // are inconsistent about which they use, so quotes are normalized to double
 // before matching. This is safe within this restricted grammar only because
 // zoneNameRe already forbids quote characters inside zone names.
 func validateGeneratedCode(code string, allowedZones []string) bool {
-	var lines []codeLine
+	var rawLines []string
 	for raw := range strings.SplitSeq(strings.ReplaceAll(code, "'", "\""), "\n") {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
+		if strings.TrimSpace(raw) == "" {
 			continue
 		}
-		lines = append(lines, codeLine{raw: raw, trimmed: trimmed})
+		rawLines = append(rawLines, raw)
 	}
+	if len(rawLines) < 2 || !whileTrueRe.MatchString(strings.TrimSpace(rawLines[0])) {
+		return false
+	}
+
+	// Dedent the loop body by exactly the one 4-space level "while True:"
+	// introduces. Every line must carry at least that much indentation --
+	// this is also what stops a line from sneaking in "unindented" (i.e.
+	// outside the loop) while still passing the later regex checks.
+	var lines []codeLine
+	for _, raw := range rawLines[1:] {
+		if !strings.HasPrefix(raw, "    ") {
+			return false
+		}
+		dedented := raw[4:]
+		lines = append(lines, codeLine{raw: dedented, trimmed: strings.TrimSpace(dedented)})
+	}
+	if len(lines) == 0 || !sleepLineRe.MatchString(lines[len(lines)-1].trimmed) {
+		return false
+	}
+	lines = lines[:len(lines)-1] // the sleep call itself isn't part of the pipeline grammar below
+
 	if len(lines) == 0 {
 		return false
 	}

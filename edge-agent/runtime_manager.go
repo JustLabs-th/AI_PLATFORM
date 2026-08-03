@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -132,8 +133,34 @@ func (m *RuntimeManager) Prepare(
 		return fmt.Errorf("create Python environment: %w", err)
 	}
 
+	// Best-effort: a venv's own bundled pip comes from Python's vendored
+	// ensurepip, frozen at whatever version shipped with the OS image (e.g.
+	// Ubuntu 20.04 ships pip 20.0.2, released before PEP 600 perennial
+	// manylinux tags existed -- it silently treats every manylinux_2_24+/
+	// manylinux_2_28+ wheel as "no matching distribution", which is most
+	// current releases of anything with compiled extensions). Upgrading pip
+	// itself is not fatal if it fails (e.g. no "pip" entry in this edge's
+	// configured index) -- the locked-package install below will surface
+	// a real, actionable error either way.
+	if effectiveIndexURL != "" {
+		upgradeArgs := []string{"-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--upgrade", "pip"}
+		upgradeArgs = append(upgradeArgs, "--index-url", effectiveIndexURL)
+		if host := indexURLHost(effectiveIndexURL); host != "" {
+			upgradeArgs = append(upgradeArgs, "--trusted-host", host)
+		}
+		_ = runCommand(ctx, venvPython(staging), upgradeArgs...)
+	}
+
 	report(RuntimeProgress{Status: "installing", Progress: 30, Message: "installing locked packages"})
-	pipArgs := []string{"-m", "pip", "install", "--disable-pip-version-check", "--no-input"}
+	// --pre: vendor-published wheels for accelerator hardware (e.g. NVIDIA's
+	// own Jetson torch builds, versioned like "2.1.0a0+<gitsha>.nv23.06")
+	// are pre-release version strings by PEP 440's rules. pip's resolver
+	// excludes pre-releases by default even when a package that's actually
+	// installed and exactly satisfies a numeric constraint (e.g.
+	// "torch>=1.8.0") is the only candidate available -- without --pre, a
+	// transitive dependency merely requiring "torch>=X" fails to resolve
+	// even though the locked, already-verified torch build clears X.
+	pipArgs := []string{"-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--pre"}
 	// --require-hashes only when the lock actually carries per-package
 	// hashes: ai-service's current RuntimeLock (workflow deployments) pins
 	// exact versions but has no per-package hash field yet, so a lock
@@ -145,6 +172,15 @@ func (m *RuntimeManager) Prepare(
 	}
 	if effectiveIndexURL != "" {
 		pipArgs = append(pipArgs, "--index-url", effectiveIndexURL)
+		// Internal deployments (RTSP-style local gateways, self-signed certs
+		// on private IPs) are reached the same way this repo's own tooling
+		// already reaches them elsewhere (curl -k) — pip has no blanket
+		// "insecure" flag, only a scoped --trusted-host allowlist for the
+		// exact index host, which keeps this narrow rather than disabling
+		// TLS verification for every host pip might touch.
+		if host := indexURLHost(effectiveIndexURL); host != "" {
+			pipArgs = append(pipArgs, "--trusted-host", host)
+		}
 	}
 	pipArgs = append(pipArgs, "-r", lockPath)
 
@@ -288,6 +324,17 @@ func runCommand(ctx context.Context, name string, args ...string) error {
 		return fmt.Errorf("%w: %s", err, message)
 	}
 	return nil
+}
+
+// indexURLHost extracts the host[:port] from a pip index URL, for use with
+// pip's --trusted-host. Returns "" if the URL doesn't parse or has no host,
+// in which case the caller simply omits --trusted-host.
+func indexURLHost(indexURL string) string {
+	parsed, err := url.Parse(indexURL)
+	if err != nil {
+		return ""
+	}
+	return parsed.Host
 }
 
 // countLockPackages counts requirement lines in a requirements.lock — one

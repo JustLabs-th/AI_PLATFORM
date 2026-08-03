@@ -1,11 +1,9 @@
 'use client';
 
-import { useEffect, useState } from 'react';
 import {
   Alert,
   Box,
   Button,
-  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
@@ -15,13 +13,10 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import CheckCircleIcon from '@mui/icons-material/CheckCircle';
-import RadioButtonUncheckedIcon from '@mui/icons-material/RadioButtonUnchecked';
-import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 import RocketLaunchOutlinedIcon from '@mui/icons-material/RocketLaunchOutlined';
 import type { Node } from '@xyflow/react';
 import type { WorkflowEdge, WorkflowVersion } from '@/lib/workflowApi';
-import { subscribeToDeploymentStatus, type DeploymentStatusEvent } from '@/lib/deploymentStatusStream';
+import DeploymentStatusView from './deployment/DeploymentStatusView';
 import type { FlowData } from './types';
 
 interface Props {
@@ -44,83 +39,6 @@ interface Props {
   deployedDeploymentId: string | null;
 }
 
-// Three fixed milestones the live status maps onto. Real backend statuses
-// are more granular (pending/deploying/building_runtime/downloading/
-// installing/starting/deployed/running) — DEPLOYING_STATUSES groups all the
-// "in progress" ones under one visual step, with the live message text
-// (e.g. "installing package 3/7: opencv-python-headless") shown underneath.
-const DEPLOYING_STATUSES = new Set([
-  'deploying', 'building_runtime', 'downloading', 'installing', 'starting',
-]);
-const READY_STATUSES = new Set(['deployed', 'running']);
-
-function DeploymentStatusView({ deploymentId, onClose }: { deploymentId: string; onClose: () => void }) {
-  const [status, setStatus] = useState('pending');
-  const [message, setMessage] = useState('');
-  const [failed, setFailed] = useState(false);
-  const [errorMessage, setErrorMessage] = useState('');
-  const [connected, setConnected] = useState(false);
-
-  useEffect(() => {
-    const handleEvent = (event: DeploymentStatusEvent) => {
-      if (event.type === 'failed') {
-        setFailed(true);
-        setErrorMessage(event.error);
-        return;
-      }
-      setStatus(event.status);
-      setMessage(event.type === 'progress' ? event.message : '');
-    };
-    return subscribeToDeploymentStatus(deploymentId, handleEvent, setConnected);
-  }, [deploymentId]);
-
-  const isDeploying = DEPLOYING_STATUSES.has(status);
-  const isReady = READY_STATUSES.has(status);
-
-  const stepIcon = (done: boolean, active: boolean) => {
-    if (failed && active) return <ErrorOutlineIcon color="error" fontSize="small" />;
-    if (done) return <CheckCircleIcon color="success" fontSize="small" />;
-    if (active) return <CircularProgress size={16} thickness={6} />;
-    return <RadioButtonUncheckedIcon color="disabled" fontSize="small" />;
-  };
-
-  return (
-    <Stack gap={2}>
-      <Stack gap={1.25}>
-        <Stack direction="row" gap={1} alignItems="center">
-          {stepIcon(isDeploying || isReady, status === 'pending')}
-          <Typography fontSize={13}>Queued</Typography>
-        </Stack>
-        <Stack direction="row" gap={1} alignItems="center">
-          {stepIcon(isReady, isDeploying)}
-          <Box>
-            <Typography fontSize={13}>Deploying</Typography>
-            {isDeploying && message && (
-              <Typography variant="caption" color="text.secondary" display="block">{message}</Typography>
-            )}
-          </Box>
-        </Stack>
-        <Stack direction="row" gap={1} alignItems="center">
-          {stepIcon(isReady, false)}
-          <Typography fontSize={13}>Ready</Typography>
-        </Stack>
-      </Stack>
-      {failed && (
-        <Alert severity="error">{errorMessage || 'Deployment failed.'}</Alert>
-      )}
-      {isReady && !failed && (
-        <Alert severity="success">Deployment is {status}.</Alert>
-      )}
-      {!connected && !failed && !isReady && (
-        <Typography variant="caption" color="text.secondary">Connecting to live status…</Typography>
-      )}
-      <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
-        <Button variant="contained" onClick={onClose}>Close</Button>
-      </Box>
-    </Stack>
-  );
-}
-
 export default function WorkflowDeployDialog({
   open,
   busy,
@@ -141,11 +59,11 @@ export default function WorkflowDeployDialog({
   return (
     <Dialog open={open} onClose={() => !busy && onClose()} maxWidth="sm" fullWidth PaperProps={{ sx: { borderRadius: 2, backgroundImage: 'none' } }}>
       <DialogTitle component="div">
-        <Typography fontWeight={850}>Deploy Workflow</Typography>
+        <Typography fontWeight={850}>Deploy Automation</Typography>
         <Typography variant="caption" color="text.secondary">
           {deployedDeploymentId
             ? 'Live deployment status.'
-            : 'One deployment runs on exactly one Edge. The same workflow can be deployed to multiple Edges.'}
+            : 'One deployment runs on exactly one Edge. The same automation can be deployed to multiple Edges.'}
         </Typography>
       </DialogTitle>
       <DialogContent dividers>
@@ -154,10 +72,10 @@ export default function WorkflowDeployDialog({
         ) : (
           <Stack gap={2}>
             {versions.length === 0 && !busy ? (
-              <Alert severity="warning">Publish this workflow before deploying it.</Alert>
+              <Alert severity="warning">Publish this automation before deploying it.</Alert>
             ) : (
               <>
-                <TextField select label="Workflow version" value={versionId} onChange={(event) => onVersionChange(event.target.value)} required>
+                <TextField select label="Automation version" value={versionId} onChange={(event) => onVersionChange(event.target.value)} required>
                   {versions.map((version) => (
                     <MenuItem key={version.id} value={version.id}>
                       Version {version.version_num}{version.runtime_hash ? ' · Runtime ready' : ''}

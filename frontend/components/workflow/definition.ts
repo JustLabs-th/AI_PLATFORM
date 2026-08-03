@@ -13,31 +13,54 @@ export const keyFromName = (value: string) =>
     .replace(/[^\p{L}\p{N}]+/gu, '-')
     .replace(/^-+|-+$/g, '');
 
-// Deterministic fallback for QuickSetupForm's Camera -> Model -> Event
-// pipeline (see components/workflow/QuickSetupForm.tsx for the fixed node
-// keys this assumes). WorkflowTab.tsx asks the backend's LLM-backed
+// Deterministic fallback for the Generate Code tab's Camera -> Model ->
+// Event pipeline. WorkflowTab.tsx asks the backend's LLM-backed
 // quick-setup/generate-code endpoint first; this template only runs when
 // that request fails for any reason (not configured, unreachable, or
 // output that failed the backend's own validator), so it never blocks
-// someone configuring a camera on the LLM being available.
+// someone configuring a camera on the LLM being available. Node keys are
+// passed in rather than assumed, since nodes are no longer fixed to
+// "camera-1"/"model-1"/"event-output-1" — falls back to those defaults only
+// when the corresponding node doesn't exist yet.
 // Only auto-inserts a zone filter when exactly one zone is configured;
-// multiple zones are left for manual/Canvas editing in this prototype.
-export const generateQuickSetupCode = (cameraConfig: Record<string, any> | undefined): string => {
-  const zones = Array.isArray(cameraConfig?.zones) ? cameraConfig!.zones : [];
-  const lines = [
-    'import tools',
-    '',
-    'frame = tools.camera.capture("camera-1")',
-    'result = tools.model.predict("model-1", frame)',
+// multiple zones are left for manual editing.
+// Wrapped in an infinite loop — edge-agent's process supervisor treats a
+// normal (zero-error) exit as "stopped" and does NOT auto-relaunch it (only
+// crashes get retried), so a vision pipeline that captures once and exits
+// never processes a second frame. Continuous per-frame processing has to
+// come from the script itself; the supervisor's job is keeping a
+// long-running process alive, not looping a one-shot one. The sleep keeps a
+// dropped/misconfigured camera from spinning the loop (and reconnecting
+// RTSP) as fast as possible. No `import tools`/`import time` here — the
+// bootstrap script's own header (edge-agent's workflow_source.go) already
+// imports both for every workflow.
+export const generateQuickSetupCode = (params: {
+  cameraKey?: string;
+  modelKey?: string;
+  eventKey?: string;
+  cameraConfig?: Record<string, any>;
+}): string => {
+  const cameraKey = params.cameraKey || 'camera-1';
+  const modelKey = params.modelKey || 'model-1';
+  const eventKey = params.eventKey || 'event-output-1';
+  const zones = Array.isArray(params.cameraConfig?.zones) ? params.cameraConfig!.zones : [];
+  const bodyLines = [
+    `frame = tools.camera.capture(${JSON.stringify(cameraKey)})`,
+    `result = tools.model.predict(${JSON.stringify(modelKey)}, frame)`,
     'detections = result.get("detections", [])',
   ];
   if (zones.length === 1 && zones[0]?.name) {
-    lines.push(`detections = tools.camera.filter_by_zone("camera-1", ${JSON.stringify(zones[0].name)}, detections)`);
+    bodyLines.push(`detections = tools.camera.filter_by_zone(${JSON.stringify(cameraKey)}, ${JSON.stringify(zones[0].name)}, detections)`);
   }
-  lines.push(
-    'event_id = tools.event.emit("event-output-1", {"detections": detections})',
+  bodyLines.push(
+    `event_id = tools.event.emit(${JSON.stringify(eventKey)}, {"detections": detections})`,
     'print("emitted", event_id, "detections:", len(detections), flush=True)',
+    'time.sleep(1.0)',
   );
+  const lines = [
+    'while True:',
+    ...bodyLines.map((line) => `    ${line}`),
+  ];
   return lines.join('\n') + '\n';
 };
 
