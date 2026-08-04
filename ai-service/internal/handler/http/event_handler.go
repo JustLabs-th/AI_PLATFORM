@@ -9,8 +9,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"strings"
 
+	"ai-service/pkg/storage"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -22,11 +26,15 @@ type EventHandler struct {
 	events   *eventuc.UseCase
 	projects *projectuc.UseCase
 	edges    *edgeuc.UseCase
+	storage  *storage.S3
+	bucket   string
 }
 
 type EventListInput struct {
 	ProjectKey string `path:"project_key"`
 	EventType  string `query:"event_type"`
+	CameraKey  string `query:"camera_key"`
+	EdgeKey    string `query:"edge_key"`
 	Limit      int    `query:"limit" minimum:"1" maximum:"200" default:"50"`
 	Offset     int    `query:"offset" minimum:"0" default:"0"`
 }
@@ -40,9 +48,10 @@ type EventListOutput struct {
 	}
 }
 
-func NewEventHandler(api huma.API, router chi.Router, events *eventuc.UseCase, projects *projectuc.UseCase, edges *edgeuc.UseCase) {
-	h := &EventHandler{events: events, projects: projects, edges: edges}
+func NewEventHandler(api huma.API, router chi.Router, events *eventuc.UseCase, projects *projectuc.UseCase, edges *edgeuc.UseCase, objectStorage *storage.S3, bucket string) {
+	h := &EventHandler{events: events, projects: projects, edges: edges, storage: objectStorage, bucket: bucket}
 	router.Post("/v1/edge/events", h.ingest)
+	router.Post("/v1/edge/events/{event_id}/evidence", h.uploadEvidence)
 	huma.Register(api, huma.Operation{
 		OperationID: "list-project-events",
 		Method:      http.MethodGet,
@@ -69,6 +78,121 @@ func NewEventHandler(api huma.API, router chi.Router, events *eventuc.UseCase, p
 		Tags:        []string{"Events"},
 		Middlewares: huma.Middlewares{requireAuth},
 	}, h.discoverFields)
+	huma.Register(api, huma.Operation{OperationID: "list-event-evidence", Method: http.MethodGet, Path: "/v1/projects/{project_key}/events/{event_id}/evidence", Summary: "List Event evidence", Tags: []string{"Events"}, Middlewares: huma.Middlewares{requireAuth}}, h.listEvidence)
+}
+
+const maxEvidenceBytes = 64 << 20
+
+func (h *EventHandler) uploadEvidence(w http.ResponseWriter, r *http.Request) {
+	token := extractBearerToken(r)
+	edge, err := h.edges.ValidateToken(r.Context(), token)
+	if err != nil || edge == nil {
+		jsonError(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	eventID := chi.URLParam(r, "event_id")
+	event, err := h.events.Get(r.Context(), eventID)
+	if err != nil {
+		jsonError(w, "failed to load event", 500)
+		return
+	}
+	if event == nil {
+		jsonError(w, "event not found", 404)
+		return
+	}
+	if event.EdgeID != edge.ID {
+		jsonError(w, "event does not belong to authenticated edge", 403)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxEvidenceBytes)
+	if err := r.ParseMultipartForm(maxEvidenceBytes); err != nil {
+		jsonError(w, "invalid evidence upload", 400)
+		return
+	}
+	kind := strings.TrimSpace(r.FormValue("kind"))
+	if kind != "snapshot" && kind != "object_crop" && kind != "video" {
+		jsonError(w, "invalid evidence kind", 422)
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		jsonError(w, "file is required", 400)
+		return
+	}
+	defer file.Close()
+	contentType := header.Header.Get("Content-Type")
+	if kind == "video" && contentType != "video/mp4" {
+		contentType = "video/mp4"
+	}
+	if kind != "video" && contentType != "image/jpeg" {
+		contentType = "image/jpeg"
+	}
+	ext := ".jpg"
+	if kind == "video" {
+		ext = ".mp4"
+	}
+	key := fmt.Sprintf("events/%s/%s/%s%s", event.ProjectID, eventID, kind, ext)
+	limited := io.LimitReader(file, maxEvidenceBytes)
+	if err := h.storage.Upload(r.Context(), key, contentType, header.Size, limited); err != nil {
+		jsonError(w, "failed to store evidence", 500)
+		return
+	}
+	record := &domain.EventEvidence{ID: uuid.NewString(), EventID: eventID, Kind: kind, Status: "ready", StorageKey: key, ContentType: contentType, SizeBytes: header.Size}
+	if err := h.events.SaveEvidence(r.Context(), record); err != nil {
+		_ = h.storage.Delete(r.Context(), key)
+		jsonError(w, "failed to save evidence", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": record})
+}
+
+type EventEvidenceListInput struct {
+	ProjectKey string `path:"project_key"`
+	EventID    string `path:"event_id"`
+}
+type EventEvidenceListOutput struct {
+	Body struct {
+		Data []domain.EventEvidence `json:"data"`
+	}
+}
+
+func (h *EventHandler) listEvidence(ctx context.Context, input *EventEvidenceListInput) (*EventEvidenceListOutput, error) {
+	claims := middleware.ClaimsFrom(ctx)
+	if claims == nil {
+		return nil, huma.Error401Unauthorized("unauthorized")
+	}
+	project, err := h.projects.GetByKey(ctx, input.ProjectKey, projectuc.Caller{UserID: claims.UserID, IsAdmin: claims.IsAdmin})
+	if err != nil {
+		return nil, projectErr(err)
+	}
+	event, err := h.events.Get(ctx, input.EventID)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("failed to load event")
+	}
+	if event == nil || event.ProjectID != project.ID {
+		return nil, huma.Error404NotFound("event not found")
+	}
+	items, err := h.events.ListEvidence(ctx, input.EventID)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("failed to list evidence")
+	}
+	if items == nil {
+		items = make([]domain.EventEvidence, 0)
+	}
+	for i := range items {
+		u, err := h.storage.PresignedGetURL(ctx, h.bucket, items[i].StorageKey, 900)
+		if err == nil {
+			items[i].URL = u
+		}
+	}
+	if items == nil {
+		items = []domain.EventEvidence{}
+	}
+	out := &EventEvidenceListOutput{}
+	out.Body.Data = items
+	return out, nil
 }
 
 func (h *EventHandler) ingest(w http.ResponseWriter, r *http.Request) {
@@ -125,7 +249,7 @@ func (h *EventHandler) list(ctx context.Context, input *EventListInput) (*EventL
 	if err != nil {
 		return nil, projectErr(err)
 	}
-	events, total, err := h.events.List(ctx, project.ID, input.EventType, input.Limit, input.Offset)
+	events, total, err := h.events.List(ctx, project.ID, input.EventType, input.CameraKey, input.EdgeKey, input.Limit, input.Offset)
 	if err != nil {
 		return nil, huma.Error500InternalServerError("failed to list events")
 	}

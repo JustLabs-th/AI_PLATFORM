@@ -58,7 +58,7 @@ export default function EdgeCameraCapture({
 
   // Reset any live session whenever the camera selection changes, and on
   // unmount (component cleanup, dialog close, navigation away).
-  useEffect(() => () => stopLive('idle'), [cameraId, stopLive]);
+  useEffect(() => () => { void stopLive('idle'); }, [cameraId, stopLive]);
 
   const startLive = () => void startLiveFor(cameraId);
 
@@ -135,7 +135,7 @@ export default function EdgeCameraCapture({
 
       <Box sx={{ display: 'flex', gap: 1 }}>
         {isLiveBusy ? (
-          <Button variant="outlined" color="error" startIcon={<StopIcon />} onClick={() => stopLive('stopped')}>
+          <Button variant="outlined" color="error" startIcon={<StopIcon />} onClick={() => void stopLive('stopped')}>
             Stop
           </Button>
         ) : (

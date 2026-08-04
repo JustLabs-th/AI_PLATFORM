@@ -105,11 +105,13 @@ func (r *postgresWorkflowRepo) CreateWorkflowVersion(ctx context.Context, v *dom
 	      (workflow_id, version_num, definition_json, change_note, definition_sha256,
 	       runtime_lock_json, runtime_hash, runtime_status, created_by)
 	      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-	      RETURNING id, created_at`
+	      ON CONFLICT (workflow_id, definition_sha256) DO UPDATE
+	      SET definition_sha256 = EXCLUDED.definition_sha256
+	      RETURNING id, version_num, created_at`
 	return r.db.QueryRowContext(ctx, q,
 		v.WorkflowID, v.VersionNum, []byte(v.DefinitionJSON), v.ChangeNote, v.DefinitionSHA,
 		lockJSON, v.RuntimeHash, status, v.CreatedBy).
-		Scan(&v.ID, &v.CreatedAt)
+		Scan(&v.ID, &v.VersionNum, &v.CreatedAt)
 }
 
 func (r *postgresWorkflowRepo) GetWorkflowVersion(ctx context.Context, workflowID string, versionNum int) (*domain.WorkflowVersion, error) {
@@ -251,10 +253,35 @@ func (r *postgresWorkflowRepo) ListLogs(ctx context.Context, executionID string)
 // ── Deployments ────────────────────────────────────────────────────────────────
 
 func (r *postgresWorkflowRepo) CreateDeployment(ctx context.Context, d *domain.WorkflowDeployment) error {
-	q := `INSERT INTO workflow_deployments
+	q := `WITH target_workflow AS (
+	        SELECT workflow_id FROM workflow_versions WHERE id = $2
+	      ), retired AS (
+	        UPDATE workflow_deployments existing
+	           SET status = 'remove_pending', updated_at = NOW()
+	         WHERE existing.edge_id = $3
+	           AND existing.workflow_version_id <> $2
+	           AND existing.status NOT IN ('removed', 'remove_pending')
+	           AND EXISTS (
+	             SELECT 1 FROM workflow_versions old_version, target_workflow target
+	              WHERE old_version.id = existing.workflow_version_id
+	                AND old_version.workflow_id = target.workflow_id
+	           )
+	        RETURNING existing.id
+	      )
+	      INSERT INTO workflow_deployments
 	      (project_id, workflow_version_id, edge_id, model_version_id,
 	       config_overrides, secret_bindings, created_by)
 	      VALUES ($1, $2, $3, $4, $5, $6, $7)
+	      ON CONFLICT (edge_id, workflow_version_id) DO UPDATE SET
+	        model_version_id = EXCLUDED.model_version_id,
+	        config_overrides = EXCLUDED.config_overrides,
+	        secret_bindings = EXCLUDED.secret_bindings,
+	        desired_revision = workflow_deployments.desired_revision + 1,
+	        status = 'pending',
+	        install_progress = 0,
+	        install_message = NULL,
+	        last_error = NULL,
+	        updated_at = NOW()
 	      RETURNING id, desired_revision, deployed_revision, status, created_at, updated_at`
 	return r.db.QueryRowContext(ctx, q,
 		d.ProjectID, d.WorkflowVersionID, d.EdgeID, d.ModelVersionID,
@@ -446,7 +473,7 @@ func (r *postgresWorkflowRepo) ReportDeploymentProgress(ctx context.Context, id,
 		`UPDATE workflow_deployments
 		 SET status = $2, install_progress = $3, install_message = $4,
 		     last_error = $5, deployed_revision = COALESCE($6, deployed_revision), updated_at = NOW()
-		 WHERE id = $1`,
+		 WHERE id = $1 AND status NOT IN ('remove_pending', 'removed')`,
 		id, status, progress, message, errPtr, deployedRevision)
 	return err
 }

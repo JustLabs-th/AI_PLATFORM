@@ -1,32 +1,26 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Alert,
   Box,
   Button,
-  Chip,
-  CircularProgress,
-  IconButton,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   Paper,
   Stack,
-  TextField,
-  Tooltip,
   Typography,
 } from '@mui/material';
-import AddIcon from '@mui/icons-material/Add';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
-import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
-import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
-import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
-import PlayArrowIcon from '@mui/icons-material/PlayArrow';
-import type { Node } from '@xyflow/react';
+import FormatAlignLeftIcon from '@mui/icons-material/FormatAlignLeft';
+import HelpOutlineIcon from '@mui/icons-material/HelpOutline';
 import { CodeEditor } from '@/components/CodeEditor';
-import { isCameraType } from '@/components/workflow/tools';
-import { toolIcon } from '@/components/workflow/WorkflowNodes';
+import { formatPythonSource } from '@/components/workflow/pythonFormatting';
 import type { useWorkflowNotebook } from '@/hooks/useWorkflowNotebook';
-import type { FlowData, ToolManifest } from '@/components/workflow/types';
+import type { ToolManifest } from '@/components/workflow/types';
 
 interface Props {
   tools: ToolManifest[];
@@ -34,328 +28,144 @@ interface Props {
   setDirty: (dirty: boolean) => void;
 }
 
-export default function GenerateCodeTab({ tools, notebook, setDirty }: Props) {
-  const {
-    blocks, setBlocks, activeBlockId, setActiveBlockId, connectedToolNodes, insertToolFunction,
-    insertSnippet, quickSetupExtraLogic, setQuickSetupExtraLogic, quickSetupSource,
-    quickSetupGenerating, showConnectedFunctions, setShowConnectedFunctions, generateQuickSetupCodeNow,
-  } = notebook;
+const DEFAULT_SOURCE = `"""Business logic for metadata produced by DeepStream.
+
+Return a dict to create an Event Log, or return None to ignore the event.
+Do not decode video or run the model here; DeepStream already did that work.
+"""
+
+def main(event):
+    if event.class_name != "motortruck":
+        return None
+    if event.transition != "entered":
+        return None
+
+    return EventLog(
+        payload=event.to_dict(),
+        evidence=Evidence(
+            snapshot=True,
+            object_crop=True,
+            video_before_sec=5,
+            video_after_sec=5,
+        ),
+    )
+`;
+
+export default function GenerateCodeTab({ notebook, setDirty }: Props) {
+  const { blocks, setBlocks } = notebook;
+  const [guideOpen, setGuideOpen] = useState(false);
+  const source = blocks[0]?.code || DEFAULT_SOURCE;
+
+  React.useEffect(() => {
+    const legacySource = blocks.map((block) => block.code).join('\n\n');
+    if (!legacySource || !/tools\.camera\.capture|tools\.model\.predict|while\s+True\s*:/.test(legacySource)) return;
+    setBlocks((current) => [{
+      ...(current[0] || { id: crypto.randomUUID() }),
+      name: 'main.py',
+      code: DEFAULT_SOURCE,
+    }]);
+    setDirty(true);
+  }, [blocks, setBlocks, setDirty]);
+
+  const aiPrompt = `Write production-safe Python business logic for an Edge Vision workflow.
+
+RUNTIME CONTRACT
+- DeepStream already performs camera decode, TensorRT inference, tracking and zone detection.
+- Implement exactly: def main(event):
+- event is EventMetadata with typed attribute access; never open a camera or run a model.
+- Return None to ignore it.
+- Return EventLog(payload={...}, evidence=Evidence(...)) to create one Event Log with optional evidence. Its event type comes from the published Event node and cannot be changed in Python.
+- Do not use infinite loops, threads, subprocesses, network servers, eval or exec.
+- Keep state bounded. Use event["track_id"] as the object identity when needed.
+- The source must be a complete Python file and must not use Markdown fences.
+
+EVENT FIELDS
+event.camera_key: str, event.track_id: int, event.class_id: int,
+event.class_name: str, event.confidence: float, event.bbox: list[float],
+event.zone_id: str, event.zone_name: str, event.inside: bool,
+event.transition: str, event.occurred_at: str
+
+USER REQUIREMENT
+Create an Event Log every time a motortruck enters the configured zone.`;
+
+  const updateSource = (code: string) => {
+    setBlocks((current) => {
+      const first = current[0] || { id: crypto.randomUUID(), name: 'main.py', code: '' };
+      return [{ ...first, name: 'main.py', code }];
+    });
+    setDirty(true);
+  };
+
+  const copyText = async (value: string) => {
+    await navigator.clipboard.writeText(value);
+  };
 
   return (
-    <Box sx={{ p: 2, maxWidth: 900, mx: 'auto' }}>
-      <TextField
-        fullWidth
-        multiline
-        minRows={2}
-        maxRows={2}
-        label="Extra logic (optional)"
-        placeholder="e.g. only alert if more than 3 people are detected"
-        helperText="Describe one extra condition, like a minimum count before alerting. Only simple threshold rules are supported today."
-        value={quickSetupExtraLogic}
-        onChange={(event) => setQuickSetupExtraLogic(event.target.value.slice(0, 200))}
-        sx={{ mb: 1.5 }}
-      />
-      <Button
-        variant="contained"
-        startIcon={quickSetupGenerating ? <CircularProgress size={16} color="inherit" /> : <AutoAwesomeIcon />}
-        disabled={quickSetupGenerating}
-        onClick={generateQuickSetupCodeNow}
-      >
-        {quickSetupGenerating ? 'Generating…' : 'Generate Code'}
-      </Button>
-      <Alert severity="info" sx={{ mt: 2, mb: 2 }}>
-        Click Generate Code whenever you want the Python below to be (re)written for you — it never
-        regenerates on its own, so any manual edits you make are safe until you click again.
+    <Box sx={{ width: '100%', maxWidth: 1280, mx: 'auto' }}>
+      <Stack direction={{ xs: 'column', md: 'row' }} gap={1.5} alignItems={{ md: 'center' }} mb={1.5}>
+        <Box sx={{ flex: 1 }}>
+          <Typography fontWeight={850}>Python Business Logic</Typography>
+          <Typography variant="caption" color="text.secondary">
+            One Python file receives metadata from DeepStream. Frames and model inference stay in the native pipeline.
+          </Typography>
+        </Box>
+        <Stack direction="row" gap={1}>
+          <Button
+            startIcon={<FormatAlignLeftIcon />}
+            variant="outlined"
+            onClick={() => updateSource(formatPythonSource(source))}
+          >
+            Format Python
+          </Button>
+          <Button startIcon={<HelpOutlineIcon />} variant="outlined" onClick={() => setGuideOpen(true)}>
+            AI coding guide
+          </Button>
+          <Button
+            startIcon={<AutoAwesomeIcon />}
+            variant="contained"
+            onClick={() => updateSource(DEFAULT_SOURCE)}
+          >
+            Insert main template
+          </Button>
+        </Stack>
+      </Stack>
+
+      <Alert severity="info" sx={{ mb: 1.5 }}>
+        Implement <code>main(event)</code>. Return an Event Log payload or <code>None</code>. The runtime calls it once for each DeepStream metadata event.
       </Alert>
 
-      <Box
-        sx={{
-          overflow: 'hidden',
-          bgcolor: 'background.default',
-          borderRadius: 1,
-          border: '1px solid',
-          borderColor: 'divider',
-        }}
-      >
-        <Box sx={{ p: 1.25, bgcolor: 'background.paper', borderBottom: '1px solid', borderColor: 'divider' }}>
-          <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1}>
-            <Box>
-              <Typography fontSize={12} fontWeight={850}>PYTHON NOTEBOOK</Typography>
-              <Stack direction="row" alignItems="center" gap={0.5}>
-                <Typography fontSize={10} color="text.secondary">{blocks.length} code block{blocks.length === 1 ? '' : 's'}</Typography>
-                {quickSetupGenerating ? (
-                  <Stack direction="row" alignItems="center" gap={0.4}>
-                    <CircularProgress size={9} thickness={6} />
-                    <Typography fontSize={10} color="text.secondary">· Generating…</Typography>
-                  </Stack>
-                ) : quickSetupSource ? (
-                  <Typography fontSize={10} color="text.secondary">
-                    · {quickSetupSource === 'llm' ? 'Generated by AI' : 'Generated locally'}
-                  </Typography>
-                ) : null}
-              </Stack>
-            </Box>
-            <Stack direction="row" gap={0.5}>
-              <Tooltip title="Python runtime is not available yet">
-                <span>
-                  <Button size="small" variant="outlined" startIcon={<PlayArrowIcon />} disabled>Run all</Button>
-                </span>
-              </Tooltip>
-              <Button
-                size="small"
-                variant="contained"
-                startIcon={<AddIcon />}
-                onClick={() => {
-                  const block = { id: crypto.randomUUID(), name: `Block ${blocks.length + 1}`, code: '' };
-                  setBlocks((current) => [...current, block]);
-                  setActiveBlockId(block.id);
-                  setDirty(true);
-                }}
-              >
-                Code
-              </Button>
-            </Stack>
-          </Stack>
-        </Box>
-
-        <Box sx={{ px: 1.25, py: 1, bgcolor: 'background.paper', borderBottom: '1px solid', borderColor: 'divider' }}>
-          <Stack
-            direction="row"
-            alignItems="center"
-            justifyContent="space-between"
-            onClick={() => setShowConnectedFunctions((value) => !value)}
-            sx={{ cursor: 'pointer' }}
-          >
-            <Typography fontSize={11} fontWeight={850}>
-              CONNECTED FUNCTIONS {connectedToolNodes.length > 0 ? `(${connectedToolNodes.length})` : ''}
-            </Typography>
-            {showConnectedFunctions
-              ? <KeyboardArrowUpIcon sx={{ fontSize: 16 }} />
-              : <KeyboardArrowDownIcon sx={{ fontSize: 16 }} />}
-          </Stack>
-          {!showConnectedFunctions ? null : connectedToolNodes.length === 0 ? (
-            <Typography fontSize={9.5} color="text.secondary" sx={{ mt: 0.5 }}>
-              Add a node in Node Setup to unlock its functions.
-            </Typography>
-          ) : (
-            <Stack gap={0.75} sx={{ mt: 0.75 }}>
-              {connectedToolNodes.map((node: Node<FlowData>) => {
-                const tool = tools.find((item) => item.type === node.data.toolType);
-                if (!tool) return null;
-                const isCamera = isCameraType(node.data.toolType);
-                const configuredZones: Array<{ id: string; name: string }> = isCamera && Array.isArray(node.data.config?.zones)
-                  ? node.data.config.zones
-                  : [];
-                const nodeKey = node.data.nodeKey || node.id;
-
-                const baseFunctions = (tool.functions || []).filter(
-                  (fn) => !isCamera || (fn.name !== 'in_zone' && fn.name !== 'filter_by_zone'),
-                );
-
-                return (
-                  <Box key={`functions-${node.id}`}>
-                    <Stack direction="row" gap={0.5} alignItems="center" mb={0.5}>
-                      {toolIcon(tool.type)}
-                      <Typography fontSize={10} fontWeight={800}>{String(node.data.label)}</Typography>
-                      <Chip
-                        size="small"
-                        label={nodeKey}
-                        sx={{ height: 16, fontSize: 8, fontFamily: 'monospace' }}
-                      />
-                    </Stack>
-                    <Stack direction="row" gap={0.5} flexWrap="wrap">
-                      {baseFunctions.map((fn) => (
-                        <Tooltip key={`${node.id}-${fn.name}`} title={fn.signature || fn.snippet || fn.name}>
-                          <Button
-                            size="small"
-                            color="inherit"
-                            variant="outlined"
-                            onClick={() => insertToolFunction(node, tool, fn)}
-                            sx={{ px: 0.8, py: 0.35, minWidth: 0, fontSize: 9.5, textTransform: 'none' }}
-                          >
-                            + {fn.label || fn.name}
-                          </Button>
-                        </Tooltip>
-                      ))}
-
-                      {configuredZones.map((zone) => {
-                        const filterSnippet = `zone_matches = tools.camera.filter_by_zone("${nodeKey}", "${zone.name}", detections)`;
-                        const inZoneSnippet = `inside = tools.camera.in_zone("${nodeKey}", "${zone.name}", x, y)`;
-
-                        return (
-                          <React.Fragment key={`zone-fns-${node.id}-${zone.id || zone.name}`}>
-                            <Tooltip title={filterSnippet}>
-                              <Button
-                                size="small"
-                                color="success"
-                                variant="outlined"
-                                onClick={() => insertSnippet(filterSnippet)}
-                                sx={{ px: 0.8, py: 0.35, minWidth: 0, fontSize: 9.5, textTransform: 'none' }}
-                              >
-                                + Filter: {zone.name}
-                              </Button>
-                            </Tooltip>
-                            <Tooltip title={inZoneSnippet}>
-                              <Button
-                                size="small"
-                                color="primary"
-                                variant="outlined"
-                                onClick={() => insertSnippet(inZoneSnippet)}
-                                sx={{ px: 0.8, py: 0.35, minWidth: 0, fontSize: 9.5, textTransform: 'none' }}
-                              >
-                                + Check: {zone.name}
-                              </Button>
-                            </Tooltip>
-                          </React.Fragment>
-                        );
-                      })}
-
-                      {!baseFunctions.length && !configuredZones.length && (
-                        <Typography fontSize={9.5} color="text.secondary">No functions available.</Typography>
-                      )}
-                    </Stack>
-                  </Box>
-                );
-              })}
-            </Stack>
-          )}
-        </Box>
-
-        <Stack gap={1.25} sx={{ p: 1.25 }}>
-          {blocks.map((block, index) => (
-            <Paper
-              key={block.id}
-              variant="outlined"
-              onClick={() => setActiveBlockId(block.id)}
-              sx={{
-                overflow: 'hidden',
-                borderColor: activeBlockId === block.id ? 'primary.main' : 'divider',
-                boxShadow: activeBlockId === block.id ? '0 0 0 1px rgba(25,118,210,.12)' : 'none',
-              }}
-            >
-              <Stack
-                direction="row"
-                alignItems="center"
-                gap={0.5}
-                sx={{ px: 0.75, py: 0.5, bgcolor: 'background.paper', borderBottom: '1px solid', borderColor: 'divider' }}
-              >
-                <Typography
-                  component="span"
-                  sx={{ width: 34, flexShrink: 0, fontFamily: 'monospace', fontSize: 11, color: 'text.secondary', textAlign: 'center' }}
-                >
-                  [ ]
-                </Typography>
-                <TextField
-                  variant="standard"
-                  value={block.name}
-                  onChange={(event) => {
-                    setBlocks((current) => current.map((item) => item.id === block.id ? { ...item, name: event.target.value } : item));
-                    setDirty(true);
-                  }}
-                  InputProps={{ disableUnderline: true }}
-                  inputProps={{ style: { fontSize: 11, fontWeight: 700 } }}
-                  sx={{ flex: 1 }}
-                />
-                <Tooltip title="Python runtime is not available yet">
-                  <span><IconButton size="small" disabled><PlayArrowIcon sx={{ fontSize: 18 }} /></IconButton></span>
-                </Tooltip>
-                <Tooltip title="Move up">
-                  <span>
-                    <IconButton
-                      size="small"
-                      disabled={index === 0}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setBlocks((current) => {
-                          const next = [...current];
-                          [next[index - 1], next[index]] = [next[index], next[index - 1]];
-                          return next;
-                        });
-                        setDirty(true);
-                      }}
-                    >
-                      <KeyboardArrowUpIcon sx={{ fontSize: 18 }} />
-                    </IconButton>
-                  </span>
-                </Tooltip>
-                <Tooltip title="Move down">
-                  <span>
-                    <IconButton
-                      size="small"
-                      disabled={index === blocks.length - 1}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setBlocks((current) => {
-                          const next = [...current];
-                          [next[index], next[index + 1]] = [next[index + 1], next[index]];
-                          return next;
-                        });
-                        setDirty(true);
-                      }}
-                    >
-                      <KeyboardArrowDownIcon sx={{ fontSize: 18 }} />
-                    </IconButton>
-                  </span>
-                </Tooltip>
-                <Tooltip title="Duplicate block">
-                  <IconButton
-                    size="small"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      const copy = { ...block, id: crypto.randomUUID(), name: `${block.name} copy` };
-                      setBlocks((current) => [...current.slice(0, index + 1), copy, ...current.slice(index + 1)]);
-                      setActiveBlockId(copy.id);
-                      setDirty(true);
-                    }}
-                  >
-                    <ContentCopyIcon sx={{ fontSize: 16 }} />
-                  </IconButton>
-                </Tooltip>
-                <Tooltip title={blocks.length === 1 ? 'A notebook needs at least one block' : 'Delete block'}>
-                  <span>
-                    <IconButton
-                      size="small"
-                      disabled={blocks.length === 1}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        const next = blocks.filter((item) => item.id !== block.id);
-                        setBlocks(next);
-                        if (activeBlockId === block.id) setActiveBlockId(next[Math.max(0, index - 1)]?.id || '');
-                        setDirty(true);
-                      }}
-                    >
-                      <DeleteOutlineIcon sx={{ fontSize: 18 }} />
-                    </IconButton>
-                  </span>
-                </Tooltip>
-              </Stack>
-
-              <Box sx={{ display: 'grid', gridTemplateColumns: '42px minmax(0, 1fr)', bgcolor: '#1a1b26' }}>
-                <Box sx={{ pt: 1.5, textAlign: 'center', color: '#7aa2f7', fontFamily: 'monospace', fontSize: 11 }}>
-                  In
-                </Box>
-                <CodeEditor
-                  value={block.code}
-                  minHeight={150}
-                  placeholder="# เชื่อม Tool แล้วเลือก Function เพื่อเพิ่มคำสั่ง หรือเขียน Python ที่นี่"
-                  onChange={(code) => {
-                    setBlocks((current) => current.map((item) => item.id === block.id ? { ...item, code } : item));
-                    setDirty(true);
-                  }}
-                />
-              </Box>
-              <Box sx={{ display: 'grid', gridTemplateColumns: '42px minmax(0, 1fr)', minHeight: 30, bgcolor: 'background.paper' }}>
-                <Typography sx={{ pt: 0.75, textAlign: 'center', fontFamily: 'monospace', fontSize: 10, color: 'text.disabled' }}>
-                  Out
-                </Typography>
-                <Typography sx={{ py: 0.75, fontFamily: 'monospace', fontSize: 10, color: 'text.disabled' }}>
-                  Output will appear here when the Python runtime is available.
-                </Typography>
-              </Box>
-            </Paper>
-          ))}
+      <Paper variant="outlined" sx={{ overflow: 'hidden', bgcolor: '#1a1b26' }}>
+        <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ px: 1.5, py: 1, bgcolor: 'background.paper' }}>
+          <Box>
+            <Typography fontSize={11} fontWeight={850}>main.py</Typography>
+            <Typography fontSize={9.5} color="text.secondary">Saved and published with this Workflow</Typography>
+          </Box>
+          <Button size="small" startIcon={<ContentCopyIcon />} onClick={() => void copyText(source)}>Copy</Button>
         </Stack>
-      </Box>
+        <CodeEditor
+          value={source}
+          minHeight={560}
+          placeholder="def main(event):\n    return None"
+          onChange={updateSource}
+        />
+      </Paper>
+
+      <Dialog open={guideOpen} onClose={() => setGuideOpen(false)} maxWidth="md" fullWidth>
+        <DialogTitle>Generate compatible Python with any AI</DialogTitle>
+        <DialogContent dividers>
+          <Alert severity="warning" sx={{ mb: 1.5 }}>
+            Review generated code before deployment. The validator will reject unsupported imports and an invalid main signature.
+          </Alert>
+          <Typography variant="body2" mb={1}>Copy this prompt into GPT, Claude or Gemini, then paste the returned Python into main.py.</Typography>
+          <Paper variant="outlined" sx={{ bgcolor: '#1a1b26', color: '#c0caf5', p: 1.5, whiteSpace: 'pre-wrap', fontFamily: 'monospace', fontSize: 11, maxHeight: 430, overflow: 'auto' }}>
+            {aiPrompt}
+          </Paper>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setGuideOpen(false)}>Close</Button>
+          <Button variant="contained" startIcon={<ContentCopyIcon />} onClick={() => void copyText(aiPrompt)}>Copy prompt</Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   );
 }

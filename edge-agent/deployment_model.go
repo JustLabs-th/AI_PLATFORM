@@ -17,14 +17,31 @@ import (
 // nil (this node has no trained model available). Reuses model_sync.go's
 // download() helper (temp-file-then-rename) rather than duplicating it.
 func syncDeploymentModel(cfg *Config, deploymentID, nodeKey string, info *ModelDownloadInfo) (string, error) {
+	format := "pytorch"
+	if cfg.DeviceType == "mobile" {
+		format = "onnx"
+	}
+	return syncDeploymentModelFormat(cfg, deploymentID, nodeKey, info, format)
+}
+
+// syncDeploymentModelFormat selects the artifact required by a runtime.
+// DeepStream and Python both request the original PyTorch weights. On Jetson,
+// DeepStream builds its device-specific TensorRT engine through Ultralytics;
+// this keeps YOLO graph/export compatibility inside the model framework.
+func syncDeploymentModelFormat(cfg *Config, deploymentID, nodeKey string, info *ModelDownloadInfo, format string) (string, error) {
 	if info == nil {
 		return "", nil
 	}
 	downloadURL := info.DownloadURL
 	ext := ".pt"
-	if cfg.DeviceType == "mobile" && info.OnnxURL != "" {
+	if format == "onnx" {
+		if info.OnnxURL == "" {
+			return "", fmt.Errorf("model version %d has no ONNX artifact", info.VersionNum)
+		}
 		downloadURL = info.OnnxURL
 		ext = ".onnx"
+	} else if format != "pytorch" {
+		return "", fmt.Errorf("unsupported model artifact format %q", format)
 	}
 	if downloadURL == "" {
 		return "", fmt.Errorf("no download URL for model version %d", info.VersionNum)

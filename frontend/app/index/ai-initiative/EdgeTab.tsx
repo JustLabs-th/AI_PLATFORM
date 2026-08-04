@@ -27,6 +27,7 @@ interface EdgeDevice {
   app_version?: string;
   status?: string;
   last_heartbeat_at?: string | null;
+  last_heartbeat_meta?: string | Record<string, unknown> | null;
   created_at: string;
   cameras?: EdgeCamera[];
 }
@@ -35,6 +36,17 @@ const heartbeatText = (iso?: string | null) => {
   if (!iso) return 'Never';
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+};
+
+const heartbeatMeta = (value: EdgeDevice['last_heartbeat_meta']): any => {
+  if (!value) return {};
+  if (typeof value === 'object') return value;
+  try {
+    const decoded = window.atob(value);
+    return JSON.parse(decoded);
+  } catch {
+    try { return JSON.parse(value); } catch { return {}; }
+  }
 };
 
 const keyFromName = (value: string) =>
@@ -162,6 +174,11 @@ export default function EdgeTab({ projectKey, visible }: { projectKey: string; v
         <Grid container spacing={2}>
           {edges.map((edge) => {
             const online = edge.status?.toLowerCase() === 'online';
+            const health = heartbeatMeta(edge.last_heartbeat_meta);
+            const resources = health.resources || {};
+            const toolHealth = Array.isArray(health.tool_health) ? health.tool_health : [];
+            const ramPercent = resources.ram_total_bytes
+              ? Math.round(resources.ram_used_bytes * 100 / resources.ram_total_bytes) : null;
             return (
               <Grid
                 key={edge.id}
@@ -190,6 +207,26 @@ export default function EdgeTab({ projectKey, visible }: { projectKey: string; v
                     <Typography variant="caption" color="text.secondary">
                       Last heartbeat: {heartbeatText(edge.last_heartbeat_at)}
                     </Typography>
+                    {health.hostname && <Typography variant="caption" color="text.secondary" display="block">Host: {health.hostname}</Typography>}
+                    <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap sx={{ mt: 1 }}>
+                      {Number.isFinite(resources.cpu_percent) && <Chip size="small" label={`CPU ${Math.round(resources.cpu_percent)}%`} />}
+                      {ramPercent !== null && <Chip size="small" label={`RAM ${ramPercent}%`} />}
+                      {Number.isFinite(resources.gpu_percent) && <Chip size="small" label={`GPU ${Math.round(resources.gpu_percent)}%`} />}
+                      {Number.isFinite(resources.temperature_c) && resources.temperature_c > 0 && <Chip size="small" label={`${Math.round(resources.temperature_c)}°C`} />}
+                    </Stack>
+                    {toolHealth.length > 0 && (
+                      <Box sx={{ mt: 1.25, pt: 1, borderTop: '1px solid', borderColor: 'divider' }}>
+                        <Typography variant="caption" fontWeight={700}>Integrations</Typography>
+                        <Stack spacing={0.5} mt={0.5}>
+                          {toolHealth.map((item: any) => (
+                            <Stack key={`${item.kind}:${item.tool_key}`} direction="row" justifyContent="space-between">
+                              <Typography variant="caption">{String(item.kind).toUpperCase()} · {item.tool_key}</Typography>
+                              <Chip size="small" label={item.status || 'unknown'} color={item.status === 'healthy' ? 'success' : 'error'} sx={{ height: 20, fontSize: '0.65rem' }} />
+                            </Stack>
+                          ))}
+                        </Stack>
+                      </Box>
+                    )}
                     <Box sx={{ mt: 1.5, pt: 1.25, borderTop: '1px solid', borderColor: 'divider' }}>
                       <Stack direction="row" alignItems="center" spacing={0.75} mb={0.75}>
                         <VideocamIcon sx={{ fontSize: 16, color: 'text.secondary' }} />
@@ -205,7 +242,7 @@ export default function EdgeTab({ projectKey, visible }: { projectKey: string; v
                         <Stack spacing={0.5}>
                           {edge.cameras.map((camera) => {
                             const status = (camera.status || 'unknown').toLowerCase();
-                            const isOnline = camera.enabled && ['ok', 'online', 'connected'].includes(status);
+                            const isOnline = camera.enabled && ['ok', 'online', 'connected', 'streaming'].includes(status);
                             return (
                               <Stack key={camera.id} direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
                                 <Typography variant="caption" noWrap title={camera.camera_key}>{camera.camera_key}</Typography>

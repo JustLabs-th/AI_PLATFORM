@@ -13,9 +13,7 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"sort"
 	"strings"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -127,7 +125,7 @@ func (h *EdgeHandler) heartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ip := clientIP(r)
-	edge, err := h.edgeUC.Heartbeat(r.Context(), hash, ip, payload)
+	_, err := h.edgeUC.Heartbeat(r.Context(), hash, ip, payload)
 	if err != nil {
 		jsonError(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -138,27 +136,6 @@ func (h *EdgeHandler) heartbeat(w http.ResponseWriter, r *http.Request) {
 		Model *domain.ModelDownloadInfo `json:"model,omitempty"`
 	}
 	resp := response{OK: true}
-
-	mvs, err := h.modelUC.ListModelVersions(r.Context(), edge.ProjectID)
-	if err == nil && len(mvs) > 0 {
-		sort.Slice(mvs, func(i, j int) bool { return mvs[i].VersionNum > mvs[j].VersionNum })
-		latest := mvs[0]
-		if latest.StorageKey != nil {
-			downloadURL := s3PublicBase + "/" + h.bucket + "/" + *latest.StorageKey
-			onnxURL := ""
-			if latest.OnnxKey != nil {
-				onnxURL = s3PublicBase + "/" + h.bucket + "/" + *latest.OnnxKey
-			}
-			resp.Model = &domain.ModelDownloadInfo{
-				ModelVersionID: latest.ID,
-				VersionNum:     latest.VersionNum,
-				DownloadURL:    downloadURL,
-				OnnxURL:        onnxURL,
-				ExpiresAt:      time.Now().Add(24 * time.Hour).Format(time.RFC3339),
-				DeviceType:     edge.DeviceType,
-			}
-		}
-	}
 
 	jsonOK(w, resp)
 }

@@ -21,6 +21,7 @@ COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/.next ./.next
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/server.ts ./server.ts
+COPY --from=builder /app/lib/workerLogRelay.ts ./lib/workerLogRelay.ts
 COPY --from=builder /app/next.config.js ./next.config.js
 EXPOSE 3000
 ENV HOSTNAME=0.0.0.0

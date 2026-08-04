@@ -41,25 +41,31 @@ export const generateQuickSetupCode = (params: {
   cameraConfig?: Record<string, any>;
 }): string => {
   const cameraKey = params.cameraKey || 'camera-1';
-  const modelKey = params.modelKey || 'model-1';
-  const eventKey = params.eventKey || 'event-output-1';
   const zones = Array.isArray(params.cameraConfig?.zones) ? params.cameraConfig!.zones : [];
-  const bodyLines = [
-    `frame = tools.camera.capture(${JSON.stringify(cameraKey)})`,
-    `result = tools.model.predict(${JSON.stringify(modelKey)}, frame)`,
-    'detections = result.get("detections", [])',
-  ];
-  if (zones.length === 1 && zones[0]?.name) {
-    bodyLines.push(`detections = tools.camera.filter_by_zone(${JSON.stringify(cameraKey)}, ${JSON.stringify(zones[0].name)}, detections)`);
-  }
-  bodyLines.push(
-    `event_id = tools.event.emit(${JSON.stringify(eventKey)}, {"detections": detections})`,
-    'print("emitted", event_id, "detections:", len(detections), flush=True)',
-    'time.sleep(1.0)',
-  );
+  const zoneName = zones.length === 1 && zones[0]?.name ? String(zones[0].name) : '';
   const lines = [
-    'while True:',
-    ...bodyLines.map((line) => `    ${line}`),
+    '"""Business logic for metadata produced by DeepStream."""',
+    '',
+    'def main(event):',
+    `    if event.camera_key != ${JSON.stringify(cameraKey)}:`,
+    '        return None',
+    '    if event.class_name != "motortruck":',
+    '        return None',
+    '    if event.transition != "entered":',
+    '        return None',
+    ...(zoneName ? [
+      `    if event.zone_name != ${JSON.stringify(zoneName)}:`,
+      '        return None',
+    ] : []),
+    '    return EventLog(',
+    '        payload=event.to_dict(),',
+    '        evidence=Evidence(',
+    '            snapshot=True,',
+    '            object_crop=True,',
+    '            video_before_sec=5,',
+    '            video_after_sec=5,',
+    '        ),',
+    '    )',
   ];
   return lines.join('\n') + '\n';
 };
@@ -68,7 +74,7 @@ export const isCameraType = (type?: string) =>
   Boolean(type?.toLowerCase().includes('camera'));
 
 export const newWorkflowDefinition = (): WorkflowDefinition => ({
-  schema_version: 1,
+  schema_version: 2,
   nodes: [
     {
       id: 'main',
@@ -79,7 +85,7 @@ export const newWorkflowDefinition = (): WorkflowDefinition => ({
     },
   ],
   edges: [],
-  runtime: { python_version: '3.12', packages: [] },
+  runtime: { backend: 'deepstream', python_version: '3.12', packages: [] },
   quickSetup: { extraLogic: '' },
   code_blocks: [
     {
@@ -112,7 +118,7 @@ export const toApiWorkflowDefinition = (
   const mainNodeId = mainNode?.id || 'main';
 
   return {
-    schema_version: definition.schema_version || 1,
+    schema_version: Math.max(2, definition.schema_version || 1),
     main_node_id: mainNodeId,
     nodes: definition.nodes.map((node) => {
       const isMain =
@@ -246,12 +252,14 @@ export const parseWorkflowDefinition = (
     const sourceBlocks = Array.isArray(parsed.code_blocks) && parsed.code_blocks.length
       ? parsed.code_blocks
       : persistedBlocks;
-    const codeBlocks = sourceBlocks.length
-      ? sourceBlocks.map((block: { id: string; name: string; code: string }) =>
-        block.code === LEGACY_STARTER_CODE
-          ? { ...block, name: 'Getting started', code: starter[0].code }
-          : block)
-      : starter;
+    const migratedSource = sourceBlocks.length
+      ? sourceBlocks.map((block: { code: string }) => block.code).join('\n\n')
+      : starter[0].code;
+    const codeBlocks = [{
+      id: sourceBlocks[0]?.id || starter[0].id,
+      name: 'main.py',
+      code: migratedSource === LEGACY_STARTER_CODE ? starter[0].code : migratedSource,
+    }];
 
     return {
       schema_version: Number(parsed.schema_version) || 1,
@@ -269,10 +277,11 @@ export const parseWorkflowDefinition = (
       code_blocks: codeBlocks,
       runtime: parsed.runtime && typeof parsed.runtime === 'object'
         ? {
+          backend: parsed.runtime.backend === 'deepstream' ? 'deepstream' : 'python',
           python_version: String(parsed.runtime.python_version || '3.12'),
           packages: Array.isArray(parsed.runtime.packages) ? parsed.runtime.packages : [],
         }
-        : { python_version: '3.12', packages: [] },
+        : { backend: 'python', python_version: '3.12', packages: [] },
       quickSetup: { extraLogic: String(parsed.quick_setup?.extra_logic || '') },
     };
   } catch {

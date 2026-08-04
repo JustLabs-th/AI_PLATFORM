@@ -43,7 +43,9 @@ func (r *postgresEventRepo) GetEvent(ctx context.Context, eventID string) (*doma
 	var event domain.WorkflowEvent
 	err := r.db.GetContext(ctx, &event, `
 		SELECT event_id, event_type, occurred_at, received_at, project_id,
-		       workflow_version_id, deployment_id, edge_id, schema_version,
+		       workflow_version_id, deployment_id, edge_id,
+		       COALESCE((SELECT edge_key FROM edges WHERE id=workflow_events.edge_id), '') AS edge_key,
+		       COALESCE((SELECT name FROM edges WHERE id=workflow_events.edge_id), '') AS edge_name, schema_version,
 		       persistence_mode, source, trace, payload
 		FROM workflow_events WHERE event_id = $1`, eventID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -52,12 +54,20 @@ func (r *postgresEventRepo) GetEvent(ctx context.Context, eventID string) (*doma
 	return &event, err
 }
 
-func (r *postgresEventRepo) ListEvents(ctx context.Context, projectID, eventType string, limit, offset int) ([]domain.WorkflowEvent, int, error) {
+func (r *postgresEventRepo) ListEvents(ctx context.Context, projectID, eventType, cameraKey, edgeKey string, limit, offset int) ([]domain.WorkflowEvent, int, error) {
 	filter := `project_id = $1`
 	args := []any{projectID}
 	if eventType != "" {
-		filter += ` AND event_type = $2`
+		filter += ` AND event_type = $` + strconv.Itoa(len(args)+1)
 		args = append(args, eventType)
+	}
+	if cameraKey != "" {
+		filter += ` AND payload->>'camera_key' = $` + strconv.Itoa(len(args)+1)
+		args = append(args, cameraKey)
+	}
+	if edgeKey != "" {
+		filter += ` AND edge_id = (SELECT id FROM edges WHERE project_id = $1 AND edge_key = $` + strconv.Itoa(len(args)+1) + `)`
+		args = append(args, edgeKey)
 	}
 
 	var total int
@@ -69,7 +79,9 @@ func (r *postgresEventRepo) ListEvents(ctx context.Context, projectID, eventType
 	offsetPos := len(args)
 	query := `
 		SELECT event_id, event_type, occurred_at, received_at, project_id,
-		       workflow_version_id, deployment_id, edge_id, schema_version,
+		       workflow_version_id, deployment_id, edge_id,
+		       COALESCE((SELECT edge_key FROM edges WHERE id=workflow_events.edge_id), '') AS edge_key,
+		       COALESCE((SELECT name FROM edges WHERE id=workflow_events.edge_id), '') AS edge_name, schema_version,
 		       persistence_mode, source, trace, payload
 		FROM workflow_events WHERE ` + filter +
 		` ORDER BY occurred_at DESC, event_id DESC
@@ -102,6 +114,23 @@ func (r *postgresEventRepo) PurgeExpiredEvents(ctx context.Context) (int64, erro
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+func (r *postgresEventRepo) UpsertEventEvidence(ctx context.Context, evidence *domain.EventEvidence) error {
+	_, err := r.db.ExecContext(ctx, `
+		INSERT INTO event_evidence (id,event_id,kind,status,storage_key,content_type,size_bytes)
+		VALUES ($1,$2,$3,$4,$5,$6,$7)
+		ON CONFLICT (event_id,kind) DO UPDATE SET status=EXCLUDED.status,
+		storage_key=EXCLUDED.storage_key,content_type=EXCLUDED.content_type,
+		size_bytes=EXCLUDED.size_bytes,created_at=NOW()`, evidence.ID, evidence.EventID,
+		evidence.Kind, evidence.Status, evidence.StorageKey, evidence.ContentType, evidence.SizeBytes)
+	return err
+}
+
+func (r *postgresEventRepo) ListEventEvidence(ctx context.Context, eventID string) ([]domain.EventEvidence, error) {
+	var out []domain.EventEvidence
+	err := r.db.SelectContext(ctx, &out, `SELECT id,event_id,kind,status,storage_key,content_type,size_bytes,created_at FROM event_evidence WHERE event_id=$1 ORDER BY kind`, eventID)
+	return out, err
 }
 
 func nullableJSON(value []byte) any {

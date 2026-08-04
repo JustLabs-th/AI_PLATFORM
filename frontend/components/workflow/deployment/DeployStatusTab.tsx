@@ -50,31 +50,41 @@ export default function DeployStatusTab({ projectKey, workflowKey, visible }: Pr
     let cancelled = false;
     setLoading(true);
     setLoadError(false);
-    Promise.all([
-      workflowApi.listVersions(projectKey, workflowKey),
-      workflowApi.listDeployments(projectKey),
-      workflowApi.listEdges(projectKey),
-    ]).then(([versionList, allDeployments, edgeList]) => {
-      if (cancelled) return;
-      const versionIds = new Set((versionList || []).map((item) => item.id));
-      const scoped = (allDeployments || []).filter((item) => versionIds.has(item.workflow_version_id));
-      const sorted = [...scoped].sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
-      setVersions(versionList || []);
-      setDeployments(sorted);
-      setEdges(edgeList || []);
-      setSelectedId((current) => {
-        if (current && sorted.some((item) => item.id === current)) return current;
-        const active = sorted.find((item) => ACTIVE_STATUSES.has(item.status));
-        return (active || sorted[0])?.id || null;
+    const refresh = () => {
+      void Promise.all([
+        workflowApi.listVersions(projectKey, workflowKey),
+        workflowApi.listDeployments(projectKey),
+        workflowApi.listEdges(projectKey),
+      ]).then(([versionList, allDeployments, edgeList]) => {
+        if (cancelled) return;
+        const versionIds = new Set((versionList || []).map((item) => item.id));
+        const scoped = (allDeployments || []).filter((item) => versionIds.has(item.workflow_version_id));
+        const sorted = [...scoped].sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
+        setVersions(versionList || []);
+        setDeployments(sorted);
+        setEdges(edgeList || []);
+        setLoadError(false);
+        setSelectedId((current) => {
+          const currentDeployment = sorted.find((item) => item.id === current);
+          const newestActive = sorted.find((item) => ACTIVE_STATUSES.has(item.status));
+          if (newestActive && (!currentDeployment ||
+            (newestActive.id !== currentDeployment.id &&
+              (newestActive.updated_at || '') > (currentDeployment.updated_at || '')))) {
+            return newestActive.id;
+          }
+          if (currentDeployment) return currentDeployment.id;
+          return (newestActive || sorted[0])?.id || null;
+        });
+      }).catch(() => {
+        if (cancelled) return;
+        setLoadError(true);
+      }).finally(() => {
+        if (!cancelled) setLoading(false);
       });
-    }).catch(() => {
-      if (cancelled) return;
-      setDeployments([]);
-      setLoadError(true);
-    }).finally(() => {
-      if (!cancelled) setLoading(false);
-    });
-    return () => { cancelled = true; };
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 5000);
+    return () => { cancelled = true; window.clearInterval(timer); };
   }, [visible, projectKey, workflowKey]);
 
   if (loading && deployments.length === 0) {

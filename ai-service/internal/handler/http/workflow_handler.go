@@ -19,6 +19,7 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,6 +44,7 @@ var toolRegistry = map[string]domain.ToolManifest{
 			{Name: "get_zones", Label: "Get Camera Zones", Signature: "get_zones(tool_key: str) -> list[dict]", Snippet: `zones = tools.camera.get_zones("{{tool_key}}")`},
 			{Name: "in_zone", Label: "Check Point in Camera Zone", Signature: "in_zone(tool_key: str, zone_name: str, x: float, y: float) -> bool", Snippet: `inside = tools.camera.in_zone("{{tool_key}}", "Zone 1", x, y)`},
 			{Name: "filter_by_zone", Label: "Filter Detections by Zone", Signature: "filter_by_zone(tool_key: str, zone_name: str, detections: list) -> list", Snippet: `zone_matches = tools.camera.filter_by_zone("{{tool_key}}", "Zone 1", detections)`},
+			{Name: "zone_entries", Label: "Vehicle Zone Entries", Signature: "zone_entries(tool_key: str, zone_name: str, detections: list, classes: list[str]) -> list", Snippet: `entries = tools.camera.zone_entries("{{tool_key}}", "Zone 1", detections, ["car"])`},
 		},
 		Runtime: domain.ToolRuntime{Packages: []domain.RuntimePackageConstraint{
 			{Name: "opencv-python-headless", VersionConstraint: ">=4.8,<5"},
@@ -57,7 +59,7 @@ var toolRegistry = map[string]domain.ToolManifest{
 	},
 	"http": {
 		Type: "http", Name: "HTTP", Category: "Network", Version: 1, Icon: "globe",
-		ConfigSchema: json.RawMessage(`{"type":"object","required":["base_url"],"properties":{"base_url":{"type":"string"},"timeout_seconds":{"type":"integer","default":30},"headers":{"type":"object"}}}`),
+		ConfigSchema: json.RawMessage(`{"type":"object","required":["base_url"],"properties":{"base_url":{"type":"string"},"timeout_seconds":{"type":"integer","default":30},"headers":{"type":"object"},"health_check_path":{"type":"string"},"health_check_interval_sec":{"type":"integer","minimum":5,"maximum":300,"default":30}}}`),
 		Functions: []domain.ToolFunction{
 			{Name: "get", Label: "GET Request", Signature: "get(tool_key: str, path: str, **kwargs) -> Response", Snippet: `resp = tools.http.get("{{tool_key}}", "/path")`},
 			{Name: "post", Label: "POST Request", Signature: "post(tool_key: str, path: str, json=None, **kwargs) -> Response", Snippet: `resp = tools.http.post("{{tool_key}}", "/path", json={"key": "value"})`},
@@ -96,6 +98,17 @@ var toolRegistry = map[string]domain.ToolManifest{
 		Runtime: domain.ToolRuntime{Packages: []domain.RuntimePackageConstraint{
 			{Name: "paho-mqtt", VersionConstraint: ">=2.1,<3"},
 		}},
+	},
+	"plc": {
+		Type: "plc", Name: "PLC", Category: "Industrial", Version: 1, Icon: "cpu",
+		ConfigSchema: json.RawMessage(`{"type":"object","required":["host","allowed_read_ranges"],"properties":{"protocol":{"type":"string","enum":["mc_3e_binary"],"default":"mc_3e_binary"},"host":{"type":"string"},"port":{"type":"integer","minimum":1,"maximum":65535,"default":5000},"timeout_ms":{"type":"integer","minimum":100,"maximum":10000,"default":1000},"allowed_read_ranges":{"type":"string"},"allowed_write_ranges":{"type":"string"},"health_check_device":{"type":"string"},"health_check_interval_sec":{"type":"integer","minimum":5,"maximum":300,"default":30}}}`),
+		Functions: []domain.ToolFunction{
+			{Name: "read_words", Label: "Read Words", Signature: "read_words(tool_key: str, device: str, count: int = 1) -> list[int]", Snippet: `values = tools.plc.read_words("{{tool_key}}", "D100", 1)`},
+			{Name: "write_words", Label: "Write Words", Signature: "write_words(tool_key: str, device: str, values: list[int])", Snippet: `tools.plc.write_words("{{tool_key}}", "D100", [value])`},
+			{Name: "read_bits", Label: "Read Bits", Signature: "read_bits(tool_key: str, device: str, count: int = 1) -> list[bool]", Snippet: `bits = tools.plc.read_bits("{{tool_key}}", "M100", 1)`},
+			{Name: "write_bits", Label: "Write Bits", Signature: "write_bits(tool_key: str, device: str, values: list[bool])", Snippet: `tools.plc.write_bits("{{tool_key}}", "M100", [True])`},
+		},
+		Runtime: domain.ToolRuntime{},
 	},
 	"database": {
 		Type: "database", Name: "Database", Category: "Storage", Version: 1, Icon: "database",
@@ -167,7 +180,10 @@ type ValidationResult struct {
 type graphDef struct {
 	SchemaVersion int    `json:"schema_version"`
 	MainNodeID    string `json:"main_node_id"`
-	Nodes         []struct {
+	Runtime       struct {
+		Backend string `json:"backend"`
+	} `json:"runtime"`
+	Nodes []struct {
 		ID   string `json:"id"`
 		Type string `json:"type"`
 		Data struct {
@@ -188,6 +204,40 @@ type graphDef struct {
 		Target string `json:"target"`
 		Type   string `json:"type"`
 	} `json:"edges"`
+}
+
+var hybridMainPattern = regexp.MustCompile(`(?m)^\s*def\s+main\s*\(\s*event\s*(?::\s*[^,)]+)?\s*\)\s*(?:->\s*[^:]+)?\s*:`)
+
+func validateHybridPython(nodeID string, blocks []struct {
+	ID      string `json:"id"`
+	Order   int    `json:"order"`
+	Enabled bool   `json:"enabled"`
+	Code    string `json:"code"`
+}) []ValidationError {
+	var enabled []struct {
+		ID      string `json:"id"`
+		Order   int    `json:"order"`
+		Enabled bool   `json:"enabled"`
+		Code    string `json:"code"`
+	}
+	for _, block := range blocks {
+		if block.Enabled {
+			enabled = append(enabled, block)
+		}
+	}
+	if len(enabled) != 1 {
+		return []ValidationError{{NodeID: ptr(nodeID), Field: "data.blocks", Code: "single_python_file_required", Message: "Hybrid runtime requires exactly one enabled main.py source"}}
+	}
+	block := enabled[0]
+	if !hybridMainPattern.MatchString(block.Code) {
+		return []ValidationError{{NodeID: ptr(nodeID), BlockID: ptr(block.ID), Field: "data.blocks.code", Code: "missing_main_function", Message: "main.py must define def main(event):"}}
+	}
+	for _, forbidden := range []string{"import subprocess", "from subprocess", "import socket", "from socket", "import threading", "from threading", "import multiprocessing", "from multiprocessing", "eval(", "exec("} {
+		if strings.Contains(block.Code, forbidden) {
+			return []ValidationError{{NodeID: ptr(nodeID), BlockID: ptr(block.ID), Field: "data.blocks.code", Code: "unsafe_python", Message: "main.py contains unsupported operation: " + forbidden}}
+		}
+	}
+	return nil
 }
 
 // graphNodeType returns a node's *specific* tool type (e.g. "camera",
@@ -353,6 +403,9 @@ func validateWorkflowGraph(defJSON []byte) ValidationResult {
 					})
 				}
 			}
+			if def.SchemaVersion >= 2 && def.Runtime.Backend == "deepstream" {
+				res.Errors = append(res.Errors, validateHybridPython(n.ID, n.Data.Blocks)...)
+			}
 		} else {
 			// Tool node — check tool_key unique and type in registry.
 			toolNodeIDs[n.ID] = true
@@ -454,8 +507,51 @@ func validateWorkflowGraph(defJSON []byte) ValidationResult {
 		}
 	}
 
+	if def.Runtime.Backend == "deepstream" {
+		res.Errors = append(res.Errors, validateDeepStreamGraph(def)...)
+	} else if def.Runtime.Backend != "" && def.Runtime.Backend != "python" {
+		res.Errors = append(res.Errors, ValidationError{
+			Field: "runtime.backend", Code: "unsupported_backend",
+			Message: "runtime.backend must be python or deepstream",
+		})
+	}
+
 	res.Valid = len(res.Errors) == 0
 	return res
+}
+
+func validateDeepStreamGraph(def graphDef) []ValidationError {
+	errors := []ValidationError{}
+	cameraCount, modelCount, eventCount := 0, 0, 0
+	for _, n := range def.Nodes {
+		nodeType := graphNodeType(n.Type, n.Data.ToolType)
+		switch nodeType {
+		case "camera":
+			cameraCount++
+			zones, _ := n.Data.Config["zones"].([]any)
+			if len(zones) == 0 {
+				errors = append(errors, ValidationError{NodeID: ptr(n.ID), Field: "data.config.zones", Code: "required", Message: "DeepStream camera requires at least one detection zone"})
+			}
+		case "model":
+			modelCount++
+			tracking, _ := n.Data.Config["track"].(bool)
+			if !tracking {
+				errors = append(errors, ValidationError{NodeID: ptr(n.ID), Field: "data.config.track", Code: "required", Message: "DeepStream zone-entry detection requires tracking"})
+			}
+		case "event":
+			eventCount++
+		}
+	}
+	if cameraCount == 0 {
+		errors = append(errors, ValidationError{Field: "nodes", Code: "missing_camera", Message: "DeepStream workflow requires at least one camera node"})
+	}
+	if modelCount != 1 {
+		errors = append(errors, ValidationError{Field: "nodes", Code: "invalid_model_count", Message: "DeepStream workflow requires exactly one shared model node"})
+	}
+	if eventCount != 1 {
+		errors = append(errors, ValidationError{Field: "nodes", Code: "invalid_event_count", Message: "DeepStream workflow requires exactly one event node"})
+	}
+	return errors
 }
 
 func validateCameraToolConfig(nodeID string, config map[string]any) []ValidationError {
@@ -613,10 +709,12 @@ type SaveDraftInput struct {
 
 type SaveDraftOutput struct {
 	Body struct {
-		Data struct {
-			UpdatedAt time.Time `json:"updated_at"`
-		} `json:"data"`
+		Data SaveDraftData `json:"data"`
 	}
+}
+
+type SaveDraftData struct {
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type ValidateInput struct {
@@ -646,10 +744,12 @@ type GenerateQuickSetupCodeInput struct {
 
 type GenerateQuickSetupCodeOutput struct {
 	Body struct {
-		Data struct {
-			Code string `json:"code"`
-		} `json:"data"`
+		Data GenerateQuickSetupCodeData `json:"data"`
 	}
+}
+
+type GenerateQuickSetupCodeData struct {
+	Code string `json:"code"`
 }
 
 func (h *WorkflowHandler) generateQuickSetupCode(ctx context.Context, input *GenerateQuickSetupCodeInput) (*GenerateQuickSetupCodeOutput, error) {
@@ -1657,7 +1757,7 @@ func (h *WorkflowHandler) edgeReportDeploymentStatus(w http.ResponseWriter, r *h
 		eventType = "failed"
 	}
 	h.deployStatusHub.Publish(deploymentID, hub.Event{
-		Type: eventType, Status: body.Status, Progress: body.Progress, Message: body.Message, Error: body.Error,
+		Type: eventType, Status: body.Status, Progress: body.Progress, Message: body.Message, Error: body.Error, Timestamp: time.Now().UTC(),
 	})
 	jsonOK(w, map[string]bool{"ok": true})
 }
@@ -1693,10 +1793,25 @@ func (h *WorkflowHandler) streamDeployment(w http.ResponseWriter, r *http.Reques
 	}
 	defer conn.Close()
 
-	// Send a snapshot from current DB state so the client isn't blank on
-	// connect, then close immediately if already terminal.
+	ch := h.deployStatusHub.Subscribe(deploymentID)
+	defer h.deployStatusHub.Unsubscribe(deploymentID, ch)
+
+	// Replayed Edge events are queued by Subscribe. For a terminal deployment,
+	// flush that history before the final DB snapshot so opening Deploy Status
+	// after completion still renders the complete deploy transcript.
 	switch dep.Status {
 	case domain.DeployStatusFailed:
+		for {
+			select {
+			case event := <-ch:
+				if err := conn.WriteJSON(event); err != nil {
+					return
+				}
+			default:
+				goto failedSnapshot
+			}
+		}
+	failedSnapshot:
 		errMsg := ""
 		if dep.LastError != nil {
 			errMsg = *dep.LastError
@@ -1704,6 +1819,17 @@ func (h *WorkflowHandler) streamDeployment(w http.ResponseWriter, r *http.Reques
 		_ = conn.WriteJSON(hub.Event{Type: "failed", Status: dep.Status, Error: errMsg})
 		return
 	case domain.DeployStatusRunning, domain.DeployStatusDeployed:
+		for {
+			select {
+			case event := <-ch:
+				if err := conn.WriteJSON(event); err != nil {
+					return
+				}
+			default:
+				goto completeSnapshot
+			}
+		}
+	completeSnapshot:
 		_ = conn.WriteJSON(hub.Event{Type: "complete", Status: dep.Status, Progress: 100})
 		return
 	default:
@@ -1713,9 +1839,6 @@ func (h *WorkflowHandler) streamDeployment(w http.ResponseWriter, r *http.Reques
 		}
 		_ = conn.WriteJSON(hub.Event{Type: "progress", Status: dep.Status, Progress: dep.InstallProgress, Message: msg})
 	}
-
-	ch := h.deployStatusHub.Subscribe(deploymentID)
-	defer h.deployStatusHub.Unsubscribe(deploymentID, ch)
 
 	ping := time.NewTicker(30 * time.Second)
 	defer ping.Stop()
@@ -2805,6 +2928,21 @@ func (h *WorkflowHandler) createDeployment(ctx context.Context, input *CreateDep
 	if err := h.projectUC.Authorize(ctx, p.ID, caller, domain.ProjectActionUpdate); err != nil {
 		return nil, huma.Error403Forbidden("access denied")
 	}
+	edge, err := h.edgeUC.GetByID(ctx, input.Body.EdgeID)
+	if err != nil || edge == nil || edge.ProjectID != p.ID {
+		return nil, huma.Error404NotFound("edge not found")
+	}
+	version, err := h.workflowUC.GetWorkflowVersionByID(ctx, input.Body.WorkflowVersionID)
+	if err != nil {
+		return nil, huma.Error404NotFound("workflow version not found")
+	}
+	workflow, err := h.workflowUC.GetWorkflowByID(ctx, version.WorkflowID)
+	if err != nil || workflow.ProjectID != p.ID {
+		return nil, huma.Error404NotFound("workflow version not found")
+	}
+	if err := validateDeploymentCameraTarget(version.DefinitionJSON, input.Body.EdgeID); err != nil {
+		return nil, huma.Error422UnprocessableEntity(err.Error())
+	}
 	var modelVerID *string
 	if input.Body.ModelVersionID != "" {
 		modelVerID = &input.Body.ModelVersionID
@@ -2824,6 +2962,31 @@ func (h *WorkflowHandler) createDeployment(ctx context.Context, input *CreateDep
 	out := &DeploymentOutput{}
 	out.Body.Data = d
 	return out, nil
+}
+
+func validateDeploymentCameraTarget(definition json.RawMessage, edgeID string) error {
+	var graph graphDef
+	if err := json.Unmarshal(definition, &graph); err != nil {
+		return errors.New("workflow definition is invalid")
+	}
+	for _, node := range graph.Nodes {
+		if graphNodeType(node.Type, node.Data.ToolType) != "camera" {
+			continue
+		}
+		mode, _ := node.Data.Config["connection_mode"].(string)
+		if mode == "direct_rtsp" {
+			return fmt.Errorf("camera node %q must use an Edge camera", node.Data.ToolKey)
+		}
+		configuredEdgeID, _ := node.Data.Config["edge_id"].(string)
+		if configuredEdgeID == "" || configuredEdgeID != edgeID {
+			return fmt.Errorf("camera node %q is assigned to a different Edge", node.Data.ToolKey)
+		}
+		cameraKey, _ := node.Data.Config["camera_key"].(string)
+		if cameraKey == "" {
+			return fmt.Errorf("camera node %q has no camera binding", node.Data.ToolKey)
+		}
+	}
+	return nil
 }
 
 func (h *WorkflowHandler) listDeployments(ctx context.Context, input *WorkflowProjectInput) (*ListDeploymentsOutput, error) {

@@ -2,8 +2,36 @@ package http
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
+
+	"github.com/danielgtaylor/huma/v2"
 )
+
+func TestWorkflowResponseSchemasHaveUniqueNames(t *testing.T) {
+	registry := huma.NewMapRegistry("#/components/schemas/", huma.DefaultSchemaNamer)
+	outputs := []any{
+		SaveDraftOutput{},
+		GenerateQuickSetupCodeOutput{},
+	}
+	for _, output := range outputs {
+		registry.Schema(reflect.TypeOf(output), true, "")
+	}
+}
+
+func TestValidateDeploymentCameraTarget(t *testing.T) {
+	definition := json.RawMessage(`{"nodes":[{"id":"camera-node","type":"tool","data":{"toolType":"camera","tool_key":"camera-1","config":{"connection_mode":"edge_camera","edge_id":"edge-1","camera_key":"cam1"}}}]}`)
+	if err := validateDeploymentCameraTarget(definition, "edge-1"); err != nil {
+		t.Fatalf("expected matching Edge camera to pass: %v", err)
+	}
+	if err := validateDeploymentCameraTarget(definition, "edge-2"); err == nil {
+		t.Fatal("expected cross-Edge camera deployment to fail")
+	}
+	direct := json.RawMessage(`{"nodes":[{"id":"camera-node","type":"tool","data":{"toolType":"camera","tool_key":"camera-1","config":{"connection_mode":"direct_rtsp","rtsp_url":"rtsp://camera/stream"}}}]}`)
+	if err := validateDeploymentCameraTarget(direct, "edge-1"); err == nil {
+		t.Fatal("expected direct RTSP to be rejected for an Edge Workflow")
+	}
+}
 
 // Regression: the real Workflow editor UI (frontend/components/workflow/)
 // only ever writes data.nodeKey on a tool node, never data.tool_key — every
@@ -182,6 +210,53 @@ func TestValidateWorkflowGraph_StillAcceptsHandAuthoredTypeShape(t *testing.T) {
 	if !result.Valid {
 		encoded, _ := json.Marshal(result.Errors)
 		t.Fatalf("expected the hand-authored node shape (type set directly) to still validate, got errors: %s", encoded)
+	}
+}
+
+func TestValidateWorkflowGraph_DeepStreamAcceptsMultipleCameras(t *testing.T) {
+	definition := []byte(`{
+		"schema_version": 1, "main_node_id": "main1", "runtime": {"backend": "deepstream"},
+		"nodes": [
+			{"id":"main1","type":"python_main","data":{"blocks":[{"id":"b1","order":1,"enabled":true,"code":"pass"}]}},
+			{"id":"cam1","type":"camera","data":{"tool_key":"camera-1","config":{"zones":[{"polygon":[[0,0],[1,0],[1,1]]}]}}},
+			{"id":"cam2","type":"camera","data":{"tool_key":"camera-2","config":{"zones":[{"polygon":[[0,0],[1,0],[1,1]]}]}}},
+			{"id":"model1","type":"model","data":{"tool_key":"model-1","config":{"track":true}}},
+			{"id":"event1","type":"event","data":{"tool_key":"event-1","config":{"event_type":"traffic.vehicle_entered_zone","schema_version":1,"output_schema":{"type":"object","properties":{}},"persistence_mode":"full_payload","retention_days":30}}}
+		],
+		"edges": [
+			{"id":"e1","source":"cam1","target":"main1","type":"tool_binding"},
+			{"id":"e2","source":"cam2","target":"main1","type":"tool_binding"},
+			{"id":"e3","source":"model1","target":"main1","type":"tool_binding"},
+			{"id":"e4","source":"event1","target":"main1","type":"tool_binding"}
+		]
+	}`)
+	result := validateWorkflowGraph(definition)
+	if !result.Valid {
+		encoded, _ := json.Marshal(result.Errors)
+		t.Fatalf("expected multi-camera DeepStream graph to validate, got: %s", encoded)
+	}
+}
+
+func TestValidateWorkflowGraph_DeepStreamRequiresZonesAndTracking(t *testing.T) {
+	definition := []byte(`{
+		"schema_version": 1, "main_node_id": "main1", "runtime": {"backend": "deepstream"},
+		"nodes": [
+			{"id":"main1","type":"python_main","data":{"blocks":[{"id":"b1","order":1,"enabled":true,"code":"pass"}]}},
+			{"id":"cam1","type":"camera","data":{"tool_key":"camera-1","config":{}}},
+			{"id":"model1","type":"model","data":{"tool_key":"model-1","config":{"track":false}}},
+			{"id":"event1","type":"event","data":{"tool_key":"event-1","config":{"event_type":"traffic.vehicle_entered_zone","schema_version":1,"output_schema":{"type":"object","properties":{}},"persistence_mode":"full_payload","retention_days":30}}}
+		], "edges": []
+	}`)
+	result := validateWorkflowGraph(definition)
+	if result.Valid {
+		t.Fatal("expected invalid DeepStream graph")
+	}
+	codes := map[string]bool{}
+	for _, validationError := range result.Errors {
+		codes[validationError.Code] = true
+	}
+	if !codes["required"] {
+		t.Fatalf("expected required errors for zones and tracking, got: %#v", result.Errors)
 	}
 }
 

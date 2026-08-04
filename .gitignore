@@ -7,7 +7,14 @@ bin/
 *.dylib
 edge-agent/edge-agent-linux-arm64
 edge-agent/edge-agent
+edge-agent/edge-agent-*
+edge-agent/sdk/
 ai-service/bin/
+deploy/edge-agent-*
+deploy/diagnose-*
+deploy/install-edge*.sh
+deploy/install-engine-builder*.sh
+ai-service/cmd/diagnose-*/
 
 # Node / Next.js
 node_modules/

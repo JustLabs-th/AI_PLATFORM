@@ -17,6 +17,24 @@ type wfDefinition struct {
 	Nodes         []wfNode `json:"nodes"`
 }
 
+func workflowExecutionBackend(definitionJSON []byte) (string, error) {
+	var definition struct {
+		Runtime struct {
+			Backend string `json:"backend"`
+		} `json:"runtime"`
+	}
+	if err := json.Unmarshal(definitionJSON, &definition); err != nil {
+		return "", fmt.Errorf("parse workflow definition: %w", err)
+	}
+	if definition.Runtime.Backend == "" {
+		return "python", nil
+	}
+	if definition.Runtime.Backend != "python" && definition.Runtime.Backend != "deepstream" {
+		return "", fmt.Errorf("unsupported workflow runtime backend %q", definition.Runtime.Backend)
+	}
+	return definition.Runtime.Backend, nil
+}
+
 type wfNode struct {
 	ID   string `json:"id"`
 	Type string `json:"type"`
@@ -115,7 +133,19 @@ func mergeConfigOverrides(definitionJSON, overridesJSON []byte) ([]byte, error) 
 			config = map[string]any{}
 			data["config"] = config
 		}
+		immutable := map[string]bool{}
+		if graphNodeRuntimeType(node, data) == "event" {
+			// These fields define the server-validated, published Event
+			// contract. A deployment may tune runtime parameters, but cannot
+			// change the identity or persistence contract after publication.
+			for _, key := range []string{"event_type", "schema_version", "output_schema", "persistence_mode", "retention_days"} {
+				immutable[key] = true
+			}
+		}
 		for k, v := range override {
+			if immutable[k] {
+				continue
+			}
 			config[k] = v
 		}
 	}
@@ -222,6 +252,66 @@ func injectModelKeysIfUnset(definitionJSON []byte, modelPaths map[string]string)
 		config["model_key"] = path
 	}
 	return json.Marshal(generic)
+}
+
+// injectEdgeCameraURLs resolves camera_key bindings exclusively from this
+// Edge's local configuration. RTSP credentials therefore never need to
+// traverse ai-service or be persisted in a Workflow definition.
+func injectEdgeCameraURLs(definitionJSON []byte, edgeID string, cameras []CameraConfig) ([]byte, error) {
+	byKey := make(map[string]string, len(cameras))
+	for _, camera := range cameras {
+		if camera.Key != "" && camera.RtspURL != "" {
+			byKey[camera.Key] = camera.RtspURL
+		}
+	}
+	var generic map[string]any
+	if err := json.Unmarshal(definitionJSON, &generic); err != nil {
+		return nil, fmt.Errorf("parse workflow definition: %w", err)
+	}
+	nodes, _ := generic["nodes"].([]any)
+	for _, raw := range nodes {
+		node, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		data, _ := node["data"].(map[string]any)
+		if graphNodeRuntimeType(node, data) != "camera" {
+			continue
+		}
+		config, _ := data["config"].(map[string]any)
+		if config == nil {
+			return nil, fmt.Errorf("camera node %q has no config", nodeToolKey(data))
+		}
+		mode, _ := config["connection_mode"].(string)
+		if mode == "direct_rtsp" {
+			return nil, fmt.Errorf("camera node %q uses direct_rtsp; Edge Workflows require a registered Edge camera", nodeToolKey(data))
+		}
+		configuredEdgeID, _ := config["edge_id"].(string)
+		if configuredEdgeID != "" && configuredEdgeID != edgeID {
+			return nil, fmt.Errorf("camera node %q belongs to a different Edge", nodeToolKey(data))
+		}
+		cameraKey, _ := config["camera_key"].(string)
+		if cameraKey == "" {
+			return nil, fmt.Errorf("camera node %q has no camera_key", nodeToolKey(data))
+		}
+		rtspURL := byKey[cameraKey]
+		if rtspURL == "" {
+			return nil, fmt.Errorf("camera_key %q is not configured on this Edge", cameraKey)
+		}
+		config["rtsp_url"] = rtspURL
+	}
+	return json.Marshal(generic)
+}
+
+func graphNodeRuntimeType(node, data map[string]any) string {
+	if t, _ := data["toolType"].(string); t != "" {
+		return t
+	}
+	if t, _ := data["tool_type"].(string); t != "" {
+		return t
+	}
+	t, _ := node["type"].(string)
+	return t
 }
 
 // buildBootstrapScript renders the Python entrypoint written to disk before

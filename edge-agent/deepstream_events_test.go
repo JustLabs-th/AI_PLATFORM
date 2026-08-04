@@ -1,0 +1,50 @@
+package main
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestIngestDeepStreamEventsEnrichesAndSpoolsEnvelope(t *testing.T) {
+	dir := t.TempDir()
+	occurred := "2026-08-03T10:00:00Z"
+	input := `{"source_id":1,"occurred_at":"` + occurred + `","payload":{"track_id":42,"camera_key":"cam-b","zone_id":"entry"}}` + "\n"
+	manifest := DeepStreamManifest{
+		Sources: []DeepStreamSource{{SourceID: 0, CameraKey: "cam-a"}, {SourceID: 1, CameraKey: "cam-b"}},
+		Event:   DeepStreamEvent{NodeID: "event-node", ToolKey: "event-1", EventType: "traffic.vehicle_entered_zone", SchemaVersion: 1, PersistenceMode: "full_payload"},
+	}
+	d := DeploymentDTO{ID: "dep-1", ProjectID: "project-1", WorkflowVersionID: "version-1", EdgeID: "edge-1"}
+	if err := ingestDeepStreamEvents(strings.NewReader(input), &Config{EventSpoolDir: dir}, d, manifest, nil); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected one spool record: entries=%d err=%v", len(entries), err)
+	}
+	record, err := readEventSpoolRecord(dir + string(os.PathSeparator) + entries[0].Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Envelope.EventType != manifest.Event.EventType || record.Envelope.DeploymentID != d.ID {
+		t.Fatalf("unexpected envelope: %#v", record.Envelope)
+	}
+	wantTime, _ := time.Parse(time.RFC3339, occurred)
+	if !record.Envelope.OccurredAt.Equal(wantTime) || !strings.Contains(string(record.Envelope.Payload), `"track_id":42`) {
+		t.Fatalf("unexpected time or payload: %#v", record.Envelope)
+	}
+}
+
+func TestIngestDeepStreamEventsDiscardsMalformedLines(t *testing.T) {
+	dir := t.TempDir()
+	manifest := DeepStreamManifest{Sources: []DeepStreamSource{{SourceID: 0}}, Event: DeepStreamEvent{EventType: "traffic.event"}}
+	input := "not-json\n" + `{"source_id":99,"payload":{}}` + "\n"
+	if err := ingestDeepStreamEvents(strings.NewReader(input), &Config{EventSpoolDir: dir}, DeploymentDTO{}, manifest, nil); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 0 {
+		t.Fatalf("expected no spool records, got %d", len(entries))
+	}
+}

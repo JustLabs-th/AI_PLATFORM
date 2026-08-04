@@ -33,6 +33,16 @@ func TestDeploymentShouldRun(t *testing.T) {
 	}
 }
 
+func TestStopDeploymentDropsFailedBackoffEntry(t *testing.T) {
+	s := &DeploymentSupervisor{procs: map[string]*deploymentProc{
+		"old": {status: "failed", backoffAt: time.Now().Add(time.Minute)},
+	}}
+	s.stopDeployment("old")
+	if _, exists := s.procs["old"]; exists {
+		t.Fatal("failed backoff entry must be removed when retired")
+	}
+}
+
 func TestTranslateRuntimeLock_RendersPinnedRequirements(t *testing.T) {
 	v := &WorkflowVersionDTO{
 		RuntimeLockJSON: []byte(`{

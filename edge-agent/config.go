@@ -28,16 +28,22 @@ type Config struct {
 	FileConfig
 
 	// Secrets — from env only, never written to file
-	APIToken           string
-	TokenFile          string
-	RegistrationSecret string
-	ModelDir           string
-	RuntimeDir         string
-	PythonExecutable   string
-	PythonVersion      string
-	PackageIndexURL    string
-	EventSpoolDir      string
-	ConfigFile         string
+	APIToken            string
+	TokenFile           string
+	RegistrationSecret  string
+	ModelDir            string
+	RuntimeDir          string
+	PythonExecutable    string
+	PythonVersion       string
+	PackageIndexURL     string
+	EventSpoolDir       string
+	EvidenceDir         string
+	FFmpegBinary        string
+	DeepStreamBinary    string
+	TensorRTBuilder     string
+	EngineBuilderPython string
+	RuntimeFingerprint  string
+	ConfigFile          string
 
 	HeartbeatDuration time.Duration
 
@@ -101,15 +107,21 @@ func loadConfig() *Config {
 
 	tokenFile := getEnv("TOKEN_FILE", "/var/lib/edge-agent/token")
 	cfg := &Config{
-		FileConfig:         fc,
-		ConfigFile:         configFile,
-		TokenFile:          tokenFile,
-		ModelDir:           getEnv("MODEL_DIR", "/var/lib/edge-agent/models"),
-		RuntimeDir:         getEnv("RUNTIME_DIR", "/var/lib/edge-agent/runtimes"),
-		PythonExecutable:   getEnv("PYTHON_EXECUTABLE", "python3"),
-		PythonVersion:      getEnv("PYTHON_VERSION", "3.12"),
-		PackageIndexURL:    getEnv("PACKAGE_INDEX_URL", ""),
-		EventSpoolDir:      getEnv("EVENT_SPOOL_DIR", "/var/lib/edge-agent/event-spool"),
+		FileConfig:              fc,
+		ConfigFile:              configFile,
+		TokenFile:               tokenFile,
+		ModelDir:                getEnv("MODEL_DIR", "/var/lib/edge-agent/models"),
+		RuntimeDir:              getEnv("RUNTIME_DIR", "/var/lib/edge-agent/runtimes"),
+		PythonExecutable:        getEnv("PYTHON_EXECUTABLE", "python3"),
+		PythonVersion:           getEnv("PYTHON_VERSION", "3.12"),
+		PackageIndexURL:         getEnv("PACKAGE_INDEX_URL", ""),
+		EventSpoolDir:           getEnv("EVENT_SPOOL_DIR", "/var/lib/edge-agent/event-spool"),
+		EvidenceDir:             getEnv("EVIDENCE_DIR", "/var/lib/edge-agent/evidence"),
+		FFmpegBinary:            getEnv("FFMPEG_BINARY", "ffmpeg"),
+		DeepStreamBinary:        getEnv("DEEPSTREAM_RUNTIME_BINARY", "/usr/local/bin/ai-deepstream-runtime"),
+		TensorRTBuilder:         getEnv("TENSORRT_BUILDER", "/usr/src/tensorrt/bin/trtexec"),
+		EngineBuilderPython:     getEnv("ENGINE_BUILDER_PYTHON", "/opt/ai-edge-engine-builder/bin/python3"),
+		RuntimeFingerprint:      getEnv("DEEPSTREAM_RUNTIME_FINGERPRINT", ""),
 		RegistrationSecret:      os.Getenv("REGISTRATION_SECRET"),
 		HeartbeatDuration:       time.Duration(fc.HeartbeatInterval) * time.Second,
 		DeploymentMemoryLimitMB: getEnvInt("DEPLOYMENT_MEMORY_LIMIT_MB", 1024),

@@ -1,7 +1,7 @@
 """
 TIANYAN - Workflow Runtime Tools Library
 Python adapter implementing tools.camera, tools.http, tools.logs, tools.model,
-tools.mqtt, tools.database, tools.storage, tools.timer, and tools.variables.
+tools.mqtt, tools.plc, tools.database, tools.storage, tools.timer, and tools.variables.
 """
 
 import os
@@ -12,6 +12,10 @@ import logging
 import tempfile
 import threading
 import uuid
+import re
+import socket
+import struct
+import hashlib
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Union
@@ -33,6 +37,60 @@ _variable_store: Dict[str, Any] = {}
 _event_context: Dict[str, Any] = {}
 _event_quota_lock = threading.Lock()
 _EVENT_QUOTA_RESCAN_SECONDS = 2.0
+_camera_captures: Dict[str, Any] = {}
+_camera_capture_lock = threading.Lock()
+_zone_track_state: Dict[str, Dict[str, Dict[int, Dict[str, Any]]]] = {}
+_zone_frame_counters: Dict[str, int] = {}
+_ZONE_TRACK_STALE_FRAMES = 30
+_plc_clients: Dict[str, Any] = {}
+_plc_clients_lock = threading.Lock()
+_tool_health_state: Dict[str, Dict[str, Any]] = {}
+_health_threads_started = set()
+
+
+def _write_tool_health(kind: str, tool_key: str, success: bool, started: float, result: Any = None, error: Exception = None):
+    now = datetime.utcnow().isoformat(timespec="milliseconds") + "Z"
+    state_key = f"{kind}:{tool_key}"
+    previous = _tool_health_state.get(state_key, {})
+    status_code = int(getattr(result, "status_code", 0) or 0)
+    healthy = success and (not status_code or 200 <= status_code < 400)
+    state = {
+        "tool_key": tool_key, "kind": kind, "status": "healthy" if healthy else "unreachable",
+        "latency_ms": round((time.monotonic() - started) * 1000, 3), "http_status": status_code,
+        "last_checked_at": now,
+        "last_success_at": now if healthy else previous.get("last_success_at"),
+        "consecutive_failures": 0 if healthy else int(previous.get("consecutive_failures", 0)) + 1,
+        "last_error": None if healthy else (type(error).__name__ if error else f"http_{status_code}"),
+    }
+    _tool_health_state[state_key] = state
+    root = os.environ.get("AI_TOOL_HEALTH_DIR")
+    if not root:
+        return
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    name = hashlib.sha256(state_key.encode()).hexdigest() + ".json"
+    target = os.path.join(root, name)
+    fd, temp_path = tempfile.mkstemp(prefix=".health-", dir=root)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(state, handle, separators=(",", ":"))
+        os.chmod(temp_path, 0o600)
+        os.replace(temp_path, target)
+    except Exception:
+        try:
+            os.unlink(temp_path)
+        except FileNotFoundError:
+            pass
+
+
+def _health_call(kind: str, tool_key: str, call):
+    started = time.monotonic()
+    try:
+        result = call()
+        _write_tool_health(kind, tool_key, True, started, result=result)
+        return result
+    except Exception as error:
+        _write_tool_health(kind, tool_key, False, started, error=error)
+        raise
 
 def set_tool_configs(configs: Dict[str, Dict[str, Any]]):
     global _tool_configs
@@ -57,10 +115,41 @@ def configure_workflow(definition: Dict[str, Any], context: Dict[str, Any]):
             continue
         config = dict(data.get("config") or {})
         config["node_id"] = node.get("id")
-        config["tool_type"] = node.get("type")
+        config["tool_type"] = data.get("toolType") or data.get("tool_type") or node.get("type")
         configs[tool_key] = config
     set_tool_configs(configs)
     set_event_context(context)
+    for tool_key, config in configs.items():
+        kind = str(config.get("tool_type", "")).lower()
+        state_key = f"{kind}:{tool_key}"
+        if state_key in _health_threads_started:
+            continue
+        if kind == "http" and config.get("health_check_path"):
+            _health_threads_started.add(state_key)
+            threading.Thread(target=_http_health_loop, args=(tool_key,), daemon=True).start()
+        elif kind == "plc" and config.get("health_check_device"):
+            _health_threads_started.add(state_key)
+            threading.Thread(target=_plc_health_loop, args=(tool_key,), daemon=True).start()
+
+
+def _http_health_loop(tool_key: str):
+    while True:
+        cfg = _tool_configs.get(tool_key, {})
+        try:
+            http.get(tool_key, str(cfg.get("health_check_path", "/health")))
+        except Exception:
+            pass
+        time.sleep(max(5, min(300, int(cfg.get("health_check_interval_sec", 30)))))
+
+
+def _plc_health_loop(tool_key: str):
+    while True:
+        cfg = _tool_configs.get(tool_key, {})
+        try:
+            plc.read_words(tool_key, str(cfg.get("health_check_device", "D0")), 1)
+        except Exception:
+            pass
+        time.sleep(max(5, min(300, int(cfg.get("health_check_interval_sec", 30)))))
 
 
 # ── 1. Camera Tool ────────────────────────────────────────────────────────────
@@ -68,25 +157,25 @@ def configure_workflow(definition: Dict[str, Any], context: Dict[str, Any]):
 class CameraTool:
     def capture(self, tool_key: str) -> Any:
         cfg = _tool_configs.get(tool_key, {})
-        rtsp_url = cfg.get("rtsp_url") or cfg.get("camera_key", "default_camera")
-        logger.info(f"[tools.camera.capture] Capturing frame from camera binding: {tool_key} (target: {rtsp_url})")
-
+        rtsp_url = cfg.get("rtsp_url")
+        if not isinstance(rtsp_url, str) or not rtsp_url.startswith("rtsp://"):
+            raise RuntimeError(f"tools.camera.capture: camera {tool_key!r} has no resolved RTSP URL")
         try:
             import cv2
-            import numpy as np
-            if rtsp_url and rtsp_url.startswith("rtsp://"):
+        except ImportError as exc:
+            raise RuntimeError("tools.camera.capture: OpenCV is not installed") from exc
+
+        with _camera_capture_lock:
+            cap = _camera_captures.get(tool_key)
+            if cap is None or not cap.isOpened():
                 cap = cv2.VideoCapture(rtsp_url)
-                ret, frame = cap.read()
+                _camera_captures[tool_key] = cap
+            ret, frame = cap.read()
+            if not ret or frame is None:
                 cap.release()
-                if ret:
-                    return frame
-            # Return synthetic test image if RTSP stream not connected
-            blank_image = np.zeros((480, 640, 3), np.uint8)
-            cv2.putText(blank_image, f"Camera: {tool_key}", (50, 240), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
-            return blank_image
-        except ImportError:
-            logger.warning("[tools.camera] OpenCV not installed, returning mock frame data")
-            return {"tool_key": tool_key, "timestamp": time.time(), "data": "mock_frame_bytes"}
+                _camera_captures.pop(tool_key, None)
+                raise RuntimeError(f"tools.camera.capture: failed to read camera {tool_key!r}")
+            return frame
 
     def read(self, tool_key: str) -> Any:
         return self.capture(tool_key)
@@ -136,6 +225,73 @@ class CameraTool:
             pass
         return detections
 
+    def zone_entries(
+        self,
+        tool_key: str,
+        zone_name: str,
+        detections: Any,
+        classes: Optional[List[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return detections only when a tracked object enters a zone.
+
+        The test point is the bottom-center of the bounding box, which
+        approximates where a vehicle touches the ground. An object emits once
+        per visit and may emit again only after it exits and re-enters.
+        """
+        cfg = _tool_configs.get(tool_key, {})
+        zones = cfg.get("zones", [])
+        zone = next((z for z in zones if z.get("name") == zone_name or z.get("id") == zone_name), None)
+        polygon = zone.get("polygon") if isinstance(zone, dict) else None
+        if not isinstance(polygon, list) or len(polygon) < 3:
+            raise RuntimeError(f"tools.camera.zone_entries: zone {zone_name!r} is not configured")
+        allowed = {str(item).strip().casefold() for item in (classes or ["car"]) if str(item).strip()}
+        state_key = f"{tool_key}:{zone.get('id') or zone_name}"
+        frame = _zone_frame_counters.get(state_key, 0) + 1
+        _zone_frame_counters[state_key] = frame
+        by_track = _zone_track_state.setdefault(tool_key, {}).setdefault(state_key, {})
+        entries: List[Dict[str, Any]] = []
+        seen = set()
+        for original in detections if isinstance(detections, list) else []:
+            if not isinstance(original, dict) or str(original.get("label", "")).casefold() not in allowed:
+                continue
+            track_id = original.get("track_id")
+            if track_id is None:
+                raise RuntimeError("tools.camera.zone_entries requires Model tracking (track_id missing)")
+            track_id = int(track_id)
+            seen.add(track_id)
+            point_x = float(original.get("x", 0.0))
+            point_y = float(original.get("y", 0.0)) + float(original.get("height", 0.0)) / 2.0
+            inside = _point_in_polygon(point_x, point_y, polygon)
+            state = by_track.setdefault(track_id, {"inside": False, "last_seen": frame})
+            was_inside = bool(state["inside"])
+            state["inside"] = inside
+            state["last_seen"] = frame
+            if inside and not was_inside:
+                entries.append({
+                    **original,
+                    "zone_id": zone.get("id") or zone_name,
+                    "zone_name": zone.get("name") or zone_name,
+                    "entered_at": datetime.utcnow().isoformat(timespec="milliseconds") + "Z",
+                })
+        for track_id in list(by_track):
+            if track_id not in seen and frame - int(by_track[track_id]["last_seen"]) > _ZONE_TRACK_STALE_FRAMES:
+                del by_track[track_id]
+        return entries
+
+
+def _point_in_polygon(x: float, y: float, polygon: List[List[float]]) -> bool:
+    inside = False
+    j = len(polygon) - 1
+    for i in range(len(polygon)):
+        xi, yi = float(polygon[i][0]), float(polygon[i][1])
+        xj, yj = float(polygon[j][0]), float(polygon[j][1])
+        if (yi > y) != (yj > y):
+            crossing_x = (xj - xi) * (y - yi) / (yj - yi) + xi
+            if x < crossing_x:
+                inside = not inside
+        j = i
+    return inside
+
 
 # ── 2. HTTP Tool ──────────────────────────────────────────────────────────────
 
@@ -145,35 +301,32 @@ class HTTPTool:
         base_url = cfg.get("base_url", "").rstrip("/")
         url = f"{base_url}/{path.lstrip('/')}" if base_url else path
         timeout = cfg.get("timeout_seconds", 30)
-        logger.info(f"[tools.http.get] GET {url} (timeout={timeout}s)")
+        logger.info(f"[tools.http.get] GET via {tool_key} (timeout={timeout}s)")
 
         try:
             import httpx
             headers = kwargs.pop("headers", {})
             if cfg.get("auth_header"):
                 headers["Authorization"] = cfg.get("auth_header")
-            resp = httpx.get(url, headers=headers, timeout=timeout, **kwargs)
-            return resp
+            return _health_call("http", tool_key, lambda: httpx.get(url, headers=headers, timeout=timeout, **kwargs))
         except ImportError:
             import urllib.request
             req = urllib.request.Request(url, headers=kwargs.get("headers", {}))
-            with urllib.request.urlopen(req, timeout=timeout) as response:
-                return response.read()
+            return _health_call("http", tool_key, lambda: urllib.request.urlopen(req, timeout=timeout).read())
 
     def post(self, tool_key: str, path: str, json_data: Any = None, **kwargs) -> Any:
         cfg = _tool_configs.get(tool_key, {})
         base_url = cfg.get("base_url", "").rstrip("/")
         url = f"{base_url}/{path.lstrip('/')}" if base_url else path
         timeout = cfg.get("timeout_seconds", 30)
-        logger.info(f"[tools.http.post] POST {url}")
+        logger.info(f"[tools.http.post] POST via {tool_key}")
 
         try:
             import httpx
             headers = kwargs.pop("headers", {})
             if cfg.get("auth_header"):
                 headers["Authorization"] = cfg.get("auth_header")
-            resp = httpx.post(url, json=json_data, headers=headers, timeout=timeout, **kwargs)
-            return resp
+            return _health_call("http", tool_key, lambda: httpx.post(url, json=json_data, headers=headers, timeout=timeout, **kwargs))
         except Exception as e:
             logger.error(f"[tools.http.post] Request failed: {e}")
             raise
@@ -499,6 +652,169 @@ class TimerTool:
 
 # ── 9. Variables Tool ─────────────────────────────────────────────────────────
 
+_MC_DEVICE_CODES = {"SM": 0x91, "SD": 0xA9, "X": 0x9C, "Y": 0x9D, "M": 0x90,
+                    "L": 0x92, "F": 0x93, "V": 0x94, "B": 0xA0, "D": 0xA8,
+                    "W": 0xB4, "R": 0xAF, "ZR": 0xB0}
+_MC_HEX_DEVICES = {"X", "Y", "B", "W"}
+
+
+def _parse_mc_device(value: str):
+    match = re.fullmatch(r"(ZR|SM|SD|X|Y|M|L|F|V|B|D|W|R)([0-9A-Fa-f]+)", str(value).strip(), re.IGNORECASE)
+    if not match:
+        raise ValueError(f"invalid Mitsubishi device {value!r}; expected D100, M10, X1A, etc.")
+    name = match.group(1).upper()
+    if name not in _MC_DEVICE_CODES:
+        raise ValueError(f"unsupported Mitsubishi device type {name!r}")
+    try:
+        address = int(match.group(2), 16 if name in _MC_HEX_DEVICES else 10)
+    except ValueError as exc:
+        raise ValueError(f"invalid {name} address {match.group(2)!r}") from exc
+    if address < 0 or address > 0xFFFFFF:
+        raise ValueError("Mitsubishi device address is outside the 3E-frame range")
+    return name, address, _MC_DEVICE_CODES[name]
+
+
+def _parse_mc_ranges(value: Any):
+    ranges = []
+    for item in str(value or "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        parts = item.split("-", 1)
+        start_name, start, _ = _parse_mc_device(parts[0])
+        end_name, end, _ = _parse_mc_device(parts[1] if len(parts) == 2 else parts[0])
+        if start_name != end_name or end < start:
+            raise ValueError(f"invalid PLC allowlist range {item!r}")
+        ranges.append((start_name, start, end))
+    return ranges
+
+
+def _require_mc_range(cfg: Dict[str, Any], device: str, count: int, write: bool):
+    name, start, code = _parse_mc_device(device)
+    count = int(count)
+    if count < 1 or count > 960:
+        raise ValueError("PLC point count must be between 1 and 960")
+    end = start + count - 1
+    field = "allowed_write_ranges" if write else "allowed_read_ranges"
+    allowed = _parse_mc_ranges(cfg.get(field))
+    if not any(n == name and start >= low and end <= high for n, low, high in allowed):
+        raise PermissionError(f"PLC access {device}..{name}{end} is outside {field}")
+    return start, code, count
+
+
+class _MC3EClient:
+    def __init__(self, cfg: Dict[str, Any], tool_key: str = "plc"):
+        self.cfg, self.tool_key, self.sock, self.lock = cfg, tool_key, None, threading.Lock()
+
+    def close(self):
+        sock, self.sock = self.sock, None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def _connect(self):
+        if self.sock is None:
+            timeout = max(0.1, min(10.0, float(self.cfg.get("timeout_ms", 1000)) / 1000.0))
+            self.sock = socket.create_connection((str(self.cfg["host"]), int(self.cfg.get("port", 5000))), timeout)
+            self.sock.settimeout(timeout)
+
+    def _recv_exact(self, size: int) -> bytes:
+        chunks = []
+        while size:
+            chunk = self.sock.recv(size)
+            if not chunk:
+                raise ConnectionError("PLC closed the MC Protocol connection")
+            chunks.append(chunk)
+            size -= len(chunk)
+        return b"".join(chunks)
+
+    def _exchange_once(self, command: int, subcommand: int, payload: bytes) -> bytes:
+        self._connect()
+        body = struct.pack("<HHH", int(self.cfg.get("monitoring_timer", 4)), command, subcommand) + payload
+        header = struct.pack("<HBBHBH", 0x5000, int(self.cfg.get("network_no", 0)),
+                             int(self.cfg.get("pc_no", 0xFF)), int(self.cfg.get("module_io", 0x03FF)),
+                             int(self.cfg.get("station_no", 0)), len(body))
+        self.sock.sendall(header + body)
+        response_header = self._recv_exact(9)
+        subheader, _, _, _, _, length = struct.unpack("<HBBHBH", response_header)
+        if subheader != 0xD000 or length < 2:
+            raise RuntimeError("invalid Mitsubishi MC Protocol 3E response")
+        response = self._recv_exact(length)
+        end_code = struct.unpack_from("<H", response)[0]
+        if end_code:
+            raise RuntimeError(f"Mitsubishi PLC returned MC end code 0x{end_code:04X}")
+        return response[2:]
+
+    def exchange(self, command: int, subcommand: int, payload: bytes) -> bytes:
+        def perform():
+            with self.lock:
+                try:
+                    return self._exchange_once(command, subcommand, payload)
+                except (OSError, ConnectionError):
+                    self.close()
+                    return self._exchange_once(command, subcommand, payload)
+        return _health_call("plc", self.tool_key, perform)
+
+
+def _plc_client(tool_key: str):
+    cfg = _tool_configs.get(tool_key, {})
+    if cfg.get("protocol", "mc_3e_binary") != "mc_3e_binary":
+        raise ValueError("only Mitsubishi MC Protocol 3E Binary is currently supported")
+    if not cfg.get("host"):
+        raise RuntimeError(f"PLC node {tool_key!r} has no host configured")
+    fingerprint = (cfg.get("host"), int(cfg.get("port", 5000)), int(cfg.get("timeout_ms", 1000)))
+    with _plc_clients_lock:
+        entry = _plc_clients.get(tool_key)
+        if entry is None or entry[0] != fingerprint:
+            if entry is not None:
+                entry[1].close()
+            entry = (fingerprint, _MC3EClient(cfg, tool_key))
+            _plc_clients[tool_key] = entry
+        return cfg, entry[1]
+
+
+class PLCTool:
+    def read_words(self, tool_key: str, device: str, count: int = 1) -> List[int]:
+        cfg, client = _plc_client(tool_key)
+        address, code, count = _require_mc_range(cfg, device, count, False)
+        payload = address.to_bytes(3, "little") + bytes([code]) + struct.pack("<H", count)
+        data = client.exchange(0x0401, 0x0000, payload)
+        if len(data) != count * 2:
+            raise RuntimeError("Mitsubishi PLC returned an unexpected word count")
+        return list(struct.unpack("<" + "H" * count, data))
+
+    def write_words(self, tool_key: str, device: str, values: List[int]):
+        cfg, client = _plc_client(tool_key)
+        values = [int(value) for value in values]
+        address, code, count = _require_mc_range(cfg, device, len(values), True)
+        if any(value < 0 or value > 0xFFFF for value in values):
+            raise ValueError("PLC word values must be unsigned 16-bit integers")
+        payload = address.to_bytes(3, "little") + bytes([code]) + struct.pack("<H", count)
+        client.exchange(0x1401, 0x0000, payload + struct.pack("<" + "H" * count, *values))
+
+    def read_bits(self, tool_key: str, device: str, count: int = 1) -> List[bool]:
+        cfg, client = _plc_client(tool_key)
+        address, code, count = _require_mc_range(cfg, device, count, False)
+        payload = address.to_bytes(3, "little") + bytes([code]) + struct.pack("<H", count)
+        data = client.exchange(0x0401, 0x0001, payload)
+        result = []
+        for byte in data:
+            result.extend([bool((byte >> 4) & 1), bool(byte & 1)])
+        return result[:count]
+
+    def write_bits(self, tool_key: str, device: str, values: List[bool]):
+        cfg, client = _plc_client(tool_key)
+        bits = [bool(value) for value in values]
+        address, code, count = _require_mc_range(cfg, device, len(bits), True)
+        encoded = bytearray()
+        for index in range(0, count, 2):
+            encoded.append((0x10 if bits[index] else 0) | (1 if index + 1 < count and bits[index + 1] else 0))
+        payload = address.to_bytes(3, "little") + bytes([code]) + struct.pack("<H", count) + bytes(encoded)
+        client.exchange(0x1401, 0x0001, payload)
+
+
 class VariablesTool:
     def get(self, tool_key: str, name: str, default: Any = None) -> Any:
         global _variable_store
@@ -668,6 +984,7 @@ http = HTTPTool()
 logs = LogsTool()
 model = ModelTool()
 mqtt = MQTTTool()
+plc = PLCTool()
 database = DatabaseTool()
 storage = StorageTool()
 timer = TimerTool()

@@ -26,11 +26,7 @@ import {
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
-import PublishIcon from '@mui/icons-material/Publish';
-import SaveIcon from '@mui/icons-material/Save';
-import Inventory2OutlinedIcon from '@mui/icons-material/Inventory2Outlined';
 import RocketLaunchOutlinedIcon from '@mui/icons-material/RocketLaunchOutlined';
 import { Braces } from 'lucide-react';
 import {
@@ -53,6 +49,7 @@ import {
 import NodeSetupPanel from '@/components/workflow/nodeeditor/NodeSetupPanel';
 import GenerateCodeTab from '@/components/workflow/notebook/GenerateCodeTab';
 import DeployStatusTab from '@/components/workflow/deployment/DeployStatusTab';
+import { formatPythonSource } from '@/components/workflow/pythonFormatting';
 import { useWorkflowNotebook } from '@/hooks/useWorkflowNotebook';
 import {
   DEFAULT_TOOL_MANIFESTS,
@@ -88,7 +85,7 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
   const [name, setName] = useState('');
   const [workflowKey, setWorkflowKey] = useState('');
   const [description, setDescription] = useState('');
-  const [validation, setValidation] = useState<{ valid: boolean; messages: string[] } | null>(null);
+  const [validation] = useState<{ valid: boolean; messages: string[] } | null>(null);
   const [packagesOpen, setPackagesOpen] = useState(false);
   const [packageName, setPackageName] = useState('');
   const [packageVersion, setPackageVersion] = useState('');
@@ -104,6 +101,23 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
   const [deployEdgeId, setDeployEdgeId] = useState('');
   const [deployEdgeDetail, setDeployEdgeDetail] = useState<WorkflowEdge | null>(null);
   const [cameraBindings, setCameraBindings] = useState<Record<string, string>>({});
+  // These are language/runtime conveniences, not external resources that
+  // need a configured workflow node. Keep their adapters available for old
+  // published workflows, but keep new Hybrid workflows focused on actual
+  // integrations (Camera, Model, Event, HTTP, PLC, MQTT, DB, Storage).
+  const nodePaletteTools = useMemo(
+    () => {
+      const order = ['camera', 'model', 'event', 'http', 'plc', 'mqtt', 'database', 'storage'];
+      return tools
+        .filter((tool) => !['timer', 'variables', 'logs'].includes(tool.type.toLowerCase()))
+        .sort((left, right) => {
+          const leftIndex = order.indexOf(left.type.toLowerCase());
+          const rightIndex = order.indexOf(right.type.toLowerCase());
+          return (leftIndex < 0 ? order.length : leftIndex) - (rightIndex < 0 ? order.length : rightIndex);
+        });
+    },
+    [tools],
+  );
 
   const loadWorkflows = useCallback(async () => {
     setLoading(true);
@@ -137,7 +151,6 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
       setRuntime(definition.runtime);
       setQuickSetupExtraLogicRaw(definition.quickSetup?.extraLogic || '');
       notebook.setActiveBlockId(definition.code_blocks[0]?.id || '');
-      setValidation(null);
       setDirty(false);
     } catch (error) {
       await showAlert(error instanceof Error ? error.message : 'Failed to open automation.');
@@ -176,9 +189,13 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
     runtime,
     quickSetup: { extraLogic: quickSetupExtraLogic },
   }), [nodes, edges, blocks, runtime, quickSetupExtraLogic]);
+  const formattedBlocks = useMemo(
+    () => blocks.map((block) => ({ ...block, code: formatPythonSource(block.code) })),
+    [blocks],
+  );
   const definition = useMemo(
-    () => toApiWorkflowDefinition(editorDefinition),
-    [editorDefinition],
+    () => toApiWorkflowDefinition({ ...editorDefinition, code_blocks: formattedBlocks }),
+    [editorDefinition, formattedBlocks],
   );
 
   useEffect(() => {
@@ -301,16 +318,51 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
   );
   const openDeploy = async () => {
     if (!selected) return;
+	const shouldPublish = dirty;
     setDeployBusy(true);
     setDeployOpen(true);
     setDeployedDeploymentId(null);
     setCameraBindings({});
     setDeployEdgeDetail(null);
     try {
-      const [versionList, edgeList] = await Promise.all([
-        workflowApi.listVersions(projectKey, selected.workflow_key),
-        workflowApi.listEdges(projectKey),
-      ]);
+	  const validationResult = await workflowApi.validate(projectKey, selected.workflow_key, definition);
+	  const validationErrors = Array.isArray(validationResult.errors) ? validationResult.errors : [];
+	  if (!validationResult.valid || validationErrors.length > 0) {
+		setDeployOpen(false);
+		await showAlert(validationErrors.map((item) => {
+		  if (!item || typeof item !== 'object') return String(item);
+		  const issue = item as { field?: string; message?: string };
+		  return [issue.field, issue.message].filter(Boolean).join(': ');
+		}).join(' · ') || 'Automation validation failed.');
+		return;
+	  }
+	  if (shouldPublish && !(await saveDraft())) {
+		setDeployOpen(false);
+		return;
+	  }
+	  let versionList = await workflowApi.listVersions(projectKey, selected.workflow_key);
+	  const latestPublished = [...versionList].sort((a, b) => b.version_num - a.version_num)[0];
+	  const definitionChanged = !latestPublished ||
+		JSON.stringify(latestPublished.definition_json) !== JSON.stringify(definition);
+	  if (shouldPublish || definitionChanged) {
+		const published = await workflowApi.publish(
+		  projectKey,
+		  selected.workflow_key,
+		  definition,
+		  'Published automatically for deployment',
+		);
+		versionList = [published, ...versionList.filter((item) => item.id !== published.id)];
+		// Publishing updates the workflow row's optimistic-lock timestamp.
+		// Keep this editor session on that new revision; otherwise the next
+		// local edit receives a false 409 "changed elsewhere" conflict.
+		const latestWorkflow = await workflowApi.getWorkflow(projectKey, selected.workflow_key);
+		setSelected((current) => current ? {
+		  ...current,
+		  updated_at: latestWorkflow.updated_at,
+		  draft_json: definition as unknown as Workflow['draft_json'],
+		} : current);
+	  }
+	  const edgeList = await workflowApi.listEdges(projectKey);
       const orderedVersions = [...(versionList || [])].sort((a, b) => b.version_num - a.version_num);
       setVersions(orderedVersions);
       setDeploymentEdges(edgeList || []);
@@ -398,11 +450,30 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
     if (!selected) return false;
     setSaving(true);
     try {
+      if (formattedBlocks.some((block, index) => block.code !== blocks[index]?.code)) {
+        // Reflect exactly what will be persisted back into Monaco so users
+        // never see one source while the Edge receives another.
+        setBlocks(formattedBlocks);
+      }
+      const validationResult = await workflowApi.validate(projectKey, selected.workflow_key, definition);
+      const validationErrors = Array.isArray(validationResult.errors) ? validationResult.errors : [];
+      if (!validationResult.valid || validationErrors.length > 0) {
+        await showAlert(validationErrors.map((item) => {
+          if (!item || typeof item !== 'object') return String(item);
+          const issue = item as { field?: string; message?: string };
+          return [issue.field, issue.message].filter(Boolean).join(': ');
+        }).join(' · ') || 'Python or workflow validation failed.');
+        return false;
+      }
       const saved = await workflowApi.saveDraft(projectKey, selected.workflow_key, {
         draft_json: definition,
         updated_at: selected.updated_at,
       });
-      setSelected((current) => ({ ...current!, updated_at: saved.updated_at }));
+      setSelected((current) => ({
+        ...current!,
+        updated_at: saved.updated_at,
+        draft_json: definition as unknown as Workflow['draft_json'],
+      }));
       setDirty(false);
       return true;
     } catch (error) {
@@ -411,41 +482,6 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
         ? 'This automation was changed elsewhere. Reopen it before saving again.'
         : error instanceof Error ? error.message : 'Failed to save draft.');
       return false;
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const validate = async () => {
-    if (!selected) return;
-    try {
-      const result = await workflowApi.validate(
-        projectKey,
-        selected.workflow_key,
-        definition,
-      );
-      const errors = Array.isArray(result?.errors)
-        ? result.errors.map((item) => {
-          if (!item || typeof item !== 'object') return String(item);
-          const issue = item as { field?: string; code?: string; message?: string };
-          return [issue.field || issue.code, issue.message].filter(Boolean).join(': ');
-        })
-        : [];
-      setValidation({ valid: result?.valid === true || errors.length === 0, messages: errors });
-    } catch (error) {
-      await showAlert(error instanceof Error ? error.message : 'Validation failed.');
-    }
-  };
-
-  const publish = async () => {
-    if (!selected) return;
-    setSaving(true);
-    try {
-      if (dirty && !(await saveDraft())) return;
-      await workflowApi.publish(projectKey, selected.workflow_key, 'Published from workflow editor');
-      await showAlert('Automation published successfully.');
-    } catch (error) {
-      await showAlert(error instanceof Error ? error.message : 'Failed to publish automation.');
     } finally {
       setSaving(false);
     }
@@ -625,25 +661,13 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
         <Stack direction="row" gap={1} flexWrap="wrap">
           <Button
             size="small"
-            startIcon={<Inventory2OutlinedIcon />}
-            onClick={() => {
-              setPackageResolution(null);
-              setPackagesOpen(true);
-            }}
-          >
-            Packages
-            {runtime.packages.length > 0 ? ` (${runtime.packages.length})` : ''}
-          </Button>
-          <Button
-            size="small"
+            variant="contained"
             startIcon={<RocketLaunchOutlinedIcon />}
+            disabled={saving || deployBusy}
             onClick={() => void openDeploy()}
           >
-            Deploy
+			{deployBusy ? 'Preparing...' : 'Review & Deploy'}
           </Button>
-          <Button size="small" startIcon={<CheckCircleOutlineIcon />} onClick={() => void validate()}>Validate</Button>
-          <Button size="small" variant="outlined" startIcon={<SaveIcon />} disabled={saving || !dirty} onClick={() => void saveDraft()}>Save draft</Button>
-          <Button size="small" variant="contained" startIcon={<PublishIcon />} disabled={saving} onClick={() => void publish()}>Publish</Button>
         </Stack>
       </Stack>
 
@@ -662,7 +686,7 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
       <Box sx={{ display: innerTab === 0 ? 'block' : 'none' }}>
         <NodeSetupPanel
           projectKey={projectKey}
-          tools={tools}
+          tools={nodePaletteTools}
           nodes={nodes}
           onAddNode={addTool}
           onUpdateNodeConfig={updateNodeConfigByKey}
@@ -684,13 +708,17 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
         PaperProps={{ sx: { borderRadius: 2, backgroundImage: 'none' } }}
       >
         <DialogTitle component="div">
-          <Typography fontWeight={850}>Python Packages</Typography>
+          <Typography fontWeight={850}>Workflow Runtime</Typography>
           <Typography variant="caption" color="text.secondary">
-            Dependencies are saved in the automation draft and locked when publishing.
+			DeepStream processes video and inference; Python processes the resulting metadata.
           </Typography>
         </DialogTitle>
         <DialogContent dividers>
           <Stack gap={2.5}>
+			<Alert severity="info">
+			  <strong>Hybrid runtime:</strong> DeepStream handles RTSP, TensorRT inference, tracking and zones. Python receives metadata and runs <code>main(event)</code> for business rules.
+			</Alert>
+
             <TextField
               select
               label="Python version"

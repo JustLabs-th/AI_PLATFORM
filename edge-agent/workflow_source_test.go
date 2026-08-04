@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"strings"
@@ -77,6 +78,27 @@ func TestMergeConfigOverrides_EmptyIsNoop(t *testing.T) {
 	}
 	if string(got) != string(def) {
 		t.Fatalf("expected the definition to be returned unchanged for empty overrides")
+	}
+}
+
+func TestMergeConfigOverrides_PreservesPublishedEventContract(t *testing.T) {
+	def := []byte(`{"nodes":[{"id":"event-1","type":"event","data":{"tool_key":"event-output-1","config":{"event_type":"traffic.detection","schema_version":1,"persistence_mode":"full_payload","retention_days":30}}}]}`)
+	overrides := []byte(`{"event-1":{"event_type":"motortruck_entered_zone","schema_version":9,"persistence_mode":"none","retention_days":1,"runtime_note":"allowed"}}`)
+	merged, err := mergeConfigOverrides(def, overrides)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var generic map[string]any
+	if err := json.Unmarshal(merged, &generic); err != nil {
+		t.Fatal(err)
+	}
+	node := generic["nodes"].([]any)[0].(map[string]any)
+	config := node["data"].(map[string]any)["config"].(map[string]any)
+	if config["event_type"] != "traffic.detection" || config["schema_version"] != float64(1) || config["persistence_mode"] != "full_payload" || config["retention_days"] != float64(30) {
+		t.Fatalf("published Event contract was overridden: %#v", config)
+	}
+	if config["runtime_note"] != "allowed" {
+		t.Fatalf("runtime override was lost: %#v", config)
 	}
 }
 
@@ -252,5 +274,49 @@ func TestInjectModelKeysIfUnset_EmptyMapIsNoop(t *testing.T) {
 	}
 	if string(got) != string(def) {
 		t.Fatal("expected the definition to be returned unchanged when modelPath is empty")
+	}
+}
+
+func TestInjectEdgeCameraURLs_ResolvesLocalCameraWithoutPersistingItInWorkflow(t *testing.T) {
+	def := []byte(`{"nodes":[{"id":"camera-node","type":"tool","data":{"toolType":"camera","tool_key":"camera-1","config":{"connection_mode":"edge_camera","edge_id":"edge-1","camera_key":"cam1"}}}]}`)
+	got, err := injectEdgeCameraURLs(def, "edge-1", []CameraConfig{{Key: "cam1", RtspURL: "rtsp://user:pass@camera.local/stream"}})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(got, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	config := parsed["nodes"].([]any)[0].(map[string]any)["data"].(map[string]any)["config"].(map[string]any)
+	if config["rtsp_url"] != "rtsp://user:pass@camera.local/stream" {
+		t.Fatalf("expected local RTSP URL injection, got %#v", config)
+	}
+	if bytes.Contains(def, []byte("user:pass")) {
+		t.Fatal("credential must not be present in the stored workflow definition")
+	}
+}
+
+func TestInjectEdgeCameraURLs_RejectsWrongEdgeAndUnknownCamera(t *testing.T) {
+	wrongEdge := []byte(`{"nodes":[{"id":"camera-node","type":"tool","data":{"toolType":"camera","tool_key":"camera-1","config":{"edge_id":"edge-2","camera_key":"cam1"}}}]}`)
+	if _, err := injectEdgeCameraURLs(wrongEdge, "edge-1", []CameraConfig{{Key: "cam1", RtspURL: "rtsp://camera/stream"}}); err == nil {
+		t.Fatal("expected a camera bound to another Edge to be rejected")
+	}
+	unknown := []byte(`{"nodes":[{"id":"camera-node","type":"tool","data":{"toolType":"camera","tool_key":"camera-1","config":{"edge_id":"edge-1","camera_key":"missing"}}}]}`)
+	if _, err := injectEdgeCameraURLs(unknown, "edge-1", []CameraConfig{{Key: "cam1", RtspURL: "rtsp://camera/stream"}}); err == nil {
+		t.Fatal("expected unknown camera_key to be rejected")
+	}
+}
+
+func TestWorkflowExecutionBackendIsExplicitAndBackwardCompatible(t *testing.T) {
+	backend, err := workflowExecutionBackend([]byte(`{"runtime":{"backend":"deepstream"}}`))
+	if err != nil || backend != "deepstream" {
+		t.Fatalf("expected deepstream, got %q: %v", backend, err)
+	}
+	backend, err = workflowExecutionBackend([]byte(`{"runtime":{"python_version":"3.12"}}`))
+	if err != nil || backend != "python" {
+		t.Fatalf("expected legacy workflow to remain python, got %q: %v", backend, err)
+	}
+	if _, err := workflowExecutionBackend([]byte(`{"runtime":{"backend":"unknown"}}`)); err == nil {
+		t.Fatal("expected unsupported backend to fail")
 	}
 }

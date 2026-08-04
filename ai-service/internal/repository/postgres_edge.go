@@ -77,10 +77,12 @@ func (r *postgresEdgeRepo) ListAllEdges(ctx context.Context, limit int) ([]domai
 	return edges, err
 }
 
-func (r *postgresEdgeRepo) UpdateEdgeHeartbeat(ctx context.Context, id string, meta []byte, ip string) error {
+func (r *postgresEdgeRepo) UpdateEdgeHeartbeat(ctx context.Context, id string, meta []byte, ip, platform, appVersion, deviceType string) error {
 	_, err := r.db.ExecContext(ctx,
-		`UPDATE edges SET last_heartbeat_at=NOW(), last_heartbeat_ip=$1, last_heartbeat_meta=$2, updated_at=NOW() WHERE id=$3`,
-		ip, meta, id)
+		`UPDATE edges SET last_heartbeat_at=NOW(), last_heartbeat_ip=$1, last_heartbeat_meta=$2,
+		 platform=COALESCE(NULLIF($3,''),platform), app_version=COALESCE(NULLIF($4,''),app_version),
+		 device_type=COALESCE(NULLIF($5,''),device_type), updated_at=NOW() WHERE id=$6`,
+		ip, meta, platform, appVersion, deviceType, id)
 	return err
 }
 

@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from tools import (
+    CameraTool,
     ModelTool,
     _apply_track_stability,
     _frame_counters,
@@ -11,6 +12,8 @@ from tools import (
     _normalize_detections,
     _track_state,
     set_tool_configs,
+    _zone_frame_counters,
+    _zone_track_state,
 )
 
 
@@ -53,12 +56,16 @@ class ModelToolTests(unittest.TestCase):
         _model_cache.clear()
         _track_state.clear()
         _frame_counters.clear()
+        _zone_frame_counters.clear()
+        _zone_track_state.clear()
 
     def tearDown(self):
         set_tool_configs({})
         _model_cache.clear()
         _track_state.clear()
         _frame_counters.clear()
+        _zone_frame_counters.clear()
+        _zone_track_state.clear()
 
     def test_predict_raises_when_configured_model_key_missing_on_disk(self):
         # Regression: a configured (non-default) model_key that doesn't
@@ -240,6 +247,39 @@ class ModelToolTests(unittest.TestCase):
             second = ModelTool().predict("model_1", image=object())
         self.assertEqual(first["detections"], [])
         self.assertEqual(len(second["detections"]), 1)
+
+    def test_zone_entries_emits_once_per_entry_and_again_after_exit(self):
+        set_tool_configs({"camera-1": {"zones": [{
+            "id": "stop-zone", "name": "Stop Zone",
+            "polygon": [[0.4, 0.4], [0.8, 0.4], [0.8, 0.9], [0.4, 0.9]],
+        }]}})
+        camera = CameraTool()
+        outside = {"track_id": 7, "label": "car", "confidence": 0.9, "x": 0.2, "y": 0.5, "width": 0.1, "height": 0.1}
+        inside = {**outside, "x": 0.6}
+        self.assertEqual(camera.zone_entries("camera-1", "Stop Zone", [outside]), [])
+        first = camera.zone_entries("camera-1", "Stop Zone", [inside])
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0]["zone_id"], "stop-zone")
+        self.assertEqual(camera.zone_entries("camera-1", "Stop Zone", [inside]), [])
+        self.assertEqual(camera.zone_entries("camera-1", "Stop Zone", [outside]), [])
+        self.assertEqual(len(camera.zone_entries("camera-1", "Stop Zone", [inside])), 1)
+
+    def test_zone_entries_filters_non_car_and_requires_tracking(self):
+        set_tool_configs({"camera-1": {"zones": [{
+            "id": "zone-1", "name": "Zone 1",
+            "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]],
+        }]}})
+        camera = CameraTool()
+        person = {"track_id": 1, "label": "person", "x": 0.5, "y": 0.5, "height": 0.1}
+        self.assertEqual(camera.zone_entries("camera-1", "Zone 1", [person]), [])
+        car_without_track = {"label": "car", "x": 0.5, "y": 0.5, "height": 0.1}
+        with self.assertRaisesRegex(RuntimeError, "track_id missing"):
+            camera.zone_entries("camera-1", "Zone 1", [car_without_track])
+
+    def test_camera_capture_fails_closed_without_resolved_url(self):
+        set_tool_configs({"camera-1": {"camera_key": "cam1"}})
+        with self.assertRaisesRegex(RuntimeError, "no resolved RTSP URL"):
+            CameraTool().capture("camera-1")
 
 
 if __name__ == "__main__":

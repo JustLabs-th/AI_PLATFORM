@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { useAlertDialog } from '@/components/AlertDialog';
-import { workflowApi, WorkflowEvent, EventCatalogEntry } from '@/lib/workflowApi';
+import { workflowApi, WorkflowEvent, EventCatalogEntry, EventEvidence } from '@/lib/workflowApi';
 import {
   Box,
   Typography,
@@ -48,21 +48,50 @@ const PERSISTENCE_COLORS: Record<string, 'success' | 'default' | 'warning'> = {
   none: 'default',
 };
 
-const EventRow: React.FC<{ event: WorkflowEvent }> = ({ event }) => {
+const EventRow: React.FC<{ event: WorkflowEvent; projectKey: string }> = ({ event, projectKey }) => {
   const [expanded, setExpanded] = useState(false);
+  const [evidence, setEvidence] = useState<EventEvidence[]>([]);
+  const [evidenceLoading, setEvidenceLoading] = useState(false);
   const hasPayload = event.payload !== undefined && event.payload !== null;
+  const camera = typeof event.payload?.camera_key === 'string' ? event.payload.camera_key : '—';
+  const toggleExpanded = async () => {
+    const next = !expanded;
+    setExpanded(next);
+    if (next && evidence.length === 0) {
+      setEvidenceLoading(true);
+      try {
+        const result = await workflowApi.listEventEvidence(projectKey, event.event_id);
+        setEvidence(Array.isArray(result) ? result : []);
+      }
+      catch (error) { console.error('Fetch Event evidence error:', error); }
+      finally { setEvidenceLoading(false); }
+    }
+  };
+  useEffect(() => {
+    if (!expanded || evidence.some((item) => item.kind === 'video')) return;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const response = await workflowApi.listEventEvidence(projectKey, event.event_id);
+        const items = Array.isArray(response) ? response : [];
+        if (!cancelled) setEvidence(items);
+        if (items.some((item) => item.kind === 'video')) window.clearInterval(timer);
+      } catch (error) { console.error('Refresh Event evidence error:', error); }
+    }, 3000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [expanded, evidence, event.event_id, projectKey]);
   return (
     <>
       <TableRow hover>
         <TableCell sx={{ width: 40 }}>
-          {hasPayload && (
-            <IconButton size="small" onClick={() => setExpanded((v) => !v)}>
-              {expanded ? <KeyboardArrowUpIcon fontSize="small" /> : <KeyboardArrowDownIcon fontSize="small" />}
-            </IconButton>
-          )}
+          <IconButton size="small" onClick={toggleExpanded} aria-label="Show Event details">
+            {expanded ? <KeyboardArrowUpIcon fontSize="small" /> : <KeyboardArrowDownIcon fontSize="small" />}
+          </IconButton>
         </TableCell>
         <TableCell sx={{ fontSize: '0.8rem' }}>{event.event_type}</TableCell>
         <TableCell sx={{ fontSize: '0.8rem' }}>{formatDateTime(event.occurred_at)}</TableCell>
+        <TableCell sx={{ fontSize: '0.8rem' }}>{camera}</TableCell>
+        <TableCell sx={{ fontSize: '0.8rem' }}>{event.edge_name || event.edge_key || event.edge_id}</TableCell>
         <TableCell sx={{ fontSize: '0.8rem' }}>{event.source?.tool_key || '—'}</TableCell>
         <TableCell sx={{ fontSize: '0.8rem' }}>v{event.schema_version}</TableCell>
         <TableCell>
@@ -74,10 +103,26 @@ const EventRow: React.FC<{ event: WorkflowEvent }> = ({ event }) => {
           />
         </TableCell>
       </TableRow>
-      {hasPayload && (
-        <TableRow>
-          <TableCell colSpan={6} sx={{ py: 0, borderBottom: expanded ? undefined : 'none' }}>
+      <TableRow>
+          <TableCell colSpan={8} sx={{ py: 0, borderBottom: expanded ? undefined : 'none' }}>
             <Collapse in={expanded} timeout="auto" unmountOnExit>
+              <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', pt: 1.5, px: 2 }}>
+                {evidenceLoading && <Typography variant="caption" color="text.secondary">Loading evidence...</Typography>}
+                {!evidenceLoading && evidence.length === 0 && <Typography variant="caption" color="text.secondary">Evidence is processing or was not requested.</Typography>}
+                {evidence.filter((item) => item.kind !== 'video' && item.url).map((item) => (
+                  <Box key={item.id} sx={{ width: { xs: '100%', sm: 260 } }}>
+                    <Typography variant="caption" sx={{ textTransform: 'capitalize' }}>{item.kind.replace('_', ' ')}</Typography>
+                    <Box component="img" src={item.url} alt={item.kind} loading="lazy" sx={{ display: 'block', width: '100%', maxHeight: 200, objectFit: 'contain', bgcolor: 'black', borderRadius: 1 }} />
+                  </Box>
+                ))}
+                {evidence.filter((item) => item.kind === 'video' && item.url).map((item) => (
+                  <Box key={item.id} sx={{ width: { xs: '100%', md: 540 } }}>
+                    <Typography variant="caption">Event clip</Typography>
+                    <Box component="video" src={item.url} controls preload="metadata" sx={{ display: 'block', width: '100%', maxHeight: 320, bgcolor: 'black', borderRadius: 1 }} />
+                  </Box>
+                ))}
+              </Box>
+              {hasPayload && (
               <Box
                 component="pre"
                 sx={{
@@ -94,10 +139,10 @@ const EventRow: React.FC<{ event: WorkflowEvent }> = ({ event }) => {
               >
                 {JSON.stringify(event.payload, null, 2)}
               </Box>
+              )}
             </Collapse>
           </TableCell>
-        </TableRow>
-      )}
+      </TableRow>
     </>
   );
 };
@@ -113,12 +158,18 @@ const EventHistoryTab: React.FC<EventHistoryTabProps> = ({ projectKey, visible }
 
   const [catalog, setCatalog] = useState<EventCatalogEntry[]>([]);
   const [eventType, setEventType] = useState('');
+  const [cameraKey, setCameraKey] = useState('');
+  const [edgeKey, setEdgeKey] = useState('');
+  const [edges, setEdges] = useState<Array<{ edge_key: string; name: string }>>([]);
+  const [cameraKeys, setCameraKeys] = useState<string[]>([]);
 
-  const fetchEvents = async (nextPage: number, nextRowsPerPage: number, nextEventType: string) => {
+  const fetchEvents = async (nextPage: number, nextRowsPerPage: number, nextEventType: string, nextCameraKey: string, nextEdgeKey: string) => {
     try {
       setLoading(true);
       const result = await workflowApi.listEvents(projectKey, {
         eventType: nextEventType || undefined,
+        cameraKey: nextCameraKey || undefined,
+        edgeKey: nextEdgeKey || undefined,
         limit: nextRowsPerPage,
         offset: nextPage * nextRowsPerPage,
       });
@@ -141,31 +192,53 @@ const EventHistoryTab: React.FC<EventHistoryTabProps> = ({ projectKey, visible }
     }
   };
 
+  const fetchEdgesAndCameras = async () => {
+    try {
+      const result = await workflowApi.listEdges(projectKey);
+      setEdges(result.map(({ edge_key, name }) => ({ edge_key, name })));
+      const keys = result.flatMap((edge) => edge.cameras || []).map((camera) => camera.camera_key);
+      setCameraKeys(Array.from(new Set(keys)).sort());
+    } catch (error) { console.error('Fetch Edges and cameras error:', error); }
+  };
+
   useEffect(() => {
     if (visible === false) return;
     setPage(0);
     setEventType('');
+    setCameraKey('');
+    setEdgeKey('');
     fetchCatalog();
-    fetchEvents(0, rowsPerPage, '');
+    fetchEdgesAndCameras();
+    fetchEvents(0, rowsPerPage, '', '', '');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectKey, visible]);
 
   const handleChangePage = (_e: unknown, newPage: number) => {
     setPage(newPage);
-    fetchEvents(newPage, rowsPerPage, eventType);
+    fetchEvents(newPage, rowsPerPage, eventType, cameraKey, edgeKey);
   };
 
   const handleChangeRowsPerPage = (e: React.ChangeEvent<HTMLInputElement>) => {
     const next = parseInt(e.target.value, 10);
     setRowsPerPage(next);
     setPage(0);
-    fetchEvents(0, next, eventType);
+    fetchEvents(0, next, eventType, cameraKey, edgeKey);
   };
 
   const handleChangeEventType = (value: string) => {
     setEventType(value);
     setPage(0);
-    fetchEvents(0, rowsPerPage, value);
+    fetchEvents(0, rowsPerPage, value, cameraKey, edgeKey);
+  };
+
+  const handleChangeCamera = (value: string) => {
+    setCameraKey(value); setPage(0);
+    fetchEvents(0, rowsPerPage, eventType, value, edgeKey);
+  };
+
+  const handleChangeEdge = (value: string) => {
+    setEdgeKey(value); setPage(0);
+    fetchEvents(0, rowsPerPage, eventType, cameraKey, value);
   };
 
   return (
@@ -185,6 +258,20 @@ const EventHistoryTab: React.FC<EventHistoryTabProps> = ({ projectKey, visible }
                 {entry.event_type} (v{entry.schema_version}) · {entry.count}
               </MenuItem>
             ))}
+          </Select>
+        </FormControl>
+        <FormControl size="small" sx={{ minWidth: 180 }}>
+          <InputLabel id="event-camera-filter-label">Camera</InputLabel>
+          <Select labelId="event-camera-filter-label" label="Camera" value={cameraKey} onChange={(e) => handleChangeCamera(e.target.value)}>
+            <MenuItem value="">All cameras</MenuItem>
+            {cameraKeys.map((key) => <MenuItem key={key} value={key}>{key}</MenuItem>)}
+          </Select>
+        </FormControl>
+        <FormControl size="small" sx={{ minWidth: 200 }}>
+          <InputLabel id="event-edge-filter-label">Edge</InputLabel>
+          <Select labelId="event-edge-filter-label" label="Edge" value={edgeKey} onChange={(e) => handleChangeEdge(e.target.value)}>
+            <MenuItem value="">All Edges</MenuItem>
+            {edges.map((edge) => <MenuItem key={edge.edge_key} value={edge.edge_key}>{edge.name || edge.edge_key}</MenuItem>)}
           </Select>
         </FormControl>
       </Box>
@@ -233,6 +320,8 @@ const EventHistoryTab: React.FC<EventHistoryTabProps> = ({ projectKey, visible }
                 <TableCell sx={{ width: 40 }} />
                 <TableCell>Event type</TableCell>
                 <TableCell>Occurred at</TableCell>
+                <TableCell>Camera</TableCell>
+                <TableCell>Edge name</TableCell>
                 <TableCell>Source</TableCell>
                 <TableCell>Schema</TableCell>
                 <TableCell>Persistence</TableCell>
@@ -240,7 +329,7 @@ const EventHistoryTab: React.FC<EventHistoryTabProps> = ({ projectKey, visible }
             </TableHead>
             <TableBody>
               {events.map((event) => (
-                <EventRow key={event.event_id} event={event} />
+                <EventRow key={event.event_id} event={event} projectKey={projectKey} />
               ))}
             </TableBody>
           </Table>

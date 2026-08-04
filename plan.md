@@ -654,6 +654,57 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ### 2026-08-03
 
+- **DeepStream production path foundation added and locally verified for the Traffic Stop
+  multi-camera Workflow.** The Workflow contract now carries an explicit execution backend: new
+  frontend definitions default to `deepstream`, while definitions without the field remain
+  `python` for backward compatibility. AI Service publish validation accepts multiple camera nodes
+  but requires a zone on each camera, exactly one shared model with tracking enabled, and exactly
+  one event node; DeepStream definitions skip Python package resolution. Edge Agent now selects the
+  backend explicitly, downloads ONNX rather than PyTorch for DeepStream, compiles a non-secret
+  multi-source manifest, and has a fingerprinted atomic TensorRT FP16 engine cache that rebuilds
+  when the ONNX or runtime/input/batch specification changes. The launch-preparation layer now
+  builds the engine with batch size equal to the workflow's camera count, writes its manifest
+  atomically, and keeps per-source RTSP URLs in child-process environment only. The deployment
+  supervisor now executes that path end to end (without creating a Python environment), launches
+  the configured native binary, and applies the existing status/restart/memory-limit lifecycle.
+  Native stdout is a strict NDJSON detection-event channel: Edge Agent validates and enriches each
+  item into the platform Event envelope, assigns its UUID, and atomically writes it to the existing
+  durable offline/retry spool; the native runtime therefore receives neither API tokens nor backend
+  credentials. Verification: AI Service
+  `go test ./...`, `go vet ./...`, and `go build ./...`; Edge Agent test/vet/build; frontend
+  typecheck and workflow-definition tests all pass. **Not yet production-complete or deployed:**
+  direct WebRTC signaling and live two-camera verification remain. A native C++ DeepStream 6.3
+  runtime and YOLOv8 output parser now exist under `edge-agent/deepstream-runtime`: per-camera
+  NVMM decode feeds one `nvstreammux` batch, then `nvinfer`, NvDCF `nvtracker`, and a metadata probe
+  implementing normalized bottom-center point-in-polygon with outside-to-inside state keyed by
+  `(source_id, track_id, zone_id)`. Native compilation is not locally verified because this Windows
+  development host has neither CMake/C++ nor DeepStream headers; it must be compiled on the target.
+  The target Jetson is compatible (JetPack 5.1.2/TensorRT 8.5.2) but DeepStream 6.3 itself is not
+  installed yet.
+
+- **DeepStream control/data-plane foundation deployed to the real Traffic Stop environment.** The
+  target Jetson now runs DeepStream 6.3 on JetPack 5.1.2, the native multi-camera runtime and YOLO
+  parser were compiled on-device and installed under `/usr/local`, and Edge Agent v1.1.0 is active
+  with the immutable runtime fingerprint configured through a systemd drop-in. Live checks confirm
+  both `cam1` and `cam2` reachable, successful post-upgrade heartbeat, zero Edge warnings, and an
+  empty/healthy event spool. AI Service `0.1.3` and Frontend `0.1.9` are deployed with restart count
+  zero/healthy gateway responses; the frontend now exposes an explicit Workflow Runtime selector so
+  legacy Python drafts can be migrated deliberately while new drafts default to DeepStream. Native
+  build/link/smoke checks passed on the Jetson (including parser export and clean stdout event
+  channel). **Remaining live proof:** select DeepStream on the Traffic Stop draft, bind its camera
+  nodes/zones and an ONNX-backed model, publish/deploy, then observe TensorRT engine generation and
+  real outside-to-inside vehicle events. Direct WebRTC streaming remains a later increment.
+
+- **Workflow deployment UX collapsed into a two-step Review & Deploy flow and released.** Frontend
+  `0.1.11` now validates the current editor definition, saves a dirty draft, publishes only when the
+  current definition differs from the latest immutable version, and pins the dialog to that latest
+  version automatically; the user only selects the Edge/camera bindings and confirms Deploy. This
+  also fixes the publish contract regression where frontend omitted required `definition_json`.
+  AI Service `0.1.4` makes repeated deployment of the same `(Edge, Workflow version)` idempotent by
+  updating bindings and bumping the desired revision instead of surfacing a database uniqueness
+  error as HTTP 500. Verification: frontend typecheck/scoped lint/definition tests and production
+  build pass; AI Service test/vet/build pass; both immutable images deployed healthy.
+
 - **Fixed: testing a model on the Model Testing tab was writing detections into the dataset as
   real annotations.** Root cause: there is a single `predict` job type shared between the genuine
   "Auto-Label Dataset" feature (`DatasetsTab.tsx`/`LabelingTab.tsx`) and the Model Testing tab's

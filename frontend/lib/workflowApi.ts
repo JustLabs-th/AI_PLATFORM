@@ -24,6 +24,8 @@ export interface WorkflowEvent {
   workflow_version_id: string;
   deployment_id: string;
   edge_id: string;
+  edge_key: string;
+  edge_name: string;
   schema_version: number;
   persistence_mode: 'none' | 'full_payload' | 'aggregate_only';
   source: { node_id: string; tool_key: string; camera_id?: string };
@@ -31,6 +33,7 @@ export interface WorkflowEvent {
   payload?: WorkflowJson;
 }
 export interface WorkflowEventPage { data: WorkflowEvent[]; total: number; limit: number; offset: number }
+export interface EventEvidence { id: string; event_id: string; kind: 'snapshot' | 'object_crop' | 'video'; status: 'processing' | 'ready' | 'failed'; content_type: string; size_bytes: number; created_at: string; url?: string }
 export interface EventField { name: string; type: string; required: boolean }
 export interface EventCatalogEntry {
   event_type: string;
@@ -103,9 +106,9 @@ export const workflowApi = {
     request<{ code: string }>(`${workflow(projectKey, workflowKey)}/quick-setup/generate-code`, {
       method: 'POST', body: { zones, extra_logic: extraLogic },
     }),
-  publish: (projectKey: string, workflowKey: string, changeNote = '') =>
+  publish: (projectKey: string, workflowKey: string, definition: WorkflowJson, changeNote = '') =>
     request<WorkflowVersion>(`${workflow(projectKey, workflowKey)}/versions`, {
-      method: 'POST', body: { change_note: changeNote },
+	  method: 'POST', body: { definition_json: definition, change_note: changeNote },
     }),
   listVersions: (projectKey: string, workflowKey: string) =>
     request<WorkflowVersion[]>(`${workflow(projectKey, workflowKey)}/versions`),
@@ -168,9 +171,11 @@ export const workflowApi = {
     request<ProjectModelVersion[]>(`${project(projectKey)}/models`),
   getEdge: (projectKey: string, edgeKey: string) =>
     request<WorkflowEdge>(`${project(projectKey)}/edges/${encodeURIComponent(edgeKey)}`),
-  listEvents: (projectKey: string, options: { eventType?: string; limit?: number; offset?: number } = {}) => {
+  listEvents: (projectKey: string, options: { eventType?: string; cameraKey?: string; edgeKey?: string; limit?: number; offset?: number } = {}) => {
     const params = new URLSearchParams();
     if (options.eventType) params.set('event_type', options.eventType);
+    if (options.cameraKey) params.set('camera_key', options.cameraKey);
+    if (options.edgeKey) params.set('edge_key', options.edgeKey);
     if (options.limit) params.set('limit', String(options.limit));
     if (options.offset) params.set('offset', String(options.offset));
     const query = params.toString();
@@ -178,6 +183,9 @@ export const workflowApi = {
   },
   getEventCatalog: (projectKey: string) =>
     request<EventCatalogEntry[]>(`${project(projectKey)}/events/catalog`),
+  listEventEvidence: (projectKey: string, eventId: string) =>
+    request<EventEvidence[] | null>(`${project(projectKey)}/events/${encodeURIComponent(eventId)}/evidence`)
+      .then((items) => Array.isArray(items) ? items : []),
   getEventCatalogFields: (projectKey: string, eventType: string, schemaVersion = 1) =>
     request<{ fields: EventField[] }>(
       `${project(projectKey)}/events/catalog/${encodeURIComponent(eventType)}/fields?schema_version=${schemaVersion}`,

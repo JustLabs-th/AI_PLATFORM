@@ -70,7 +70,7 @@ export const CameraToolProperties: React.FC<ToolPropertyEditorProps> = ({
 
   useEffect(() => {
     if (liveCameraId) void startLive(liveCameraId);
-    else stopLive('idle');
+    else void stopLive('idle');
     // startLive/stopLive intentionally excluded — they're stable across a
     // given projectKey (see useCameraLivePreview) and including them would
     // re-run this effect on every render of the hook's own internal state.
@@ -420,9 +420,12 @@ export const CameraToolProperties: React.FC<ToolPropertyEditorProps> = ({
                     onClick={(e) => handleCanvasClick(idx, e)}
                     sx={{
                       position: 'relative',
-                      width: '100%',
-                      aspectRatio: '16/9',
-                      maxHeight: 240,
+                      // Let a real frame establish the canvas's intrinsic aspect
+                      // ratio. It stays at its natural size when space permits and
+                      // scales down uniformly on narrower responsive layouts.
+                      width: frameUrl ? 'fit-content' : '100%',
+                      maxWidth: '100%',
+                      aspectRatio: frameUrl ? 'auto' : '16/9',
                       bgcolor: '#0f172a',
                       borderRadius: 1,
                       overflow: 'hidden',
@@ -442,11 +445,10 @@ export const CameraToolProperties: React.FC<ToolPropertyEditorProps> = ({
                         src={frameUrl}
                         alt="Live camera frame"
                         sx={{
-                          position: 'absolute',
-                          inset: 0,
-                          width: '100%',
-                          height: '100%',
-                          objectFit: 'cover',
+                          display: 'block',
+                          width: 'auto',
+                          height: 'auto',
+                          maxWidth: '100%',
                         }}
                       />
                     ) : (

@@ -1,6 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseWorkflowDefinition, toApiWorkflowDefinition } from './definition';
+import { generateQuickSetupCode, parseWorkflowDefinition, toApiWorkflowDefinition } from './definition';
+
+test('generated hybrid workflow filters DeepStream zone-entry metadata', () => {
+  const code = generateQuickSetupCode({
+    cameraKey: 'camera-1',
+    modelKey: 'model-1',
+    eventKey: 'event-1',
+    cameraConfig: { zones: [{ name: 'Stop Zone' }] },
+  });
+  assert.match(code, /def main\(event\):/);
+  assert.match(code, /event\.camera_key != "camera-1"/);
+  assert.match(code, /event\.zone_name != "Stop Zone"/);
+  assert.match(code, /event\.transition != "entered"/);
+  assert.match(code, /event_type="motortruck_entered_zone"/);
+  assert.doesNotMatch(code, /camera\.capture|model\.predict|while True/);
+});
 
 test('parseWorkflowDefinition does not generate a nodeKey already used by an existing node', () => {
   const parsed = parseWorkflowDefinition({
@@ -27,7 +42,7 @@ test('parseWorkflowDefinition does not generate a nodeKey already used by an exi
     ],
     edges: [],
     code_blocks: [],
-    runtime: { python_version: '3.12', packages: [] },
+    runtime: { backend: 'python', python_version: '3.12', packages: [] },
   });
 
   const keys = parsed.nodes.map((node) => node.data.nodeKey).filter(Boolean);
@@ -54,7 +69,7 @@ test('parseWorkflowDefinition repairs duplicate existing nodeKeys after preservi
     ],
     edges: [],
     code_blocks: [],
-    runtime: { python_version: '3.12', packages: [] },
+    runtime: { backend: 'python', python_version: '3.12', packages: [] },
   });
 
   const keys = parsed.nodes.map((node) => node.data.nodeKey).filter(Boolean);
@@ -86,7 +101,7 @@ test('toApiWorkflowDefinition serializes the editor graph to the runtime contrac
     ],
     edges: [{ id: 'edge-1', source: 'main', target: 'camera-node' }],
     code_blocks: [{ id: 'block-1', name: 'Main', code: 'print("ok")' }],
-    runtime: { python_version: '3.12', packages: [] },
+    runtime: { backend: 'python', python_version: '3.12', packages: [] },
   });
 
   assert.equal(api.main_node_id, 'main');

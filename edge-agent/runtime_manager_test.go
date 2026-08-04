@@ -63,9 +63,9 @@ func TestResolveIndexURL_EmptyWhenNeitherConfigured(t *testing.T) {
 func TestIndexURLHost(t *testing.T) {
 	cases := map[string]string{
 		"https://192.168.89.15/api/ai/v1/pip/simple/": "192.168.89.15",
-		"http://ai-service.local:8080/v1/pip/simple/":  "ai-service.local:8080",
-		"not a url \x7f":                                "",
-		"":                                              "",
+		"http://ai-service.local:8080/v1/pip/simple/": "ai-service.local:8080",
+		"not a url \x7f": "",
+		"":               "",
 	}
 	for input, want := range cases {
 		if got := indexURLHost(input); got != want {
@@ -86,9 +86,9 @@ func TestCountLockPackages(t *testing.T) {
 
 func TestPipCollectingRe(t *testing.T) {
 	cases := map[string]string{
-		"Collecting numpy==2.4.1":                    "numpy==2.4.1",
-		"Collecting opencv-python-headless (>=4.8)":  "opencv-python-headless",
-		"  Downloading numpy-2.4.1-cp312-none.whl":   "",
+		"Collecting numpy==2.4.1":                     "numpy==2.4.1",
+		"Collecting opencv-python-headless (>=4.8)":   "opencv-python-headless",
+		"  Downloading numpy-2.4.1-cp312-none.whl":    "",
 		"Using cached Pillow-10.0.0-py3-none-any.whl": "",
 	}
 	for line, want := range cases {

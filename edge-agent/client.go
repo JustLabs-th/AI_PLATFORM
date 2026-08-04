@@ -75,9 +75,14 @@ type HeartbeatRequest struct {
 	EdgeKey      string           `json:"edge_key"`
 	AppVersion   string           `json:"app_version"`
 	Platform     string           `json:"platform"`
+	Hostname     string           `json:"hostname"`
 	DeviceType   string           `json:"device_type"`
 	Cameras      []CameraStatus   `json:"cameras"`
 	Capabilities EdgeCapabilities `json:"capabilities"`
+	Resources    ResourceHealth   `json:"resources"`
+	Runtime      RuntimeHealth    `json:"runtime"`
+	ToolHealth   []ToolHealth     `json:"tool_health"`
+	Storage      StorageHealth    `json:"storage"`
 }
 
 type EdgeCapabilities struct {
@@ -291,14 +296,7 @@ func (c *Client) Register(cfg *Config) (string, error) {
 
 // Heartbeat calls POST /v1/edge/heartbeat using the edge API token.
 func (c *Client) Heartbeat(cfg *Config, cameras []CameraStatus) (*HeartbeatResponse, error) {
-	req := HeartbeatRequest{
-		EdgeKey:      cfg.EdgeKey,
-		AppVersion:   version,
-		Platform:     platform(),
-		DeviceType:   cfg.DeviceType,
-		Cameras:      cameras,
-		Capabilities: RuntimeCapabilities(),
-	}
+	req := productionHeartbeat(cfg, cameras)
 	var resp HeartbeatResponse
 	if err := c.post("/v1/edge/heartbeat", cfg.APIToken, req, &resp); err != nil {
 		return nil, err
@@ -516,10 +514,7 @@ func (c *Client) GetWorkflowVersion(cfg *Config, versionID string) (*WorkflowVer
 // deployed_revision to desired_revision) is not part of this increment —
 // see plan.md's Phase 7 "Next" list.
 func (c *Client) PostDeploymentStatus(cfg *Config, deploymentID, status, message, errMsg string, deployedRevision *int) error {
-	progress := 0
-	if status == "running" {
-		progress = 100
-	}
+	progress := map[string]int{"pending": 0, "deploying": 25, "building_runtime": 35, "downloading": 45, "installing": 65, "starting": 85, "running": 100, "deployed": 100, "failed": 100}[status]
 	body := map[string]any{"status": status, "progress": progress, "message": message, "error": errMsg}
 	if deployedRevision != nil {
 		body["deployed_revision"] = *deployedRevision
@@ -665,4 +660,33 @@ func (c *Client) postMultipart(path, bearerToken, fieldName, filename string, fi
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, errBody["error"])
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+func (c *Client) UploadEventEvidence(cfg *Config, eventID, kind, filename string, data []byte) error {
+	body := &bytes.Buffer{}
+	w := multipart.NewWriter(body)
+	_ = w.WriteField("kind", kind)
+	part, err := w.CreateFormFile("file", filename)
+	if err != nil {
+		return err
+	}
+	if _, err = part.Write(data); err != nil {
+		return err
+	}
+	_ = w.Close()
+	req, err := http.NewRequest(http.MethodPost, c.url("/v1/edge/events/"+eventID+"/evidence"), body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+cfg.APIToken)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("evidence upload HTTP %d", resp.StatusCode)
+	}
+	return nil
 }

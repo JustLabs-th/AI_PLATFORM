@@ -75,7 +75,7 @@ export default function WorkflowDeployDialog({
               <Alert severity="warning">Publish this automation before deploying it.</Alert>
             ) : (
               <>
-                <TextField select label="Automation version" value={versionId} onChange={(event) => onVersionChange(event.target.value)} required>
+				<TextField select disabled label="Latest version (prepared automatically)" value={versionId} onChange={(event) => onVersionChange(event.target.value)} required>
                   {versions.map((version) => (
                     <MenuItem key={version.id} value={version.id}>
                       Version {version.version_num}{version.runtime_hash ? ' · Runtime ready' : ''}
@@ -88,7 +88,7 @@ export default function WorkflowDeployDialog({
                   value={edgeId}
                   onChange={(event) => onEdgeChange(event.target.value)}
                   required
-                  helperText="This Edge will run the Python workflow process."
+				  helperText="This Edge will run the selected Workflow runtime."
                 >
                   {edges.map((edge) => (
                     <MenuItem key={edge.id} value={edge.id}>{edge.name} · {edge.status || 'unknown'}</MenuItem>

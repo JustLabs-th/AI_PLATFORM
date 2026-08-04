@@ -3,9 +3,9 @@
 import { AI_API_BASE, getAccessToken } from "@/lib/aiAuth";
 
 export type DeploymentStatusEvent =
-  | { type: "progress"; status: string; progress: number; message: string }
-  | { type: "complete"; status: string; progress: number }
-  | { type: "failed"; status: string; error: string };
+  | { type: "progress"; status: string; progress: number; message: string; timestamp?: string }
+  | { type: "complete"; status: string; progress: number; timestamp?: string }
+  | { type: "failed"; status: string; error: string; timestamp?: string };
 
 // Mirrors lib/jobProgressStream.ts's subscribeToJobProgress exactly, pointed
 // at the deployment status stream instead of the training job stream. Unlike
@@ -19,13 +19,20 @@ export function subscribeToDeploymentStatus(
 ): () => void {
   let socket: WebSocket | null = null;
   let cancelled = false;
+  let terminal = false;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryAttempt = 0;
 
-  void getAccessToken().then((token) => {
+  const connect = async () => {
+    const token = await getAccessToken();
     if (cancelled || !token) return;
     const base = AI_API_BASE.replace(/^https:/, "wss:").replace(/^http:/, "ws:");
     const url = `${base}/v1/deployments/${encodeURIComponent(deploymentId)}/stream?token=${encodeURIComponent(token)}`;
     socket = new WebSocket(url);
-    socket.onopen = () => onConnectionChange?.(true);
+    socket.onopen = () => {
+      retryAttempt = 0;
+      onConnectionChange?.(true);
+    };
     socket.onmessage = (message) => {
       try {
         const event = JSON.parse(String(message.data)) as DeploymentStatusEvent;
@@ -34,6 +41,8 @@ export function subscribeToDeploymentStatus(
           event.type === "complete" ||
           event.type === "failed"
         ) {
+          terminal = event.type === "failed" || event.type === "complete" ||
+            (event.type === "progress" && (event.status === "running" || event.status === "deployed"));
           onEvent(event);
         }
       } catch {
@@ -41,11 +50,20 @@ export function subscribeToDeploymentStatus(
       }
     };
     socket.onerror = () => onConnectionChange?.(false);
-    socket.onclose = () => onConnectionChange?.(false);
-  });
+    socket.onclose = () => {
+      onConnectionChange?.(false);
+      if (!cancelled && !terminal) {
+        const delay = Math.min(1000 * 2 ** retryAttempt++, 10000);
+        retryTimer = setTimeout(() => void connect(), delay);
+      }
+    };
+  };
+
+  void connect();
 
   return () => {
     cancelled = true;
+    if (retryTimer) clearTimeout(retryTimer);
     if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
     socket = null;
   };

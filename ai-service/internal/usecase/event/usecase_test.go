@@ -15,6 +15,13 @@ type fakeEventRepo struct {
 	clock    func() time.Time     // defaults to time.Now; overridable for purge tests
 }
 
+func (r *fakeEventRepo) UpsertEventEvidence(ctx context.Context, evidence *domain.EventEvidence) error {
+	return nil
+}
+func (r *fakeEventRepo) ListEventEvidence(ctx context.Context, eventID string) ([]domain.EventEvidence, error) {
+	return nil, nil
+}
+
 func (r *fakeEventRepo) InsertEvent(_ context.Context, event *domain.WorkflowEvent, expiry *time.Time) (bool, error) {
 	if _, exists := r.events[event.EventID]; exists {
 		return false, nil
@@ -52,7 +59,7 @@ func (r *fakeEventRepo) GetEvent(_ context.Context, id string) (*domain.Workflow
 	return r.events[id], nil
 }
 
-func (r *fakeEventRepo) ListEvents(context.Context, string, string, int, int) ([]domain.WorkflowEvent, int, error) {
+func (r *fakeEventRepo) ListEvents(context.Context, string, string, string, string, int, int) ([]domain.WorkflowEvent, int, error) {
 	return nil, 0, nil
 }
 

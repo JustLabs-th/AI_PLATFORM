@@ -8,6 +8,41 @@ import (
 	"testing"
 )
 
+func TestSyncDeploymentModelFormatDownloadsONNXForDeepStream(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/model.onnx" {
+			t.Fatalf("unexpected artifact requested: %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte("onnx-model"))
+	}))
+	defer server.Close()
+
+	cfg := &Config{RuntimeDir: t.TempDir()}
+	info := &ModelDownloadInfo{VersionNum: 4, DownloadURL: server.URL + "/model.pt", OnnxURL: server.URL + "/model.onnx"}
+	path, err := syncDeploymentModelFormat(cfg, "dep-1", "model-1", info, "onnx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Ext(path) != ".onnx" {
+		t.Fatalf("expected ONNX path, got %q", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "onnx-model" {
+		t.Fatalf("unexpected artifact content %q", data)
+	}
+}
+
+func TestSyncDeploymentModelFormatRequiresONNXURL(t *testing.T) {
+	cfg := &Config{RuntimeDir: t.TempDir()}
+	_, err := syncDeploymentModelFormat(cfg, "dep-1", "model-1", &ModelDownloadInfo{VersionNum: 1, DownloadURL: "https://example/model.pt"}, "onnx")
+	if err == nil {
+		t.Fatal("expected missing ONNX artifact to fail")
+	}
+}
+
 func TestSyncDeploymentModel_NilInfoIsNoop(t *testing.T) {
 	cfg := &Config{RuntimeDir: t.TempDir()}
 	path, err := syncDeploymentModel(cfg, "dep-1", "model-1", nil)

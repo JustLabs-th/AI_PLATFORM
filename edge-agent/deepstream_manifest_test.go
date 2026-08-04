@@ -1,0 +1,79 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func deepStreamDefinition() []byte {
+	return []byte(`{"schema_version":1,"nodes":[
+		{"id":"camera-node","type":"tool","data":{"toolType":"camera","tool_key":"camera-1","config":{"camera_key":"cam1","rtsp_url":"rtsp://secret@camera/stream","zones":[{"id":"entrance","name":"Entrance","polygon":[[0.1,0.2],[0.9,0.2],[0.8,0.9]]}]}}},
+		{"id":"model-node","type":"tool","data":{"toolType":"model","tool_key":"model-1","config":{"track":true,"confidence":0.6,"iou":0.4,"max_det":100}}},
+		{"id":"event-node","type":"tool","data":{"toolType":"event","tool_key":"event-1","config":{"event_type":"traffic.vehicle_entered_zone","schema_version":1,"persistence_mode":"full_payload"}}}
+	]}`)
+}
+
+func TestCompileDeepStreamManifestProducesNonSecretContract(t *testing.T) {
+	d := DeploymentDTO{ID: "deployment-1", ProjectID: "project-1", WorkflowVersionID: "version-1", EdgeID: "edge-1"}
+	manifest, err := compileDeepStreamManifest(deepStreamDefinition(), d, map[string]string{"model-1": "/models/model-v1.pt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Sources) != 1 || manifest.Sources[0].CameraKey != "cam1" || manifest.Inference.Precision != "fp16" || manifest.Event.EventType != "traffic.vehicle_entered_zone" {
+		t.Fatalf("unexpected manifest: %+v", manifest)
+	}
+	if manifest.Inference.EnginePath != "/models/model-v1.batch1.fp16.engine" {
+		t.Fatalf("unexpected engine path %q", manifest.Inference.EnginePath)
+	}
+	encoded, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "rtsp://") || strings.Contains(string(encoded), "secret") {
+		t.Fatalf("manifest leaked camera credentials: %s", encoded)
+	}
+}
+
+func TestCompileDeepStreamManifestSupportsMultipleCameras(t *testing.T) {
+	var definition map[string]any
+	if err := json.Unmarshal(deepStreamDefinition(), &definition); err != nil {
+		t.Fatal(err)
+	}
+	nodes := definition["nodes"].([]any)
+	var secondCamera map[string]any
+	if err := json.Unmarshal([]byte(`{"id":"camera-node-2","type":"tool","data":{"toolType":"camera","tool_key":"camera-2","config":{"camera_key":"cam2","zones":[{"id":"exit","name":"Exit","polygon":[[0.2,0.2],[0.8,0.2],[0.5,0.8]]}]}}}`), &secondCamera); err != nil {
+		t.Fatal(err)
+	}
+	definition["nodes"] = append(nodes, secondCamera)
+	encoded, err := json.Marshal(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := compileDeepStreamManifest(encoded, DeploymentDTO{}, map[string]string{"model-1": "/models/model-v1.pt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Sources) != 2 || manifest.Sources[0].SourceID != 0 || manifest.Sources[1].SourceID != 1 || manifest.Sources[1].CameraKey != "cam2" {
+		t.Fatalf("unexpected sources: %+v", manifest.Sources)
+	}
+}
+
+func TestCompileDeepStreamManifestRejectsONNXAndTrackingDisabled(t *testing.T) {
+	d := DeploymentDTO{ID: "deployment-1"}
+	if _, err := compileDeepStreamManifest(deepStreamDefinition(), d, map[string]string{"model-1": "/models/model-v1.onnx"}); err == nil || !strings.Contains(err.Error(), "PyTorch") {
+		t.Fatalf("expected PyTorch error, got %v", err)
+	}
+	definition := strings.Replace(string(deepStreamDefinition()), `"track":true`, `"track":false`, 1)
+	if _, err := compileDeepStreamManifest([]byte(definition), d, map[string]string{"model-1": "/models/model-v1.pt"}); err == nil || !strings.Contains(err.Error(), "tracking") {
+		t.Fatalf("expected tracking error, got %v", err)
+	}
+}
+
+func TestCompileDeepStreamManifestRejectsInvalidZone(t *testing.T) {
+	definition := strings.Replace(string(deepStreamDefinition()), `[[0.1,0.2],[0.9,0.2],[0.8,0.9]]`, `[[0.1,0.2],[1.2,0.2]]`, 1)
+	_, err := compileDeepStreamManifest([]byte(definition), DeploymentDTO{}, map[string]string{"model-1": "/models/model-v1.pt"})
+	if err == nil {
+		t.Fatal("expected invalid zone to fail")
+	}
+}

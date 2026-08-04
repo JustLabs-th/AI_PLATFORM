@@ -14,6 +14,21 @@ func testAllowlist() map[string]bool {
 	}
 }
 
+func TestResolveRuntime_DeepStreamSkipsPythonPackages(t *testing.T) {
+	definition := []byte(`{
+		"schema_version": 1,
+		"runtime": {"backend": "deepstream", "packages": [{"name": "ultralytics", "version": "8.3.0"}]},
+		"nodes": [{"id": "model1", "type": "model", "data": {"tool_key": "model-1"}}]
+	}`)
+	result := ResolveRuntime(definition, testAllowlist())
+	if !result.Valid {
+		t.Fatalf("expected DeepStream runtime resolution to be valid: %#v", result.Conflicts)
+	}
+	if len(result.Packages) != 0 {
+		t.Fatalf("expected DeepStream to skip Python packages, got: %#v", result.Packages)
+	}
+}
+
 // Regression: the real Workflow editor never creates a "tool_binding" edge
 // from a tool node to the main node — nodes are referenced purely by
 // tool_key inside the Python code text, with no graph-edge gating at

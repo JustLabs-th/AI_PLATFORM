@@ -73,7 +73,7 @@ type ProjectRepository interface {
 type EventRepository interface {
 	InsertEvent(ctx context.Context, event *domain.WorkflowEvent, expiresAt *time.Time) (created bool, err error)
 	GetEvent(ctx context.Context, eventID string) (*domain.WorkflowEvent, error)
-	ListEvents(ctx context.Context, projectID, eventType string, limit, offset int) ([]domain.WorkflowEvent, int, error)
+	ListEvents(ctx context.Context, projectID, eventType, cameraKey, edgeKey string, limit, offset int) ([]domain.WorkflowEvent, int, error)
 	// ListEventTypeSummaries powers the schema catalog: one row per distinct
 	// (event_type, schema_version, workflow_version_id) that has actually
 	// been ingested for the project.
@@ -82,6 +82,8 @@ type EventRepository interface {
 	// expires_at has passed. Events with a nil expires_at (none-mode,
 	// never persisted a payload) are never touched.
 	PurgeExpiredEvents(ctx context.Context) (int64, error)
+	UpsertEventEvidence(ctx context.Context, evidence *domain.EventEvidence) error
+	ListEventEvidence(ctx context.Context, eventID string) ([]domain.EventEvidence, error)
 }
 
 // EdgeRepository handles edge nodes and cameras.
@@ -93,7 +95,7 @@ type EdgeRepository interface {
 	ListEdges(ctx context.Context, projectID string) ([]domain.Edge, error)
 	ListAllEdges(ctx context.Context, limit int) ([]domain.Edge, error)
 	ListAllEdgesWithDetails(ctx context.Context, limit int) ([]domain.EdgeWithCameras, error)
-	UpdateEdgeHeartbeat(ctx context.Context, id string, meta []byte, ip string) error
+	UpdateEdgeHeartbeat(ctx context.Context, id string, meta []byte, ip, platform, appVersion, deviceType string) error
 	UpdateEdgeStatus(ctx context.Context, id, status string) error
 	UpdateEdgeToken(ctx context.Context, id, tokenHash string) error
 	DeleteEdge(ctx context.Context, id string) error

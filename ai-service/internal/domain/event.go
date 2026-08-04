@@ -48,11 +48,25 @@ type WorkflowEvent struct {
 	WorkflowVersionID string          `db:"workflow_version_id" json:"workflow_version_id"`
 	DeploymentID      string          `db:"deployment_id" json:"deployment_id"`
 	EdgeID            string          `db:"edge_id" json:"edge_id"`
+	EdgeKey           string          `db:"edge_key" json:"edge_key"`
+	EdgeName          string          `db:"edge_name" json:"edge_name"`
 	SchemaVersion     int             `db:"schema_version" json:"schema_version"`
 	PersistenceMode   string          `db:"persistence_mode" json:"persistence_mode"`
 	Source            json.RawMessage `db:"source" json:"source"`
 	Trace             json.RawMessage `db:"trace" json:"trace"`
 	Payload           NullableJSON    `db:"payload" json:"payload,omitempty"`
+}
+
+type EventEvidence struct {
+	ID          string    `db:"id" json:"id"`
+	EventID     string    `db:"event_id" json:"event_id"`
+	Kind        string    `db:"kind" json:"kind"`
+	Status      string    `db:"status" json:"status"`
+	StorageKey  string    `db:"storage_key" json:"-"`
+	ContentType string    `db:"content_type" json:"content_type"`
+	SizeBytes   int64     `db:"size_bytes" json:"size_bytes"`
+	CreatedAt   time.Time `db:"created_at" json:"created_at"`
+	URL         string    `json:"url,omitempty"`
 }
 
 // NullableJSON is a json.RawMessage that scans a SQL NULL column as nil
@@ -62,6 +76,19 @@ type WorkflowEvent struct {
 // payload (see PersistenceMode), so this is the expected, common case, not
 // an edge case.
 type NullableJSON json.RawMessage
+
+// MarshalJSON preserves the database JSON payload as a JSON value. Without
+// this method, encoding/json sees the defined []byte type and emits Base64,
+// making Event API payloads unreadable to the frontend.
+func (n NullableJSON) MarshalJSON() ([]byte, error) {
+	if len(n) == 0 {
+		return []byte("null"), nil
+	}
+	if !json.Valid(n) {
+		return nil, fmt.Errorf("NullableJSON: invalid JSON payload")
+	}
+	return append([]byte(nil), n...), nil
+}
 
 func (n *NullableJSON) Scan(src any) error {
 	if src == nil {

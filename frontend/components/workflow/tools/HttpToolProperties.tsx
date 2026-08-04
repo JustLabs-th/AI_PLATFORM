@@ -46,6 +46,13 @@ export const HttpToolProperties: React.FC<ToolPropertyEditorProps> = ({
         error={Boolean(safeErrors.timeout_seconds)}
         helperText="Request timeout limit"
       />
+      <TextField size="small" label="Health check path" value={safeConfig.health_check_path || ''}
+        onChange={(e) => setField('health_check_path', e.target.value)} placeholder="/health"
+        helperText="Optional background check performed by the Edge; leave empty to use passive request health only." />
+      <TextField size="small" label="Health interval (seconds)" type="number"
+        value={safeConfig.health_check_interval_sec ?? 30}
+        onChange={(e) => setField('health_check_interval_sec', Math.max(5, Number(e.target.value) || 30))}
+        inputProps={{ min: 5, max: 300 }} />
 
       <SecretBindingInput
         label="Authorization Header / Bearer Token"

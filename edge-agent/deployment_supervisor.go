@@ -266,6 +266,19 @@ func (s *DeploymentSupervisor) reconcile(ctx context.Context, client *Client, ru
 		}
 	}
 
+	// Do not begin a replacement while an old runtime is still releasing
+	// DeepStream/CUDA memory. This is especially important on 8 GB Jetsons:
+	// TensorRT export otherwise overlaps the old runtime and can be OOM-killed.
+	s.mu.Lock()
+	hasStoppingRuntime := false
+	for _, proc := range s.procs {
+		if proc.stopping || proc.upgrading {
+			hasStoppingRuntime = true
+			break
+		}
+	}
+	s.mu.Unlock()
+
 	// Start anything desired-to-run that isn't already tracked, or whose
 	// backoff window has elapsed after a prior crash. The new entry is
 	// registered in s.procs HERE, synchronously, before the goroutine
@@ -278,6 +291,9 @@ func (s *DeploymentSupervisor) reconcile(ctx context.Context, client *Client, ru
 	// s.procs[d.ID] = entry line, making that ID look untracked and
 	// triggering a second, duplicate launch for the same deployment.
 	for _, d := range desired {
+		if hasStoppingRuntime {
+			break
+		}
 		s.mu.Lock()
 		p, alive := s.procs[d.ID]
 		if !retryEligible(d.Status, alive) {
@@ -353,6 +369,13 @@ func (s *DeploymentSupervisor) stopDeployment(id string) {
 		if p.cancel != nil {
 			p.cancel()
 		}
+		// A failed launch retained only for retry backoff has no child process
+		// whose Wait path can remove it. Retiring that deployment must remove
+		// the entry now, otherwise hasStoppingRuntime remains true forever and
+		// blocks every newer pending deployment on this Edge.
+		if p.status == "failed" || !p.backoffAt.IsZero() {
+			delete(s.procs, id)
+		}
 	}
 	s.mu.Unlock()
 }
@@ -400,19 +423,26 @@ func (s *DeploymentSupervisor) startDeployment(parentCtx context.Context, client
 		fail("version_fetch_failed", err.Error())
 		return
 	}
-
-	spec, err := translateRuntimeLock(version)
+	backend, err := workflowExecutionBackend(version.DefinitionJSON)
 	if err != nil {
-		fail("invalid_runtime_lock", err.Error())
+		fail("invalid_execution_backend", err.Error())
 		return
 	}
 
-	report("deploying", "preparing Python runtime", "", nil)
-	if err := runtimeMgr.Prepare(procCtx, spec, func(p RuntimeProgress) {
-		report("deploying", p.Message, "", nil)
-	}); err != nil {
-		fail("runtime_prepare_failed", err.Error())
-		return
+	if backend == "python" {
+		spec, err := translateRuntimeLock(version)
+		if err != nil {
+			fail("invalid_runtime_lock", err.Error())
+			return
+		}
+
+		report("deploying", "preparing Python runtime", "", nil)
+		if err := runtimeMgr.Prepare(procCtx, spec, func(p RuntimeProgress) {
+			report("deploying", p.Message, "", nil)
+		}); err != nil {
+			fail("runtime_prepare_failed", err.Error())
+			return
+		}
 	}
 	// Each Model node picks its own model version directly in its node
 	// config (empty = this project's latest trained version, resolved
@@ -431,7 +461,8 @@ func (s *DeploymentSupervisor) startDeployment(parentCtx context.Context, client
 			fail("model_download_failed", err.Error())
 			return
 		}
-		path, err := syncDeploymentModel(cfg, d.ID, nodeKey, modelInfo)
+		modelFormat := "pytorch"
+		path, err := syncDeploymentModelFormat(cfg, d.ID, nodeKey, modelInfo, modelFormat)
 		if err != nil {
 			fail("model_download_failed", err.Error())
 			return
@@ -444,6 +475,32 @@ func (s *DeploymentSupervisor) startDeployment(parentCtx context.Context, client
 	definitionJSON, err := mergeConfigOverrides(version.DefinitionJSON, d.ConfigOverrides)
 	if err != nil {
 		fail("invalid_config_overrides", err.Error())
+		return
+	}
+	if backend == "deepstream" {
+		report("deploying", "preparing DeepStream deployment", "", nil)
+		logBatcher := newDeploymentLogBatcher(func(lines string) {
+			report("deploying", lines, "", nil)
+		})
+		engineRunner := commandUltralyticsRunner(cfg.EngineBuilderPython, logBatcher.Add)
+		plan, err := prepareDeepStreamLaunch(procCtx, cfg, d, definitionJSON, modelPaths, func(ctx context.Context, spec UltralyticsEngineSpec) error {
+			// ensureUltralyticsEngine invokes the runner only on a cache miss.
+			// Reporting from here keeps logic-only deployments honest: a cache
+			// hit never claims to be rebuilding TensorRT.
+			report("deploying", "building TensorRT engine", "", nil)
+			return engineRunner(ctx, spec)
+		})
+		logBatcher.Close()
+		if err != nil {
+			fail("deepstream_prepare_failed", err.Error())
+			return
+		}
+		s.launchDeepStreamAndSupervise(procCtx, client, runtimeMgr, cfg, d, entry, plan, d.DesiredRevision)
+		return
+	}
+	definitionJSON, err = injectEdgeCameraURLs(definitionJSON, d.EdgeID, cfg.Cameras)
+	if err != nil {
+		fail("camera_binding_failed", err.Error())
 		return
 	}
 	definitionJSON, err = injectModelKeysIfUnset(definitionJSON, modelPaths)
@@ -632,6 +689,125 @@ func (s *DeploymentSupervisor) launchAndSupervise(procCtx context.Context, clien
 	delete(s.procs, d.ID)
 	s.mu.Unlock()
 	_ = client.PostDeploymentStatus(cfg, d.ID, "stopped", "process exited normally", "", nil)
+}
+
+// launchDeepStreamAndSupervise runs the native DeepStream runtime with a
+// non-secret manifest. Camera URLs exist only in the child environment and
+// are never included in command arguments or supervisor logs.
+func (s *DeploymentSupervisor) launchDeepStreamAndSupervise(procCtx context.Context, client *Client, runtimeMgr *RuntimeManager, cfg *Config, d DeploymentDTO, entry *deploymentProc, plan deepStreamLaunchPlan, revision int) {
+	report := func(status, message, errMsg string, deployedRevision *int) {
+		s.mu.Lock()
+		if e, ok := s.procs[d.ID]; ok {
+			e.status = status
+			if errMsg != "" {
+				e.lastErr = errMsg
+			}
+			if status == "running" && deployedRevision != nil {
+				e.runningRevision = *deployedRevision
+			}
+		}
+		s.mu.Unlock()
+		_ = client.PostDeploymentStatus(cfg, d.ID, status, message, errMsg, deployedRevision)
+	}
+
+	report("starting", "launching Python metadata logic", "", nil)
+	metadataFilter, err := startPythonMetadataFilter(
+		procCtx, cfg.PythonExecutable, filepath.Dir(plan.ManifestPath), filepath.Join(cfg.RuntimeDir, "tool-health"), plan.PythonSource,
+	)
+	if err != nil {
+		report("failed", "", err.Error(), nil)
+		s.scheduleRestartOrDrop(d.ID, entry)
+		return
+	}
+	defer metadataFilter.close()
+
+	report("starting", "launching DeepStream runtime", "", nil)
+	cmd := exec.CommandContext(procCtx, plan.Executable, "--manifest", plan.ManifestPath)
+	cmd.Dir = filepath.Dir(plan.ManifestPath)
+	cmd.Env = append(os.Environ(), plan.Environment...)
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		report("failed", "", err.Error(), nil)
+		s.scheduleRestartOrDrop(d.ID, entry)
+		return
+	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		report("failed", "", err.Error(), nil)
+		s.scheduleRestartOrDrop(d.ID, entry)
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		report("failed", "", err.Error(), nil)
+		s.scheduleRestartOrDrop(d.ID, entry)
+		return
+	}
+	log.Printf("[deployment] %s: DeepStream process started (pid %d, revision %d)", d.ID, cmd.Process.Pid, revision)
+	reportedRevision := revision
+	report("running", "", "", &reportedRevision)
+
+	stderrTail := &tailBuffer{limit: deploymentStderrTailKB << 10}
+	go func() { _, _ = io.Copy(stderrTail, stderrPipe) }()
+	eventErr := make(chan error, 1)
+	go func() {
+		err := ingestDeepStreamEvents(stdoutPipe, cfg, d, plan.Manifest, metadataFilter)
+		eventErr <- err
+		if err != nil && cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	}()
+	memCtx, stopMemCheck := context.WithCancel(procCtx)
+	defer stopMemCheck()
+	go enforceMemoryLimit(memCtx, cmd.Process.Pid, cfg.DeploymentMemoryLimitMB, func(usedMB int) {
+		log.Printf("[deployment] %s: memory limit exceeded (%dMB > %dMB) — killing", d.ID, usedMB, cfg.DeploymentMemoryLimitMB)
+		s.mu.Lock()
+		entry.killedForMemory = true
+		entry.memoryUsedMB = usedMB
+		s.mu.Unlock()
+		_ = cmd.Process.Kill()
+	})
+
+	waitErr := cmd.Wait()
+	if streamErr := <-eventErr; streamErr != nil {
+		waitErr = fmt.Errorf("DeepStream event stream failed: %w", streamErr)
+	}
+	s.mu.Lock()
+	intentional := entry.stopping
+	upgrading := entry.upgrading
+	killedForMemory := entry.killedForMemory
+	memoryUsedMB := entry.memoryUsedMB
+	entry.killedForMemory = false
+	s.mu.Unlock()
+	if upgrading {
+		s.mu.Lock()
+		entry.upgrading = false
+		entry.status = "stopped"
+		entry.backoffAt = time.Now().Add(-time.Second)
+		s.mu.Unlock()
+		return
+	}
+	if intentional {
+		s.mu.Lock()
+		delete(s.procs, d.ID)
+		s.mu.Unlock()
+		_ = client.PostDeploymentStatus(cfg, d.ID, "stopped", "", "", nil)
+		return
+	}
+	if waitErr != nil {
+		message := sanitizeExitError(waitErr, stderrTail.String())
+		if killedForMemory {
+			message = fmt.Sprintf("killed: exceeded memory limit (%dMB > %dMB)", memoryUsedMB, cfg.DeploymentMemoryLimitMB)
+		}
+		log.Printf("[deployment] %s: DeepStream process exited unexpectedly: %s", d.ID, message)
+		_ = client.PostDeploymentStatus(cfg, d.ID, "failed", "", message, nil)
+		entry.lastErr = message
+		s.scheduleRestartOrRollback(procCtx, client, runtimeMgr, cfg, d, entry, revision)
+		return
+	}
+	s.mu.Lock()
+	delete(s.procs, d.ID)
+	s.mu.Unlock()
+	_ = client.PostDeploymentStatus(cfg, d.ID, "stopped", "DeepStream process exited normally", "", nil)
 }
 
 // pythonPathFor resolves the interpreter path for a workflow version's

@@ -234,7 +234,10 @@ def train_detect_job(
     onnx_path: Optional[Path] = None
     try:
         export_model = YOLO(str(best_pt))
-        exported = export_model.export(format="onnx", imgsz=img_size)
+        # DeepStream batches frames from every camera through one nvinfer
+        # instance. Keep the ONNX batch axis dynamic so the Jetson can build
+        # a device-specific TensorRT engine for the deployment's camera count.
+        exported = export_model.export(format="onnx", imgsz=img_size, dynamic=True)
         onnx_path = Path(str(exported))
         report(96, "ONNX export complete")
     except Exception as e:

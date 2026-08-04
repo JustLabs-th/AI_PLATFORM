@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 type Edge struct {
 	ID                string     `db:"id"                   json:"id"`
@@ -55,17 +58,24 @@ const (
 
 // HeartbeatPayload — body ที่ edge ส่งมาทุก 30 วินาที
 type HeartbeatPayload struct {
-	EdgeKey    string         `json:"edge_key"`
-	AppVersion string         `json:"app_version"`
-	Platform   string         `json:"platform"`
-	DeviceType string         `json:"device_type"`
-	Cameras    []CameraStatus `json:"cameras"`
+	EdgeKey      string          `json:"edge_key"`
+	AppVersion   string          `json:"app_version"`
+	Platform     string          `json:"platform"`
+	Hostname     string          `json:"hostname"`
+	DeviceType   string          `json:"device_type"`
+	Cameras      []CameraStatus  `json:"cameras"`
+	Capabilities json.RawMessage `json:"capabilities"`
+	Resources    json.RawMessage `json:"resources"`
+	Runtime      json.RawMessage `json:"runtime"`
+	ToolHealth   json.RawMessage `json:"tool_health"`
+	Storage      json.RawMessage `json:"storage"`
 }
 
 type CameraStatus struct {
-	CameraKey string `json:"camera_key"`
-	RtspURL   string `json:"rtsp_url"`
-	Status    string `json:"status"` // connected | degraded | no_signal
+	CameraKey   string     `json:"camera_key"`
+	Status      string     `json:"status"`
+	LatencyMS   float64    `json:"latency_ms,omitempty"`
+	LastFrameAt *time.Time `json:"last_frame_at,omitempty"`
 }
 
 // ModelDownloadInfo — ข้อมูลที่ส่งให้ edge เพื่อโหลด model

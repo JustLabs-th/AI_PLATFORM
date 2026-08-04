@@ -21,26 +21,40 @@ export function useCameraLivePreview(projectKey: string) {
   const abortRef = useRef<AbortController | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const objectUrlRef = useRef<string | null>(null);
+  const stopPromiseRef = useRef<Promise<void>>(Promise.resolve());
+  const startGenerationRef = useRef(0);
 
   // Revoke the current preview object URL and abort any in-flight frame
   // fetch — called on Stop, camera change, and unmount so we never leak a
   // blob: URL or leave a long-poll connection open past the caller's
   // lifetime.
-  const stopLive = useCallback((next: CameraLivePreviewState) => {
+  const cleanupSession = useCallback(async (next: CameraLivePreviewState) => {
     abortRef.current?.abort();
     abortRef.current = null;
     const id = sessionIdRef.current;
     sessionIdRef.current = null;
-    if (id) void cameraCaptureApi.stopLiveSession(projectKey, id).catch(() => { /* best-effort */ });
+    if (id) {
+      // Serialize session teardown. The Edge allows one live session at a
+      // time, so a replacement POST must not race the previous DELETE.
+      stopPromiseRef.current = stopPromiseRef.current
+        .then(() => cameraCaptureApi.stopLiveSession(projectKey, id))
+        .catch(() => { /* best-effort: expiry remains the server fallback */ });
+    }
     if (objectUrlRef.current) {
       URL.revokeObjectURL(objectUrlRef.current);
       objectUrlRef.current = null;
     }
     setFrameUrl('');
     setPreviewState(next);
+    await stopPromiseRef.current;
   }, [projectKey]);
 
-  useEffect(() => () => stopLive('idle'), [stopLive]);
+  const stopLive = useCallback(async (next: CameraLivePreviewState) => {
+    startGenerationRef.current += 1;
+    await cleanupSession(next);
+  }, [cleanupSession]);
+
+  useEffect(() => () => { void stopLive('idle'); }, [stopLive]);
 
   const pollFrames = useCallback(async (sessionId: string, controller: AbortController) => {
     let afterSeq = 0;
@@ -91,13 +105,25 @@ export function useCameraLivePreview(projectKey: string) {
 
   const startLive = useCallback(async (cameraId: string) => {
     if (!cameraId || previewState === 'connecting' || previewState === 'live') return;
-    stopLive('idle');
+    const generation = ++startGenerationRef.current;
+    await cleanupSession('idle');
+    if (generation !== startGenerationRef.current) return;
     setPreviewState('connecting');
     setPreviewError('');
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const session = await cameraCaptureApi.createLiveSession(projectKey, cameraId);
+      let session: Awaited<ReturnType<typeof cameraCaptureApi.createLiveSession>>;
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          session = await cameraCaptureApi.createLiveSession(projectKey, cameraId);
+          break;
+        } catch (cause) {
+          const closingPreviousSession = cause instanceof CameraCaptureApiError && cause.status === 409;
+          if (!closingPreviousSession || attempt >= 2 || controller.signal.aborted) throw cause;
+          await wait(250 * (2 ** attempt));
+        }
+      }
       if (controller.signal.aborted) return;
       sessionIdRef.current = session.id;
       await pollFrames(session.id, controller);
@@ -110,7 +136,7 @@ export function useCameraLivePreview(projectKey: string) {
     // only to bail out of a redundant call, and including it would tear
     // down/recreate this callback (and any effect keyed on it) every frame.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectKey, pollFrames, stopLive]);
+  }, [projectKey, pollFrames, cleanupSession]);
 
   return { previewState, previewError, frameUrl, startLive, stopLive };
 }

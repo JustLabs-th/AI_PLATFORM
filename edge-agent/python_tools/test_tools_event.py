@@ -44,7 +44,10 @@ class EventToolTests(unittest.TestCase):
         self.assertEqual(record["envelope"]["event_id"], event_id)
         self.assertEqual(record["envelope"]["source"]["node_id"], "node-1")
         self.assertEqual(record["envelope"]["payload"]["confidence"], 0.91)
-        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        # Windows does not implement POSIX chmod permission bits; the Edge
+        # production target is Linux, where the 0600 assertion is meaningful.
+        if os.name != "nt":
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
 
     def test_emit_rejects_non_object_payload(self):
         with self.assertRaises(TypeError):

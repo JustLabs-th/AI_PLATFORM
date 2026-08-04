@@ -85,6 +85,17 @@ func (uc *UseCase) GetWorkflowByKey(ctx context.Context, projectID, workflowKey 
 	return w, nil
 }
 
+func (uc *UseCase) GetWorkflowByID(ctx context.Context, id string) (*domain.Workflow, error) {
+	w, err := uc.repo.GetWorkflowByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if w == nil {
+		return nil, ErrNotFound
+	}
+	return w, nil
+}
+
 func (uc *UseCase) ListWorkflows(ctx context.Context, projectID string) ([]domain.Workflow, error) {
 	return uc.repo.ListWorkflows(ctx, projectID)
 }
@@ -231,6 +242,17 @@ func (uc *UseCase) ListDeploymentIDsByEdgeAndRuntime(ctx context.Context, edgeID
 
 func (uc *UseCase) GetWorkflowVersion(ctx context.Context, workflowID string, versionNum int) (*domain.WorkflowVersion, error) {
 	v, err := uc.repo.GetWorkflowVersion(ctx, workflowID, versionNum)
+	if err != nil {
+		return nil, err
+	}
+	if v == nil {
+		return nil, ErrNotFound
+	}
+	return v, nil
+}
+
+func (uc *UseCase) GetWorkflowVersionByID(ctx context.Context, id string) (*domain.WorkflowVersion, error) {
+	v, err := uc.repo.GetWorkflowVersionByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}

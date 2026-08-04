@@ -156,14 +156,26 @@ func (uc *UseCase) RunRetentionSweeper(ctx context.Context, interval time.Durati
 	}
 }
 
-func (uc *UseCase) List(ctx context.Context, projectID, eventType string, limit, offset int) ([]domain.WorkflowEvent, int, error) {
+func (uc *UseCase) List(ctx context.Context, projectID, eventType, cameraKey, edgeKey string, limit, offset int) ([]domain.WorkflowEvent, int, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	if offset < 0 {
 		offset = 0
 	}
-	return uc.events.ListEvents(ctx, projectID, strings.TrimSpace(eventType), limit, offset)
+	return uc.events.ListEvents(ctx, projectID, strings.TrimSpace(eventType), strings.TrimSpace(cameraKey), strings.TrimSpace(edgeKey), limit, offset)
+}
+
+func (uc *UseCase) Get(ctx context.Context, eventID string) (*domain.WorkflowEvent, error) {
+	return uc.events.GetEvent(ctx, eventID)
+}
+
+func (uc *UseCase) SaveEvidence(ctx context.Context, evidence *domain.EventEvidence) error {
+	return uc.events.UpsertEventEvidence(ctx, evidence)
+}
+
+func (uc *UseCase) ListEvidence(ctx context.Context, eventID string) ([]domain.EventEvidence, error) {
+	return uc.events.ListEventEvidence(ctx, eventID)
 }
 
 type eventGraphNode struct {

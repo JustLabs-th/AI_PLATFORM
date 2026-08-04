@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -58,8 +59,16 @@ func (uc *UseCase) Heartbeat(ctx context.Context, tokenHash, ip string, payload 
 		return nil, ErrUnauthorized
 	}
 
-	meta := []byte(`{}`)
-	if err := uc.repo.UpdateEdgeHeartbeat(ctx, e.ID, meta, ip); err != nil {
+	meta, err := json.Marshal(map[string]any{
+		"hostname": payload.Hostname, "capabilities": payload.Capabilities,
+		"resources": payload.Resources, "runtime": payload.Runtime,
+		"tool_health": payload.ToolHealth, "storage": payload.Storage,
+		"cameras": payload.Cameras,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := uc.repo.UpdateEdgeHeartbeat(ctx, e.ID, meta, ip, payload.Platform, payload.AppVersion, payload.DeviceType); err != nil {
 		return nil, err
 	}
 	if err := uc.repo.UpdateEdgeStatus(ctx, e.ID, domain.EdgeStatusOnline); err != nil {
@@ -75,7 +84,7 @@ func (uc *UseCase) Heartbeat(ctx context.Context, tokenHash, ip string, payload 
 			newCam := &domain.Camera{
 				EdgeID:         e.ID,
 				CameraKey:      cs.CameraKey,
-				RtspURL:        cs.RtspURL,
+				RtspURL:        "",
 				Enabled:        true,
 				Status:         &cs.Status,
 				LastSeenAt:     &now,
@@ -85,8 +94,9 @@ func (uc *UseCase) Heartbeat(ctx context.Context, tokenHash, ip string, payload 
 		} else if cam != nil {
 			// Camera exists, update status, RTSP URL and last seen time
 			cam.Status = &cs.Status
-			cam.RtspURL = cs.RtspURL
-			cam.LastSeenAt = &now
+			if cs.Status == "connected" || cs.Status == "streaming" {
+				cam.LastSeenAt = &now
+			}
 			_ = uc.repo.UpdateCamera(ctx, cam)
 		}
 	}

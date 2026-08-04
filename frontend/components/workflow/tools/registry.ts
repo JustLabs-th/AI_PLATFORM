@@ -8,6 +8,7 @@ import { ModelToolProperties } from './ModelToolProperties';
 import { PrimitiveToolsProperties } from './PrimitiveToolsProperties';
 import { GenericToolProperties } from './GenericToolProperties';
 import { EventToolProperties } from './EventToolProperties';
+import { PlcToolProperties } from './PlcToolProperties';
 import { hasPlaintextRtspCredentials } from './cameraSecurity';
 
 const toolDefinitions: Record<string, ToolDefinition> = {
@@ -101,6 +102,27 @@ const toolDefinitions: Record<string, ToolDefinition> = {
       { key: 'username', label: 'MQTT Username' },
       { key: 'password', label: 'MQTT Password' },
     ],
+  },
+  plc: {
+    type: 'plc',
+    name: 'PLC',
+    category: 'Industrial',
+    icon: 'cpu',
+    defaultConfig: () => ({
+      protocol: 'mc_3e_binary',
+      port: 5000,
+      timeout_ms: 1000,
+      allowed_read_ranges: '',
+      allowed_write_ranges: '',
+    }),
+    normalizeConfig: (config: Record<string, any>) => ({ ...config }),
+    validate: (config: Record<string, any>): ToolValidationResult => {
+      const errors: Record<string, string> = {};
+      if (!String(config.host || '').trim()) errors.host = 'PLC host is required';
+      if (!String(config.allowed_read_ranges || '').trim()) errors.allowed_read_ranges = 'At least one read range is required';
+      return { valid: Object.keys(errors).length === 0, errors };
+    },
+    PropertyEditor: PlcToolProperties,
   },
   database: {
     type: 'database',
@@ -285,6 +307,7 @@ export const DEFAULT_CAMERA_FUNCTIONS = [
   { name: 'get_zones', label: 'Get Camera Zones', signature: 'get_zones(tool_key: str) -> list[dict]', snippet: 'zones = tools.camera.get_zones("{{tool_key}}")' },
   { name: 'in_zone', label: 'Check Point in Camera Zone', signature: 'in_zone(tool_key: str, zone_name: str, x: float, y: float) -> bool', snippet: 'inside = tools.camera.in_zone("{{tool_key}}", "Zone 1", x, y)' },
   { name: 'filter_by_zone', label: 'Filter Detections by Zone', signature: 'filter_by_zone(tool_key: str, zone_name: str, detections: list) -> list', snippet: 'zone_matches = tools.camera.filter_by_zone("{{tool_key}}", "Zone 1", detections)' },
+  { name: 'zone_entries', label: 'Vehicle Zone Entries', signature: 'zone_entries(tool_key: str, zone_name: str, detections: list, classes: list[str]) -> list', snippet: 'entries = tools.camera.zone_entries("{{tool_key}}", "Zone 1", detections, ["car"])' },
 ];
 
 export const DEFAULT_TOOL_MANIFESTS = [
@@ -338,6 +361,19 @@ export const DEFAULT_TOOL_MANIFESTS = [
     functions: [
       { name: 'publish', label: 'Publish Message', signature: 'publish(tool_key: str, topic: str, payload: any, qos: int = 0)', snippet: 'tools.mqtt.publish("{{tool_key}}", "{{topic}}", payload)' },
       { name: 'subscribe', label: 'Subscribe Topic', signature: 'subscribe(tool_key: str, topic: str) -> Message', snippet: 'msg = tools.mqtt.subscribe("{{tool_key}}", "{{topic}}")' },
+    ],
+  },
+  {
+    type: 'plc',
+    name: 'PLC',
+    category: 'Industrial',
+    version: '1',
+    icon: 'cpu',
+    functions: [
+      { name: 'read_words', label: 'Read Words', signature: 'read_words(tool_key: str, device: str, count: int = 1) -> list[int]', snippet: 'values = tools.plc.read_words("{{tool_key}}", "D100", 1)' },
+      { name: 'write_words', label: 'Write Words', signature: 'write_words(tool_key: str, device: str, values: list[int])', snippet: 'tools.plc.write_words("{{tool_key}}", "D100", [value])' },
+      { name: 'read_bits', label: 'Read Bits', signature: 'read_bits(tool_key: str, device: str, count: int = 1) -> list[bool]', snippet: 'bits = tools.plc.read_bits("{{tool_key}}", "M100", 1)' },
+      { name: 'write_bits', label: 'Write Bits', signature: 'write_bits(tool_key: str, device: str, values: list[bool])', snippet: 'tools.plc.write_bits("{{tool_key}}", "M100", [True])' },
     ],
   },
   {

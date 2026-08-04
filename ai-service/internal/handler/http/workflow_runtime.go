@@ -136,14 +136,15 @@ func satisfiesConstraint(exactVer, constraint string) bool {
 
 // graphRuntime mirrors the runtime section of a workflow definition JSON.
 type graphRuntime struct {
-	PythonVersion string                 `json:"python_version"`
+	Backend       string                  `json:"backend"`
+	PythonVersion string                  `json:"python_version"`
 	Packages      []domain.RuntimePackage `json:"packages"`
 }
 
 // fullGraphDef includes the runtime block; nodes/edges minimal for resolution.
 type fullGraphDef struct {
-	SchemaVersion int    `json:"schema_version"`
-	MainNodeID    string `json:"main_node_id"`
+	SchemaVersion int          `json:"schema_version"`
+	MainNodeID    string       `json:"main_node_id"`
 	Runtime       graphRuntime `json:"runtime"`
 	Nodes         []struct {
 		ID   string `json:"id"`
@@ -172,6 +173,10 @@ func ResolveRuntime(defJSON []byte, allowlist map[string]bool) domain.ResolveRun
 	var def fullGraphDef
 	if err := json.Unmarshal(defJSON, &def); err != nil {
 		res.Warnings = append(res.Warnings, "could not parse definition JSON for runtime resolution")
+		res.Valid = true
+		return res
+	}
+	if def.Runtime.Backend == "deepstream" {
 		res.Valid = true
 		return res
 	}

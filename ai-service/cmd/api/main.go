@@ -177,7 +177,7 @@ func main() {
 	router.Get("/docs", serveAPIDocs)
 
 	jobHub := hub.New()
-	deployStatusHub := hub.New()
+	deployStatusHub := hub.NewRetained(500)
 
 	// handlers
 	httphandler.NewAuthHandler(api, authUC)
@@ -188,7 +188,7 @@ func main() {
 	workerH.RegisterImportRoute(router)
 	httphandler.NewEdgeHandler(router, edgeUC, modelUC, mediaUC, projectUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
 	httphandler.NewWorkflowHandler(api, router, workflowUC, projectUC, edgeUC, pkgUC, modelUC, quicksetupUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"), deployStatusHub)
-	httphandler.NewEventHandler(api, router, eventUC, projectUC, edgeUC)
+	httphandler.NewEventHandler(api, router, eventUC, projectUC, edgeUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
 	httphandler.NewCaptureHandler(api, router, captureUC, edgeUC, mediaUC, projectUC)
 	httphandler.NewLivePreviewHandler(api, router, livePreviewUC, edgeUC, mediaUC, projectUC)
 

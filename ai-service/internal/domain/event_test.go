@@ -1,6 +1,34 @@
 package domain
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestNullableJSON_MarshalJSONEmitsObjectNotBase64(t *testing.T) {
+	encoded, err := json.Marshal(struct {
+		Payload NullableJSON `json:"payload"`
+	}{Payload: NullableJSON(`{"class_name":"motortruck","inside":true}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "eyJ") || !strings.Contains(string(encoded), `"payload":{"class_name":"motortruck","inside":true}`) {
+		t.Fatalf("payload was not emitted as JSON: %s", encoded)
+	}
+}
+
+func TestNullableJSON_MarshalJSONEmitsNullWhenEmpty(t *testing.T) {
+	encoded, err := json.Marshal(struct {
+		Payload NullableJSON `json:"payload"`
+	}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != `{"payload":null}` {
+		t.Fatalf("unexpected empty payload: %s", encoded)
+	}
+}
 
 func TestNullableJSON_ScanNilLeavesEmptyPayload(t *testing.T) {
 	// Regression: scanning a none-mode Event's NULL payload column into a

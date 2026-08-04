@@ -170,8 +170,9 @@ export default function NodeSetupPanel({
                 disableGutters
                 expanded={expandedKey === nodeKey}
                 onChange={() => setExpandedKey((current) => (current === nodeKey ? null : nodeKey))}
+                sx={{ position: 'relative' }}
               >
-                <AccordionSummary expandIcon={<ExpandMoreIcon />}>
+                <AccordionSummary expandIcon={<ExpandMoreIcon />} sx={{ pr: 6 }}>
                   <Stack direction="row" alignItems="center" gap={1} flex={1} minWidth={0}>
                     {touched && validation.valid && (
                       <CheckCircleIcon color="success" fontSize="small" />
@@ -186,36 +187,35 @@ export default function NodeSetupPanel({
                       {nodeKey}
                     </Typography>
                     <Box flex={1} />
-                    <Tooltip title="Remove node">
-                      <span>
-                        <IconButton
-                          size="small"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onRemoveNode(nodeKey);
-                          }}
-                        >
-                          <DeleteOutlineIcon fontSize="small" />
-                        </IconButton>
-                      </span>
-                    </Tooltip>
                   </Stack>
                 </AccordionSummary>
-                <AccordionDetails>
-                  <toolDef.PropertyEditor
-                    tool={tool || ({ type: node.data.toolType, name: String(node.data.label) } as ToolManifest)}
-                    nodeKey={nodeKey}
-                    config={config}
-                    onChange={(newConfig) => onUpdateNodeConfig(nodeKey, newConfig)}
-                    errors={touched ? validation.errors : {}}
-                    projectKey={projectKey}
-                    edges={camera ? edgesList : undefined}
-                    edgeDetail={camera ? edgeDetail : undefined}
-                    isLoadingEdge={camera ? isLoadingEdge : undefined}
-                    workflowNodes={nodes}
-                    workflowEdges={[]}
-                  />
-                </AccordionDetails>
+                <Tooltip title="Remove node">
+                  <IconButton
+                    size="small"
+                    aria-label={`Remove ${String(node.data.label)}`}
+                    onClick={() => onRemoveNode(nodeKey)}
+                    sx={{ position: 'absolute', right: 36, top: 8, zIndex: 1 }}
+                  >
+                    <DeleteOutlineIcon fontSize="small" />
+                  </IconButton>
+                </Tooltip>
+                {expandedKey === nodeKey && (
+                  <AccordionDetails>
+                    <toolDef.PropertyEditor
+                      tool={tool || ({ type: node.data.toolType, name: String(node.data.label) } as ToolManifest)}
+                      nodeKey={nodeKey}
+                      config={config}
+                      onChange={(newConfig) => onUpdateNodeConfig(nodeKey, newConfig)}
+                      errors={touched ? validation.errors : {}}
+                      projectKey={projectKey}
+                      edges={camera ? edgesList : undefined}
+                      edgeDetail={camera ? edgeDetail : undefined}
+                      isLoadingEdge={camera ? isLoadingEdge : undefined}
+                      workflowNodes={nodes}
+                      workflowEdges={[]}
+                    />
+                  </AccordionDetails>
+                )}
               </Accordion>
             );
           })}

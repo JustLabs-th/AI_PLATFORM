@@ -81,6 +81,7 @@ export interface WorkflowDefinition {
   edges: Edge[];
   code_blocks: CodeBlock[];
   runtime: {
+    backend: 'python' | 'deepstream';
     python_version: string;
     packages: WorkflowPackageDefinition[];
   };

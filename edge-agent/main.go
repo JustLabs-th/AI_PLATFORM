@@ -9,10 +9,11 @@ import (
 	"syscall"
 )
 
-const version = "1.0.0"
+const version = "1.7.1"
 
 var gRuntimeManager *RuntimeManager
 var gPythonToolsDir string
+var gEvidenceManager *EvidenceManager
 
 func main() {
 	log.SetFlags(log.Ldate | log.Ltime | log.Lmsgprefix)
@@ -55,6 +56,9 @@ func main() {
 	if err := os.MkdirAll(cfg.EventSpoolDir, 0700); err != nil {
 		log.Fatalf("create event spool dir: %v", err)
 	}
+	if err := os.MkdirAll(cfg.EvidenceDir, 0700); err != nil {
+		log.Fatalf("create evidence dir: %v", err)
+	}
 	pythonToolsDir, err := extractPythonTools(cfg.RuntimeDir)
 	if err != nil {
 		log.Fatalf("extract python_tools: %v", err)
@@ -67,6 +71,8 @@ func main() {
 	// (pre-existing; out of scope here to retrofit both uniformly).
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	gEvidenceManager = NewEvidenceManager(cfg, client)
+	go gEvidenceManager.Run(ctx)
 
 	go StartWebServer(cfg.WebPort)
 	go RunEventDispatcher(client)

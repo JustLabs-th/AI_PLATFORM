@@ -102,6 +102,23 @@ export function useWorkflowNotebook(params: {
 
   const generateQuickSetupCodeNow = useCallback(() => {
     if (!selected) return;
+    // Vehicle zone-entry is deterministic and stateful (track transition,
+    // not one event per frame). Keep this safety-critical first use case out
+    // of the older count-per-frame LLM grammar until that validator grows a
+    // dedicated zone_entries contract.
+    if (quickSetupCameraNode && quickSetupModelNode && quickSetupEventNode
+      && quickSetupZones.length === 1 && !quickSetupExtraLogic.trim()) {
+      applyQuickSetupCode(
+        generateQuickSetupCode({
+          cameraKey: quickSetupCameraNode.data.nodeKey,
+          modelKey: quickSetupModelNode.data.nodeKey,
+          eventKey: quickSetupEventNode.data.nodeKey,
+          cameraConfig: quickSetupCameraConfig,
+        }),
+        'fallback',
+      );
+      return;
+    }
     const requestId = ++quickSetupRequestId.current;
     setQuickSetupGenerating(true);
     workflowApi.generateQuickSetupCode(projectKey, selected.workflow_key, quickSetupZones, quickSetupExtraLogic)

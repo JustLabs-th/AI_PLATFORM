@@ -202,7 +202,11 @@ if ($Execute) {
         Invoke-Step -Title "AI Service health" -File "curl.exe" -Arguments @("-k", "-f", "-sS", $settings.Platform.HealthUrl)
     }
     if ("frontend" -in $selected -and $settings.Platform.FrontendUrl) {
-        Invoke-Step -Title "frontend health" -File "curl.exe" -Arguments @("-k", "-f", "-sS", "-o", "NUL", $settings.Platform.FrontendUrl)
+        $target = "$($settings.Platform.User)@$($settings.Platform.Host)"
+        $healthCommand = 'for attempt in $(seq 1 30); do curl -f -sS -o /dev/null http://127.0.0.1:3001/index/ai-initiative && exit 0; sleep 1; done; exit 1'
+        Invoke-Step -Title "frontend upstream health" -File "ssh" -Arguments @(
+            $target, $healthCommand
+        )
     }
 }
 
