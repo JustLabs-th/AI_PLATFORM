@@ -16,7 +16,7 @@
     "@monaco-editor/react": "^4.7.0",
     "@mui/icons-material": "^7.3.9",
     "@mui/lab": "^7.0.1-beta.19",
-    "@mui/material": "^7.3.11",
+    "@mui/material": "^9.2.0",
     "@mui/x-date-pickers": "^8.17.0",
     "@xyflow/react": "^12.10.0",
     "archiver": "^7.0.1",
