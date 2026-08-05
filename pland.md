@@ -276,6 +276,59 @@ Still out of scope, deliberately (Phase 6): persisting desired topology across A
 engine reuse by fingerprint, and per-branch diffing that replaces only the changed branch rather
 than rebuilding it.
 
+### Phase 2 re-audit — 2026-08-05
+
+Re-checking the checklist against the device rather than against earlier notes found one item
+ticked without ever having been exercised, plus one path that had never been looked at.
+
+**Batch composition was untested.** Every inference test to that point used one camera per branch,
+so `batch-size` was always 1 — a materially different `nvstreammux` path from batching several
+cameras. The first two-camera branch failed outright:
+
+```
+Backend has maxBatchSize 1 whereas 2 has been requested
+ERROR: failed to build network since there is no model file matched.
+```
+
+That turned out to be a test artefact rather than a product defect — the hand-built engine was
+batch 1 while the branch asked for batch 2 — but it is only *not* a defect because of two
+properties worth stating explicitly, both now confirmed by reading the code and then proving it
+on hardware:
+
+- `deepstream_launch.go` builds the engine with `BatchSize: len(manifest.Sources)`, the same count
+  the native side derives its mux and nvinfer batch from.
+- `sharedUltralyticsEnginePath` includes `BatchSize` in the cache key, so two deployments sharing
+  a model but watching different numbers of cameras get different engine files rather than one
+  clobbering the other.
+
+Proven with a purpose-built batch-2 engine, both directions:
+
+| case | result |
+|---|---|
+| 2 cameras, engine batch 2 (real batch composition) | PASS — `infer_fps` 23.6, `cameras: 2` |
+| 1 camera, same batch-2 engine (deployment only partly bound on this Edge) | PASS — `infer_fps` 23.6 |
+
+The second case matters because `desiredIngestBranches` filters a branch down to the cameras
+actually bound locally, so requested batch can legitimately be smaller than the engine's. nvinfer
+accepts requested ≤ `maxBatchSize` and only fails when it exceeds it.
+
+**The generated-config path had never been inspected.** Every earlier inference test passed
+`config_path`, while the Agent uses `engine_path` and lets the manager write the config. Dumped
+and checked for the first time here: `batch-size` matches the branch, `model-engine-file` matches,
+and `gie-unique-id` differs per deployment as intended.
+
+**Known limitation of every inference test so far:** `infer_fps` counts buffers leaving nvinfer,
+not successfully parsed detections. These tests prove the pipeline flows end to end at full frame
+rate; they do **not** prove detections are correct. The generated config hardcodes
+`num-detected-classes=1` and `parse-bbox-func-name=NvDsInferParseYolo` carried over from v1, which
+is right for the platform's YOLO models but silently wrong for anything else — the sample
+trafficcamnet model used in these tests still reported ~23.6 `infer_fps`. Detection correctness
+becomes verifiable in Phase 3, once zones and events produce output that can be asserted on.
+
+Remaining Phase 2 gap: H.265 sources. The test server encodes H.264 only and both plant cameras
+are H.264, so `rtph265depay`, `h265parse`, the H.265 capsfilter, and the codec-change decoder
+rebuild have never executed.
+
 ## Phase 3 - Event and Python logic integration
 
 - Preserve the existing strict NDJSON metadata contract.

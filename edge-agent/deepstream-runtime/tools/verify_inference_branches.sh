@@ -9,6 +9,15 @@
 #     --saveEngine=$HOME/engines/trafficcamnet_b1_fp16.engine --fp16 \
 #     --shapes=input_1:0:1x3x544x960
 #
+# The engine's maxBatchSize must be >= the branch's camera count, so a branch
+# watching N cameras needs an engine built with --shapes=input_1:0:Nx3x544x960.
+# The Agent handles this automatically (it builds at len(manifest.Sources) and
+# keys the engine cache by batch size); only hand-run tests have to match them
+# up themselves.
+#
+# NOTE: infer_fps counts buffers leaving nvinfer, not parsed detections. These
+# checks prove the pipeline flows, not that detections are correct.
+#
 #   C1=<camera-ip> [ENGINE=<path>] tools/verify_inference_branches.sh
 set -u
 BIN=${BIN:-/usr/local/bin/ai-edge-ingest-manager}
