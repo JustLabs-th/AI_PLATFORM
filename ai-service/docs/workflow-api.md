@@ -1,6 +1,6 @@
 # Workflow API Endpoints
 
-Base URL (via Gateway): `https://192.168.89.15/srt-ai`
+Base URL (via Gateway): `https://192.168.89.15/api/ai`
 
 ---
 
