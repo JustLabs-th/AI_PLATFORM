@@ -325,6 +325,26 @@ is right for the platform's YOLO models but silently wrong for anything else —
 trafficcamnet model used in these tests still reported ~23.6 `infer_fps`. Detection correctness
 becomes verifiable in Phase 3, once zones and events produce output that can be asserted on.
 
+**Camera stalls under a live attach — found and fixed after the re-audit.** Attaching a decode
+chain or a branch leg could stall the camera permanently, at random, anywhere from seconds to
+minutes in. `ensure_decode` and `attach_branch_leg` both added their elements, linked them
+internally, linked them into a *running* tee, and only then called
+`gst_element_sync_state_with_parent`. In the window between those last two steps the tee pushes a
+buffer into an element still in NULL, gets `GST_FLOW_FLUSHING` back, and propagates it upstream —
+which stops `rtspsrc`'s streaming task for good. The stall detector then reconnects straight back
+into the same race.
+
+The window is one buffer wide, 40 ms at 25 fps, so most runs survived it, and every test here ran
+60 s or less. That is why this shipped looking verified and why the symptom read as a flaky camera.
+**The clue was a run under `GST_DEBUG` that did not fail while the runs either side of it did** —
+a fault that disappears when the system is slowed down is a race, not the resource exhaustion the
+first hypotheses assumed.
+
+Fixed by syncing state to the parent before linking into the tee, in both places. Verified with
+inference attached for 300 s: **0 reconnects**, ingest steady at 25.0 fps, `decode_fps` 25.2,
+`infer_fps` 22.4 over 6,852 frames; the same configuration previously stalled within seconds with
+8-9 reconnects. All six verification suites pass.
+
 Remaining Phase 2 gap: H.265 sources. The test server encodes H.264 only and both plant cameras
 are H.264, so `rtph265depay`, `h265parse`, the H.265 capsfilter, and the codec-change decoder
 rebuild have never executed.

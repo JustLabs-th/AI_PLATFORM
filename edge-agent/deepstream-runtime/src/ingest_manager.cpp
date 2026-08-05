@@ -700,6 +700,14 @@ bool ensure_decode(Manager& manager, CameraSource& source) {
     return false;
   }
 
+  // Reach PLAYING *before* joining the live tee. Linking first leaves a window
+  // where the tee pushes into an element still in NULL, which returns
+  // GST_FLOW_FLUSHING; the tee propagates that upstream and stops rtspsrc's
+  // streaming task, and the camera never recovers on its own. The window is
+  // one buffer wide (40 ms at 25 fps), so it hits intermittently and vanishes
+  // under GST_DEBUG — which is exactly how it hid during Phase 2.
+  for (GstElement* e : {in_queue, decoder, out_queue, tee}) gst_element_sync_state_with_parent(e);
+
   GstPad* tee_pad = request_pad(source.tee, "src_%u");
   GstPad* in_sink = gst_element_get_static_pad(in_queue, "sink");
   const GstPadLinkReturn link_result =
@@ -733,7 +741,6 @@ bool ensure_decode(Manager& manager, CameraSource& source) {
   gst_pad_add_probe(decoder_src, GST_PAD_PROBE_TYPE_BUFFER, decode_probe, &source, nullptr);
   gst_object_unref(decoder_src);
 
-  for (GstElement* e : {in_queue, decoder, out_queue, tee}) gst_element_sync_state_with_parent(e);
   log_line(source.spec.camera_key, "shared decode ready (" + source.codec + " -> NVMM)");
   return true;
 }
@@ -1016,6 +1023,12 @@ bool attach_branch_leg(Manager& manager, WorkflowBranch& branch, CameraSource& s
       return false;
     }
   }
+  // PLAYING before joining the live NVMM tee, for the same reason the decode
+  // chain does: a tee pushing into a NULL-state element gets FLUSHING back and
+  // propagates it upstream, which stops the camera.
+  gst_element_sync_state_with_parent(leg.queue);
+  if (leg.sink) gst_element_sync_state_with_parent(leg.sink);
+
   leg.tee_pad = request_pad(source.nvmm_tee, "src_%u");
   GstPad* queue_sink = gst_element_get_static_pad(leg.queue, "sink");
   const bool linked = leg.tee_pad && gst_pad_link(leg.tee_pad, queue_sink) == GST_PAD_LINK_OK;
@@ -1030,10 +1043,6 @@ bool attach_branch_leg(Manager& manager, WorkflowBranch& branch, CameraSource& s
   gst_pad_add_probe(queue_src, GST_PAD_PROBE_TYPE_BUFFER, branch_leg_probe,
                     &branch.legs[source.spec.camera_key], nullptr);
   gst_object_unref(queue_src);
-  // leg.sink only exists on inference-less branches; a mux-fed leg ends at the
-  // branch's shared chain instead.
-  gst_element_sync_state_with_parent(leg.queue);
-  if (leg.sink) gst_element_sync_state_with_parent(leg.sink);
   return true;
 }
 
