@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -141,6 +143,13 @@ func TestWriteIngestOpsShapesAndOrder(t *testing.T) {
 	if add["latency_ms"] != float64(250) {
 		t.Fatalf("latency_ms = %v, want 250", add["latency_ms"])
 	}
+	// source_id 0 is the first camera, not "unset". Omitting it leaves the
+	// native side on its -1 default, which is the nvstreammux pad index a
+	// branch links this camera into.
+	sourceID, present := add["source_id"]
+	if !present || sourceID != float64(0) {
+		t.Fatalf("source_id must be sent even when 0, got %v (present=%v)", sourceID, present)
+	}
 }
 
 func TestParseIngestStatusLine(t *testing.T) {
@@ -189,11 +198,14 @@ func TestDesiredAndDiffIngestBranches(t *testing.T) {
 	)
 	bound := map[string]ingestCameraBinding{"cam1": {CameraKey: "cam1"}}
 	desired := desiredIngestBranches(topology, bound)
-	if len(desired) != 2 || len(desired["dep-a"]) != 1 || desired["dep-a"][0] != "cam1" {
+	if len(desired) != 2 || len(desired["dep-a"].Cameras) != 1 || desired["dep-a"].Cameras[0] != "cam1" {
 		t.Fatalf("desired branches = %v, want dep-a and dep-b on [cam1] only", desired)
 	}
 
-	applied := map[string][]string{"dep-a": {"cam1"}, "dep-gone": {"cam1"}}
+	applied := map[string]ingestBranchSpec{
+		"dep-a":    {Cameras: []string{"cam1"}},
+		"dep-gone": {Cameras: []string{"cam1"}},
+	}
 	adds, removes := diffIngestBranches(applied, desired)
 	if len(adds) != 1 || adds[0].Op != "add_branch" || adds[0].DeploymentID != "dep-b" {
 		t.Fatalf("adds = %v, want only new dep-b", adds)
@@ -203,10 +215,91 @@ func TestDesiredAndDiffIngestBranches(t *testing.T) {
 	}
 
 	// A changed camera set re-adds the branch.
-	applied = map[string][]string{"dep-a": {"cam1", "cam2"}, "dep-b": {"cam1"}}
+	applied = map[string]ingestBranchSpec{
+		"dep-a": {Cameras: []string{"cam1", "cam2"}},
+		"dep-b": {Cameras: []string{"cam1"}},
+	}
 	adds, removes = diffIngestBranches(applied, desired)
 	if len(adds) != 1 || adds[0].DeploymentID != "dep-a" || len(removes) != 0 {
 		t.Fatalf("changed-set diff: adds=%v removes=%v, want re-add dep-a only", adds, removes)
+	}
+}
+
+// A model swap keeps the same cameras. If the diff compared camera keys alone
+// the Edge would keep running the old engine with no op emitted at all, which
+// is the failure this guards.
+func TestDiffIngestBranchesDetectsModelChange(t *testing.T) {
+	desired := map[string]ingestBranchSpec{
+		"dep-a": {
+			Cameras:   []string{"cam1"},
+			Inference: &ingestInferenceSpec{EnginePath: "/models/new.engine", Confidence: 0.5},
+			Tracker:   &ingestTrackerSpec{Enabled: true},
+		},
+	}
+	applied := map[string]ingestBranchSpec{
+		"dep-a": {
+			Cameras:   []string{"cam1"},
+			Inference: &ingestInferenceSpec{EnginePath: "/models/old.engine", Confidence: 0.5},
+			Tracker:   &ingestTrackerSpec{Enabled: true},
+		},
+	}
+	adds, removes := diffIngestBranches(applied, desired)
+	if len(adds) != 1 || adds[0].DeploymentID != "dep-a" || len(removes) != 0 {
+		t.Fatalf("model swap: adds=%v removes=%v, want re-add dep-a", adds, removes)
+	}
+	if adds[0].Inference == nil || adds[0].Inference.EnginePath != "/models/new.engine" {
+		t.Fatalf("add op did not carry the new engine: %+v", adds[0].Inference)
+	}
+
+	// A threshold change alone must also re-add.
+	applied["dep-a"] = desired["dep-a"]
+	changed := desired["dep-a"]
+	changed.Inference = &ingestInferenceSpec{EnginePath: "/models/new.engine", Confidence: 0.9}
+	desired["dep-a"] = changed
+	adds, _ = diffIngestBranches(applied, desired)
+	if len(adds) != 1 {
+		t.Fatalf("threshold change produced no add: %v", adds)
+	}
+
+	// Identical specs must produce nothing — a reconcile tick must not
+	// rebuild a healthy branch and interrupt its inference.
+	applied["dep-a"] = desired["dep-a"]
+	adds, removes = diffIngestBranches(applied, desired)
+	if len(adds) != 0 || len(removes) != 0 {
+		t.Fatalf("stable spec churned: adds=%v removes=%v", adds, removes)
+	}
+}
+
+// The engine is built asynchronously by the Agent; until the file exists the
+// branch must attach model-free rather than be sent a spec the native side
+// will reject.
+func TestBranchInferenceSpecRequiresBuiltEngine(t *testing.T) {
+	branch := EdgeWorkflowBranch{
+		Deployment: DeepStreamDeployment{DeploymentID: "dep-a"},
+		Inference:  DeepStreamInference{EnginePath: filepath.Join(t.TempDir(), "missing.engine")},
+	}
+	if spec := branchInferenceSpec(branch); spec != nil {
+		t.Fatalf("missing engine produced a spec: %+v", spec)
+	}
+
+	built := filepath.Join(t.TempDir(), "built.engine")
+	if err := os.WriteFile(built, []byte("engine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	branch.Inference = DeepStreamInference{EnginePath: built, Confidence: 0.4, IoU: 0.5, MaxObjects: 100}
+	spec := branchInferenceSpec(branch)
+	if spec == nil || spec.EnginePath != built || spec.Confidence != 0.4 || spec.MaxObjects != 100 {
+		t.Fatalf("built engine produced %+v", spec)
+	}
+
+	// An empty engine file is a half-written build, not a usable model.
+	empty := filepath.Join(t.TempDir(), "empty.engine")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	branch.Inference.EnginePath = empty
+	if spec := branchInferenceSpec(branch); spec != nil {
+		t.Fatalf("empty engine produced a spec: %+v", spec)
 	}
 }
 

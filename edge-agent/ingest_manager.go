@@ -35,15 +35,15 @@ type ingestCameraBinding struct {
 // IngestCameraStatus is the operator-visible health of one ingest source.
 // It deliberately has no URI field: everything here flows into heartbeat.
 type IngestCameraStatus struct {
-	CameraKey      string     `json:"camera_key"`
-	SourceID       int        `json:"source_id"`
-	State          string     `json:"state"` // connecting|streaming|stalled|reconnecting|unbound|down
-	Codec          string     `json:"codec,omitempty"`
-	FPS            float64    `json:"fps"`
-	KBps           float64    `json:"kbps"`
-	Reconnects     int        `json:"reconnects"`
-	LastFrameAt    *time.Time `json:"last_frame_at,omitempty"`
-	LastError      string     `json:"last_error,omitempty"`
+	CameraKey   string     `json:"camera_key"`
+	SourceID    int        `json:"source_id"`
+	State       string     `json:"state"` // connecting|streaming|stalled|reconnecting|unbound|down
+	Codec       string     `json:"codec,omitempty"`
+	FPS         float64    `json:"fps"`
+	KBps        float64    `json:"kbps"`
+	Reconnects  int        `json:"reconnects"`
+	LastFrameAt *time.Time `json:"last_frame_at,omitempty"`
+	LastError   string     `json:"last_error,omitempty"`
 }
 
 // desiredIngestCameras resolves the coordinator topology against this Edge's
@@ -106,20 +106,121 @@ func diffIngestCameras(applied, desired map[string]ingestCameraBinding) (adds []
 	return adds, removes
 }
 
-type ingestControlOp struct {
-	Op           string   `json:"op"`
-	CameraKey    string   `json:"camera_key,omitempty"`
-	URI          string   `json:"uri,omitempty"`
-	LatencyMS    int      `json:"latency_ms,omitempty"`
-	SourceID     int      `json:"source_id,omitempty"`
-	DeploymentID string   `json:"deployment_id,omitempty"`
-	Cameras      []string `json:"cameras,omitempty"`
+// ingestInferenceSpec is one deployment's model, as the native side expects
+// it. Either config_path (a ready-made nvinfer config) or engine_path plus the
+// thresholds the manager generates a config from.
+type ingestInferenceSpec struct {
+	ConfigPath string  `json:"config_path,omitempty"`
+	EnginePath string  `json:"engine_path,omitempty"`
+	ParserLib  string  `json:"parser_lib,omitempty"`
+	Confidence float64 `json:"confidence,omitempty"`
+	IoU        float64 `json:"iou,omitempty"`
+	MaxObjects int     `json:"max_objects,omitempty"`
+	NumClasses int     `json:"num_classes,omitempty"`
 }
 
-// desiredIngestBranches maps each active deployment to the sorted camera
-// keys it consumes, restricted to cameras actually bound on this Edge.
-func desiredIngestBranches(topology EdgeIngestTopology, bound map[string]ingestCameraBinding) map[string][]string {
-	desired := make(map[string][]string, len(topology.Branches))
+// ingestTrackerSpec configures nvtracker itself. Note what is NOT here:
+// DeepStreamTracker.MinTrackFrames and StaleTrackFrames are zone-logic
+// parameters (how many consecutive frames confirm a zone state), not tracker
+// settings, and belong with zones in Phase 3.
+type ingestTrackerSpec struct {
+	Enabled  bool   `json:"enabled"`
+	LLLib    string `json:"ll_lib,omitempty"`
+	LLConfig string `json:"ll_config,omitempty"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
+}
+
+// ingestMuxSpec sizes a branch's own nvstreammux. Left unset by the Agent so
+// the native defaults (which match the v1 runtime) apply; it exists so the
+// protocol can carry it and so the on-device verification scripts can vary it.
+type ingestMuxSpec struct {
+	Width                int `json:"width,omitempty"`
+	Height               int `json:"height,omitempty"`
+	BatchedPushTimeoutUS int `json:"batched_push_timeout_us,omitempty"`
+}
+
+type ingestControlOp struct {
+	Op        string `json:"op"`
+	CameraKey string `json:"camera_key,omitempty"`
+	URI       string `json:"uri,omitempty"`
+	LatencyMS int    `json:"latency_ms,omitempty"`
+	// No omitempty: source_id 0 is the first camera, and omitting it leaves
+	// the native side on its -1 default. That was cosmetically wrong before
+	// (it showed up in stats and element names) and is load-bearing now —
+	// source_id is the nvstreammux sink pad index a branch links its camera
+	// into, and what downstream metadata uses to attribute a detection.
+	SourceID     int                  `json:"source_id"`
+	DeploymentID string               `json:"deployment_id,omitempty"`
+	Cameras      []string             `json:"cameras,omitempty"`
+	Inference    *ingestInferenceSpec `json:"inference,omitempty"`
+	Tracker      *ingestTrackerSpec   `json:"tracker,omitempty"`
+	Mux          *ingestMuxSpec       `json:"mux,omitempty"`
+}
+
+// ingestBranchSpec is the desired state of one Workflow branch. It carries the
+// model, not just the camera set: a deployment that swaps models keeps the
+// same cameras, so comparing camera keys alone would silently leave the old
+// model running on the Edge.
+type ingestBranchSpec struct {
+	Cameras   []string
+	Inference *ingestInferenceSpec
+	Tracker   *ingestTrackerSpec
+	Mux       *ingestMuxSpec
+}
+
+func equalSpecPtr[T comparable](a, b *T) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func (s ingestBranchSpec) equal(other ingestBranchSpec) bool {
+	if len(s.Cameras) != len(other.Cameras) {
+		return false
+	}
+	for i := range s.Cameras {
+		if s.Cameras[i] != other.Cameras[i] {
+			return false
+		}
+	}
+	return equalSpecPtr(s.Inference, other.Inference) &&
+		equalSpecPtr(s.Tracker, other.Tracker) &&
+		equalSpecPtr(s.Mux, other.Mux)
+}
+
+// branchInferenceSpec converts a branch's manifest inference block into the
+// native contract, or returns nil when this deployment should run model-free.
+//
+// A missing engine file yields nil rather than a spec: the native side refuses
+// to build an engine inline (it would block every camera and Workflow on the
+// Edge for minutes), so sending a spec whose engine does not exist would just
+// fail the branch. Running it model-free keeps ingest, preview and evidence
+// working until the engine build completes and the next reconcile picks it up.
+func branchInferenceSpec(branch EdgeWorkflowBranch) *ingestInferenceSpec {
+	engine := strings.TrimSpace(branch.Inference.EnginePath)
+	if engine == "" {
+		return nil
+	}
+	if info, err := os.Stat(engine); err != nil || info.IsDir() || info.Size() == 0 {
+		log.Printf("[single-ingest] deployment=%s engine not ready (%s) — attaching without a model",
+			branch.Deployment.DeploymentID, engine)
+		return nil
+	}
+	return &ingestInferenceSpec{
+		EnginePath: engine,
+		Confidence: branch.Inference.Confidence,
+		IoU:        branch.Inference.IoU,
+		MaxObjects: branch.Inference.MaxObjects,
+	}
+}
+
+// desiredIngestBranches maps each active deployment to the branch spec the
+// native process should run: the sorted camera keys it consumes (restricted to
+// cameras actually bound on this Edge) plus its model and tracker settings.
+func desiredIngestBranches(topology EdgeIngestTopology, bound map[string]ingestCameraBinding) map[string]ingestBranchSpec {
+	desired := make(map[string]ingestBranchSpec, len(topology.Branches))
 	for _, branch := range topology.Branches {
 		var keys []string
 		for _, source := range branch.Sources {
@@ -131,29 +232,33 @@ func desiredIngestBranches(topology EdgeIngestTopology, bound map[string]ingestC
 			continue
 		}
 		sort.Strings(keys)
-		desired[branch.Deployment.DeploymentID] = keys
+		spec := ingestBranchSpec{Cameras: keys, Inference: branchInferenceSpec(branch)}
+		if spec.Inference != nil {
+			// nvtracker only makes sense behind inference.
+			spec.Tracker = &ingestTrackerSpec{Enabled: branch.Tracker.Enabled}
+		}
+		desired[branch.Deployment.DeploymentID] = spec
 	}
 	return desired
 }
 
-// diffIngestBranches: a changed camera set is an add (the native side
-// replaces the branch's legs atomically on re-add).
-func diffIngestBranches(applied, desired map[string][]string) (adds []ingestControlOp, removes []string) {
-	for deploymentID, cameras := range desired {
-		current, ok := applied[deploymentID]
-		if ok && len(current) == len(cameras) {
-			same := true
-			for i := range cameras {
-				if current[i] != cameras[i] {
-					same = false
-					break
-				}
-			}
-			if same {
-				continue
-			}
+// diffIngestBranches: any change to the spec — cameras, model, or tracker — is
+// an add, and the native side replaces the branch atomically on re-add. Batch
+// size is fixed when a branch's chain is built, so a changed camera set cannot
+// be patched in place either way.
+func diffIngestBranches(applied, desired map[string]ingestBranchSpec) (adds []ingestControlOp, removes []string) {
+	for deploymentID, spec := range desired {
+		if current, ok := applied[deploymentID]; ok && current.equal(spec) {
+			continue
 		}
-		adds = append(adds, ingestControlOp{Op: "add_branch", DeploymentID: deploymentID, Cameras: cameras})
+		adds = append(adds, ingestControlOp{
+			Op:           "add_branch",
+			DeploymentID: deploymentID,
+			Cameras:      spec.Cameras,
+			Inference:    spec.Inference,
+			Tracker:      spec.Tracker,
+			Mux:          spec.Mux,
+		})
 	}
 	for deploymentID := range applied {
 		if _, ok := desired[deploymentID]; !ok {
@@ -171,6 +276,10 @@ type IngestBranchStatus struct {
 	DeploymentID string   `json:"deployment_id"`
 	State        string   `json:"state"`
 	Cameras      []string `json:"cameras"`
+	// InferFPS is this Workflow's own inference rate. Compared against the
+	// camera's FPS it separates "this Workflow cannot keep up" from an ingest
+	// problem — the branch's leaky queue drops frames for that branch alone.
+	InferFPS float64 `json:"infer_fps,omitempty"`
 }
 
 // writeIngestOps sends the diff to the native process. On any write error the
@@ -208,6 +317,7 @@ type ingestStatusLine struct {
 	Reason         string   `json:"reason"`
 	DeploymentID   string   `json:"deployment_id"`
 	Cameras        []string `json:"cameras"`
+	InferFPS       float64  `json:"infer_fps"`
 }
 
 func parseIngestStatusLine(line []byte) (ingestStatusLine, bool) {
@@ -216,7 +326,7 @@ func parseIngestStatusLine(line []byte) (ingestStatusLine, bool) {
 		return ingestStatusLine{}, false
 	}
 	switch status.Type {
-	case "ready", "ingest_state", "ingest_stats", "branch_state":
+	case "ready", "ingest_state", "ingest_stats", "branch_state", "branch_stats":
 		return status, true
 	}
 	return ingestStatusLine{}, false
@@ -337,7 +447,7 @@ func (m *IngestManager) runOnce(ctx context.Context) error {
 	// Reconcile loop: a fresh process starts with empty applied sets, so the
 	// first pass replays every desired camera and branch.
 	applied := map[string]ingestCameraBinding{}
-	appliedBranches := map[string][]string{}
+	appliedBranches := map[string]ingestBranchSpec{}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	encoder := json.NewEncoder(stdin)
@@ -378,7 +488,9 @@ func (m *IngestManager) runOnce(ctx context.Context) error {
 			if err := encoder.Encode(op); err != nil {
 				return fmt.Errorf("write add_branch: %w", err)
 			}
-			appliedBranches[op.DeploymentID] = op.Cameras
+			appliedBranches[op.DeploymentID] = ingestBranchSpec{
+				Cameras: op.Cameras, Inference: op.Inference, Tracker: op.Tracker, Mux: op.Mux,
+			}
 		}
 		if len(adds)+len(removes)+len(branchAdds)+len(branchRemoves) > 0 {
 			m.publish()
@@ -415,9 +527,27 @@ func (m *IngestManager) applyStatus(line ingestStatusLine) {
 		if line.State == "removed" {
 			delete(m.branches, line.DeploymentID)
 		} else {
-			m.branches[line.DeploymentID] = IngestBranchStatus{
-				DeploymentID: line.DeploymentID, State: line.State, Cameras: line.Cameras}
+			// Preserve the last known rate: branch_state fires on attach and
+			// failure, branch_stats carries the throughput.
+			branch := m.branches[line.DeploymentID]
+			branch.DeploymentID = line.DeploymentID
+			branch.State = line.State
+			branch.Cameras = line.Cameras
+			m.branches[line.DeploymentID] = branch
 		}
+		return
+	}
+	if line.Type == "branch_stats" {
+		branch, ok := m.branches[line.DeploymentID]
+		if !ok {
+			// Stats can arrive before the attach line is processed.
+			branch.DeploymentID = line.DeploymentID
+		}
+		branch.InferFPS = line.InferFPS
+		if line.State != "" {
+			branch.State = line.State
+		}
+		m.branches[line.DeploymentID] = branch
 		return
 	}
 	status := m.statuses[line.CameraKey]

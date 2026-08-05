@@ -236,50 +236,45 @@ comfortable for two cameras on a 16 GB Orin but is the number to revisit when th
 `nvstreammux`/`nvinfer` branches start holding surfaces too, and again before the Phase 7 soak
 test on an 8 GB device.
 
-### Phase 2 remaining work — Go control-plane wiring
+### Phase 2 Go control-plane wiring — done 2026-08-05
 
-The native side can run per-Workflow inference, but nothing in the product can reach it: the Edge
-Agent still sends only `deployment_id` + `cameras`, so every deployment lands as a model-free
-branch. Phase 2 is not closed until a real deployment produces inference through the normal
-reconcile path rather than hand-fed stdin.
+`ingestControlOp` now carries `inference`, `tracker` and `mux`, and the reconcile loop maps them
+from the manifest data that already existed (`DeepStreamInference` in `deepstream_manifest.go`,
+reachable per branch through `EdgeWorkflowBranch`). A deployment reaching the Edge now produces
+real inference through the normal path instead of hand-fed stdin.
 
-The data already exists on the Go side — this is plumbing, not new capability:
+Decisions worth keeping:
 
-- `DeepStreamInference` (`deepstream_manifest.go:41`) already carries `EnginePath`, `Confidence`,
-  `IoU`, `MaxObjects`, `Precision`, populated when the manifest is built (`:154`).
-- `tensorrt_engine.go` already builds engines with a cache key, which satisfies the native side's
-  new refusal to build one inline.
-- `EdgeWorkflowBranch` (`single_ingest_topology.go:23`) already holds `Inference` and `Tracker`
-  per branch.
+- **The branch diff compares the whole spec, not just the camera set.** `desiredIngestBranches`
+  returns an `ingestBranchSpec` (cameras + inference + tracker + mux) and `diffIngestBranches`
+  compares all of it. A model swap keeps the same cameras, so a camera-key comparison would have
+  emitted no op at all and left the Edge running the old engine indefinitely — covered by
+  `TestDiffIngestBranchesDetectsModelChange`, which also asserts an unchanged spec produces no op
+  so a reconcile tick never interrupts a healthy branch's inference.
+- **A branch whose engine file is missing or empty is sent model-free**, not with a spec the
+  native side would reject. Engines are built asynchronously; ingest, preview and evidence keep
+  working and the next reconcile picks the model up once the build lands. An empty file counts as
+  missing — that is a half-written build, not a usable model.
+- `DeepStreamTracker.MinTrackFrames` / `StaleTrackFrames` are deliberately **not** mapped: they
+  are zone-logic parameters, not `nvtracker` settings, and belong with zones in Phase 3. Only
+  `Enabled` crosses over, and only behind inference.
+- The Agent leaves `mux` unset so the native defaults (matching the v1 runtime) apply; the field
+  exists so the protocol can carry it and the on-device scripts can vary it.
 
-Concretely:
+**Bug found by round-tripping the real wire bytes through the native binary:** `source_id` carried
+`omitempty`, so source 0 — the *first* camera — was omitted from every `add_camera`, leaving the
+native side on its `-1` default. Previously that was only cosmetic (wrong id in stats and element
+names); it became load-bearing when `source_id` started serving as the nvstreammux sink pad index
+and the key downstream metadata attributes detections by. Now always sent, with a regression test.
 
-1. Extend `ingestControlOp` (`ingest_manager.go:109`) with `inference`, `tracker`, and `mux`
-   objects matching the native contract (`config_path` | `engine_path` + `confidence`/`iou`/
-   `max_objects`/`num_classes`/`parser_lib`; `enabled`/`ll_lib`/`ll_config`/`width`/`height`;
-   `width`/`height`/`batched_push_timeout_us`).
-2. `desiredIngestBranches` currently reduces a branch to its camera-key list, which is also what
-   `diffIngestBranches` compares. Both need to carry and compare the inference/tracker/mux
-   settings, or a model change will produce no `add_branch` at all and the Edge will keep running
-   the old model.
-3. Only emit `inference` when `EnginePath` is non-empty and the file exists; otherwise send the
-   branch model-free rather than letting the native side fail it.
-4. Consume the new `branch_stats` NDJSON line (`ingest_manager.go:219` allow-list, `:414` onward)
-   and surface `infer_fps` in the heartbeat next to `ingest_branches`.
+Verified end to end on the device by feeding the exact bytes `encoding/json` produces into
+`ai-edge-ingest-manager`: one camera, one branch with a model and one without → 1 decoder, 1
+inference chain (only for the branch that has a model), `source_id: 0` throughout, and
+`infer_fps` 23.8 against the camera's 25.0 `decode_fps`.
 
-Two traps found while building the native side:
-
-- **Do not map `DeepStreamTracker.MinTrackFrames` / `StaleTrackFrames` onto the native `tracker`
-  block.** Those are zone-logic parameters (how many consecutive frames confirm a zone state),
-  not `nvtracker` settings; the native block takes `ll_lib`/`ll_config`/`tracker-width`/
-  `tracker-height` only. They belong with zones in Phase 3.
-- **Batch size is fixed when the chain is built**, from the branch's camera count. A deployment
-  that gains or loses a camera must be re-added, not patched — the mux cannot be rebatched in
-  place. The existing "changed camera set is an add" rule already does the right thing; keep it.
-
-Out of scope here (Phase 6): persisting desired topology across Agent restart, engine reuse by
-fingerprint, and true per-branch diffing that replaces only the changed branch instead of
-rebuilding it.
+Still out of scope, deliberately (Phase 6): persisting desired topology across Agent restart,
+engine reuse by fingerprint, and per-branch diffing that replaces only the changed branch rather
+than rebuilding it.
 
 ## Phase 3 - Event and Python logic integration
 
