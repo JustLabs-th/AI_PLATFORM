@@ -25,11 +25,21 @@ type ResourceHealth struct {
 
 type RuntimeHealth struct {
 	RuntimeFingerprint string             `json:"runtime_fingerprint,omitempty"`
+	PipelineMode       string             `json:"pipeline_mode"`
+	IngestSources      int                `json:"ingest_sources"`
+	WorkflowBranches   int                `json:"workflow_branches"`
 	ActiveDeployments  int                `json:"active_deployments"`
 	Deployments        []DeploymentStatus `json:"deployments"`
 	EngineCacheItems   int                `json:"engine_cache_items"`
 	EngineCacheBytes   int64              `json:"engine_cache_bytes"`
 	EngineBuilding     bool               `json:"engine_building"`
+
+	// Single-ingest v2 only: live health of the Edge-owned camera pipeline
+	// manager. Empty/false in per_deployment_v1 mode.
+	IngestManagerUp       bool                 `json:"ingest_manager_up,omitempty"`
+	IngestManagerRestarts int                  `json:"ingest_manager_restarts,omitempty"`
+	IngestCameras         []IngestCameraStatus `json:"ingest_cameras,omitempty"`
+	IngestBranches        []IngestBranchStatus `json:"ingest_branches,omitempty"`
 }
 
 type StorageHealth struct {
@@ -130,9 +140,28 @@ func collectRuntimeHealth(cfg *Config) RuntimeHealth {
 			active++
 		}
 	}
-	return RuntimeHealth{RuntimeFingerprint: cfg.RuntimeFingerprint, ActiveDeployments: active,
+	pipelineMode := "per_deployment_v1"
+	ingestSources, workflowBranches := 0, 0
+	var ingestCameras []IngestCameraStatus
+	var ingestBranches []IngestBranchStatus
+	ingestUp := false
+	ingestRestarts := 0
+	if cfg.SingleIngestV2 {
+		pipelineMode = "single_ingest_v2"
+		if topology, _, err := gSingleIngestCoordinator.Snapshot(); err == nil {
+			ingestSources, workflowBranches = len(topology.Sources), len(topology.Branches)
+		}
+		if gIngestManager != nil {
+			ingestCameras, ingestUp, ingestRestarts = gIngestManager.Snapshot()
+			ingestBranches = gIngestManager.BranchSnapshot()
+		}
+	}
+	return RuntimeHealth{RuntimeFingerprint: cfg.RuntimeFingerprint, PipelineMode: pipelineMode,
+		IngestSources: ingestSources, WorkflowBranches: workflowBranches, ActiveDeployments: active,
 		Deployments: snapshot.Deployments, EngineCacheItems: items, EngineCacheBytes: bytes,
-		EngineBuilding: tensorRTEngineBuilding.Load()}
+		EngineBuilding: tensorRTEngineBuilding.Load(),
+		IngestManagerUp: ingestUp, IngestManagerRestarts: ingestRestarts,
+		IngestCameras: ingestCameras, IngestBranches: ingestBranches}
 }
 
 func collectToolHealth(cfg *Config) []ToolHealth {

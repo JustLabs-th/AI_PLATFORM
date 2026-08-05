@@ -357,6 +357,10 @@ func (s *DeploymentSupervisor) reconcile(ctx context.Context, client *Client, ru
 }
 
 func (s *DeploymentSupervisor) stopDeployment(id string) {
+	if cfg := gConfig.Load(); cfg != nil && cfg.SingleIngestV2 {
+		generation := gSingleIngestCoordinator.Remove(id)
+		log.Printf("[single-ingest] removed deployment=%s generation=%d", id, generation)
+	}
 	s.mu.Lock()
 	p, ok := s.procs[id]
 	if ok {
@@ -494,6 +498,19 @@ func (s *DeploymentSupervisor) startDeployment(parentCtx context.Context, client
 		if err != nil {
 			fail("deepstream_prepare_failed", err.Error())
 			return
+		}
+		if cfg.SingleIngestV2 {
+			generation, err := gSingleIngestCoordinator.Upsert(plan.Manifest)
+			if err != nil {
+				fail("single_ingest_topology_failed", err.Error())
+				return
+			}
+			topology, _, err := gSingleIngestCoordinator.Snapshot()
+			if err != nil {
+				fail("single_ingest_topology_failed", err.Error())
+				return
+			}
+			log.Printf("[single-ingest] shadow topology generation=%d sources=%d branches=%d", generation, len(topology.Sources), len(topology.Branches))
 		}
 		s.launchDeepStreamAndSupervise(procCtx, client, runtimeMgr, cfg, d, entry, plan, d.DesiredRevision)
 		return
@@ -662,6 +679,9 @@ func (s *DeploymentSupervisor) launchAndSupervise(procCtx context.Context, clien
 		return
 	}
 	if intentional {
+		if cfg.SingleIngestV2 {
+			gSingleIngestCoordinator.Remove(d.ID)
+		}
 		s.mu.Lock()
 		delete(s.procs, d.ID)
 		s.mu.Unlock()
@@ -688,6 +708,9 @@ func (s *DeploymentSupervisor) launchAndSupervise(procCtx context.Context, clien
 	s.mu.Lock()
 	delete(s.procs, d.ID)
 	s.mu.Unlock()
+	if cfg.SingleIngestV2 {
+		gSingleIngestCoordinator.Remove(d.ID)
+	}
 	_ = client.PostDeploymentStatus(cfg, d.ID, "stopped", "process exited normally", "", nil)
 }
 
@@ -787,6 +810,9 @@ func (s *DeploymentSupervisor) launchDeepStreamAndSupervise(procCtx context.Cont
 		return
 	}
 	if intentional {
+		if cfg.SingleIngestV2 {
+			gSingleIngestCoordinator.Remove(d.ID)
+		}
 		s.mu.Lock()
 		delete(s.procs, d.ID)
 		s.mu.Unlock()
@@ -807,6 +833,9 @@ func (s *DeploymentSupervisor) launchDeepStreamAndSupervise(procCtx context.Cont
 	s.mu.Lock()
 	delete(s.procs, d.ID)
 	s.mu.Unlock()
+	if cfg.SingleIngestV2 {
+		gSingleIngestCoordinator.Remove(d.ID)
+	}
 	_ = client.PostDeploymentStatus(cfg, d.ID, "stopped", "DeepStream process exited normally", "", nil)
 }
 

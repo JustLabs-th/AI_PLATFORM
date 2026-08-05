@@ -1,0 +1,351 @@
+# Edge Agent DeepStream Single-Ingest Migration Plan
+
+## Objective
+
+Move camera ownership from individual Workflow processes to an Edge-level camera pipeline manager. Each physical `camera_key` must create exactly one RTSP session while any number of Workflows can attach independent model, tracker, zone, Python logic, evidence, and preview branches.
+
+## Non-negotiable invariants
+
+- One Edge may run multiple Workflows.
+- Multiple Workflows may share a camera and use different models.
+- One `camera_key` opens at most one upstream RTSP connection.
+- RTSP URLs and credentials never enter manifests, logs, heartbeat, or event payloads.
+- Preview, evidence, or a slow Workflow must never block camera ingest or another Workflow.
+- Logic-only and zone-only deploys never rebuild TensorRT engines or reconnect cameras.
+- A model change replaces only the affected inference branch.
+- The v1 per-deployment runtime remains available behind a feature flag until v2 passes soak testing.
+
+## Target topology
+
+```text
+Camera RTSP (one session)
+  -> depay / parse
+  -> encoded tee
+       -> rolling evidence segments (no re-encode)
+       -> WebRTC preview (passthrough when compatible)
+       -> NVIDIA decode (once)
+            -> NVMM raw-frame tee
+                 -> Workflow A mux / model / tracker / zones
+                 -> Workflow B mux / model / tracker / zones
+                 -> exact-frame snapshot and object crop
+```
+
+## Phase 0 - Safety and contracts
+
+- [x] Checkpoint and push the existing production runtime.
+- [x] Add `SINGLE_INGEST_V2` feature flag, disabled by default.
+- [x] Define a secret-free Edge topology contract.
+- [x] Deduplicate camera sources by stable `camera_key`.
+- [x] Preserve per-Workflow source IDs, zones, models, trackers, and event contracts.
+- [x] Add topology tests for shared cameras, multiple models, and deterministic IDs.
+
+Exit criteria: two manifests sharing cam1 compile to one ingest source and two independent Workflow branches.
+
+## Phase 1 - Edge camera pipeline manager
+
+- [x] Implement an Edge-owned native runtime process instead of one camera-owning process per deployment. (`ai-edge-ingest-manager`, supervised by `ingest_manager.go` behind `SINGLE_INGEST_V2`; stdin NDJSON control so RTSP URIs never reach argv/manifests/disk)
+- [x] Build source bins with `rtspsrc -> depay -> parse -> tee` for H.264/H.265. (`select-stream` rejects non-video/unsupported encodings; `h264parse/h265parse config-interval=-1` so late consumers can join mid-stream)
+- [x] Add TCP transport, bounded jitter buffering, normalized timestamps, reconnect with exponential backoff, and stalled-stream detection. (TCP-only `rtspsrc`, latency = max across branches sharing the camera, shared pipeline clock, 1s→60s backoff with reset after 30s healthy, 10s stall tick)
+- [x] Dynamically add/remove cameras without restarting unrelated sources. (per-camera bin teardown only; unit-tested: retiring one deployment never emits a remove for a camera another deployment still references)
+- [x] Report per-camera FPS, bitrate, last-frame time, reconnect count, codec, and failures. (stdout NDJSON stats every 5s → heartbeat `ingest_cameras`; all output URI-redacted)
+
+Exit criteria: opening preview and deploying two Workflows does not increase the upstream RTSP connection count.
+**Status 2026-08-04: verified on-device (Jetson, JetPack 5.1.2 / L4T R35.4.1, GStreamer 1.16.3).**
+Compiled clean (`-Wall -Wextra -Wpedantic`, zero warnings) and installed to
+`/usr/local/bin/ai-edge-ingest-manager`. Socket-count proof with two real H.264 cameras:
+2 cameras → exactly 2 upstream RTSP connections; duplicate `add_camera` for a shared camera
+(simulating a second Workflow) → still 2; `remove_camera` on one → 1, the surviving source
+untouched, streaming 25 fps / ~4 Mbps throughout; no RTSP URI leaked in any output (grep-verified).
+Full "preview + two Workflows" form of the criterion still needs Phase 2 (branches) and Phase 5
+(preview) to exist. **Found and fixed live:** host-level proxy env (`/etc/environment`) broke every
+rtspsrc connect because GIO's GSocketClient honors `http_proxy`/`all_proxy` while the camera subnet
+was absent from `no_proxy` (v1 survived only because systemd services don't inherit it) — both the
+Go supervisor and the native binary now scrub proxy variables from the ingest process environment.
+
+> **Target platform decision (2026-08-04):** Phase 2+ native work targets **JetPack 6.2
+> (L4T R36.4.x) + DeepStream 7.1**. The new ASUS PE1100N Orin NX 16G currently runs L4T 35.6.2
+> (JetPack 5 line — the "6.2" in R35.6.2 is not JetPack 6.2) with no DeepStream and must be
+> flashed with ASUS's JetPack 6.2 BSP before DS-specific work can build/run. DS 7.1 installer
+> staged in `edge-agent/sdk/`. The DS-agnostic half of Phase 2 (below) was built and live-verified
+> ahead of the flash.
+>
+> **Target platform ready (2026-08-05):** the Orin NX is flashed and the DS toolchain is in place.
+> Verified on-device: L4T **R36.4.4** (JetPack 6.2.1, kernel 5.15.148-tegra), CUDA 12.6,
+> TensorRT 10.3.0.30, GStreamer **1.20.3**, DeepStream **7.1.0** (`nvinfer` plugin 7.1.0).
+> Installing `deepstream-7.1_7.1.0-1_arm64.deb` needs `libyaml-cpp0.7`/`libyaml-cpp-dev` first
+> (not in the BSP); `cmake` + `libjson-glib-dev` were likewise added by hand because the device
+> has **no WAN route** (eth0/eth1 are down; only the `l4tbr0` USB link at 192.168.55.1 is up),
+> so `apt` cannot resolve anything and every package must be side-loaded as a `.deb`.
+> All three native targets build clean on this platform (`-Wall -Wextra -Wpedantic`, zero
+> warnings): `ai-edge-ingest-manager`, `ai-deepstream-runtime`, `libai_yolo_parser.so`.
+> `gst_element_get_request_pad` is deprecated at 1.20, so both sources now route through a
+> `GST_CHECK_VERSION`-guarded `request_pad()` helper that keeps the JetPack 5 fleet (1.16)
+> building warning-free, and DeepStream/CUDA include dirs are marked `SYSTEM` in CMake so
+> third-party header warnings stay out of our build.
+> Element inventory confirmed present for Phase 2-5: `nvv4l2decoder`, `nvstreammux`, `nvinfer`,
+> `nvtracker` (+ `libnvds_nvmultiobjecttracker.so` and the NvDCF/NvSORT/IOU configs),
+> `nvvideoconvert`, `nvv4l2h264enc`/`nvv4l2h265enc`, `nvjpegenc`, `splitmuxsink`, `webrtcbin`.
+> An `nvvideoconvert -> NVMM -> nvstreammux` pipeline runs end to end.
+>
+> **Bench verification without a camera LAN (2026-08-05):** because this device has no
+> camera-network route, the socket-count invariants now run against synthetic RTSP cameras.
+> `tools/rtsp_test_server.cpp` (`ai-rtsp-test-server`, built only when
+> `gstreamer-rtsp-server-1.0` is present, never installed) serves N loopback H.264 mounts with
+> `shared=FALSE`, so a second client would open a second session — exactly the duplication the
+> tests exist to catch. `tools/verify_single_ingest.sh` drives the manager through the full
+> control protocol and counts the ingest process's ESTABLISHED sockets at each step.
+> **Result on JetPack 6.2 / DS 7.1, all PASS:** 2 cameras → 2 sessions; duplicate `add_camera`
+> for a shared camera → still 2; two Workflow branches (3 legs) attached → still 2; removing a
+> branch → still 2; `remove_camera cam2` → 1 with cam1 untouched at 25 fps. No raw RTSP URI and
+> no camera host:port in stdout or stderr.
+> Still requires the camera LAN: real-camera codec/timing variety, H.265 sources, and the
+> reconnect/stall paths under genuine network loss.
+>
+> **Device bring-up (2026-08-05):** eth0 is now on the camera/backend LAN at a static
+> `192.168.89.220/24` via `192.168.89.254` (NetworkManager profile, persists across reboot).
+> Native binaries installed: `/usr/local/bin/ai-edge-ingest-manager`,
+> `/usr/local/bin/ai-deepstream-runtime`, `/usr/local/lib/libai_yolo_parser.so`
+> (`ai-rtsp-test-server` deliberately has no install rule and is absent).
+> `edge-agent` v1.7.1 is installed as a systemd unit and serving :9090, currently unconfigured.
+> Secrets go in root-only `/etc/edge-agent.env` (0600) pulled in by `EnvironmentFile=`, never the
+> world-readable unit file. `edge-agent-deepstream-jp6.conf` is the JetPack 6 drop-in — the
+> existing `edge-agent-deepstream.conf` pins a JetPack 5 engine fingerprint and must not be used
+> here, and it also sets `PYTHON_VERSION=3.10` because JetPack 6.2 ships 3.10 while the code
+> defaults to 3.12 (every runtime venv creation would fail otherwise).
+>
+> **Open items on this device:** `REGISTRATION_SECRET`/`PROJECT_KEY`/`EDGE_KEY` are still blank,
+> so the Edge has not registered. `ffmpeg` is missing (v1 evidence/preview need it; Phases 4-5
+> remove the dependency). There is no WAN route and the corporate proxy at `192.168.75.10:8080`
+> answers `407`, so `apt` cannot install anything until credentials are configured — and any
+> proxy configuration must set `no_proxy` for the camera subnet. The backend at `192.168.89.15`
+> serves a self-signed certificate (`CN=192.168.89.12`, no `subjectAltName`). This does **not**
+> block the Edge: `client.go` sets `InsecureSkipVerify: true` unconditionally, and a live probe
+> from the device reached `https://192.168.89.15/api/ai/v1/edge/register` (401 from the Go API
+> with a deliberately wrong secret, i.e. the route exists and TLS was not the obstacle).
+> It does block browsers, and installing the certificate as a trusted CA is not a workaround —
+> verification then fails with `IP address mismatch` because there is no SAN and CN is no longer
+> consulted. The gateway must reissue with `subjectAltName=IP:192.168.89.15`. Plain HTTP is not
+> an alternative today: port 80 is open but 301-redirects every path to HTTPS, and 8080/8000/3000
+> are closed.
+> Related risk worth scheduling: because `InsecureSkipVerify` has no opt-out, the Edge sends its
+> per-device token over an unauthenticated channel, so anything on the LAN can impersonate the
+> backend and harvest it. Once the certificate carries a SAN, verification should become the
+> default with an explicit dev-only escape hatch.
+
+## Phase 2 - Shared decode and Workflow branches
+
+- [x] Decode once per camera with NVIDIA NVMM buffers. (`nvv4l2decoder` behind the encoded tee →
+  NVMM tee that branches attach to; built lazily on the first branch and released when the last
+  one leaves, so a camera open only for preview/evidence costs no decoder session. **Live-verified
+  2026-08-05 on JetPack 6.2 / DS 7.1:** 3 legs over 2 cameras → exactly 2 decoders, `decode_fps`
+  25.0 matching ingest fps with no drops; removing the last branch of a camera released its
+  decoder while the other kept running.)
+- [x] Create independent leaky queues from the (encoded) tee. (leaky per-branch legs; NVMM raw tee moves here after decode lands)
+- [x] Build one `nvstreammux -> nvinfer -> nvtracker -> zone` branch per Workflow. (mux/infer/
+  tracker are per deployment, never shared: batch size and `batched-push-timeout` are per-Workflow
+  properties, and one shared mux would couple an idle Workflow's batching to a busy one's. Zones
+  and events are Phase 3; the chain currently ends in a counting sink.)
+- [x] Support different models and batch composition for each Workflow. (`add_branch` now carries
+  `inference` — either a ready-made `config_path` or `engine_path` + thresholds from which the
+  manager generates an nvinfer config mirroring the v1 generator — plus `tracker` and `mux`
+  blocks. Inference stays optional so logic-only/ingest-only deployments and the model-free
+  socket tests are unaffected.)
+- [x] Isolate backpressure and failure by branch. (per-leg leaky queue is the isolation boundary; verified branches add no upstream connections)
+- [x] Add branch attach/detach and atomic replacement for deployment revisions. (`add_branch`/`remove_branch` control ops; re-add replaces legs atomically. **2026-08-04 live-verified on JP5 dev box:** 2 branches on one camera → still 1 RTSP session; removing one branch leaves the other + camera untouched; camera rebind (latency change) swaps only the source bin — the persistent pipeline-level tee keeps attached branches alive through reconnects. Go reconcile: cameras before branches, branch diff by deployment_id + camera set, status in heartbeat `ingest_branches`.)
+
+Exit criteria: two Workflows can consume cam1 with different models while cam1 remains one RTSP session.
+**Met 2026-08-05 on a real camera** (`tools/verify_inference_branches.sh`): two deployments with
+separate nvinfer configs (different thresholds, different tracker sizes) on one 2560x1440 camera →
+**1 RTSP session, 1 decoder, 2 inference chains**, both branches at `infer_fps` 23.8 against the
+camera's 25.0 `decode_fps`; removing one Workflow left the other running and did not release the
+shared decode.
+
+**Workflow failure isolation** (`tools/verify_branch_isolation.sh`): a deployment pointed at a
+truncated engine fails at `NvDsInferContext` creation. Bus errors are now attributed to the owning
+deployment via `branch_for_message`, and `fail_branch` tears down only that Workflow, emits
+`branch_state: failed`, and releases any decoder it was the last user of. Verified live: the
+process survived, ingest stayed on one session, and the healthy sibling kept inferring at 22.2
+fps. Previously any error outside a source bin was treated as fatal and killed the process.
+
+**Engines must be prebuilt.** `nvinfer` builds a missing engine synchronously on the calling
+thread — measured at ~2.5 minutes for the sample model — which with a single GLib main loop means
+every camera and every other Workflow on the Edge is frozen for that whole time. The manager now
+refuses: when it generates the config it checks `engine_path` exists and fails just that branch
+otherwise, leaving engine preparation to the Agent (Phase 6's fingerprinted engine reuse). An
+explicit `config_path` is an escape hatch and is not policed, so a config carrying `onnx-file` can
+still stall the process — worth revisiting if that path ever becomes a production route.
+
+Also fixed while building this: `attach_branch_leg` called
+`gst_element_sync_state_with_parent(leg.sink)` unconditionally, but a mux-fed leg has no sink of
+its own, so every inference branch attach logged a `GST_IS_ELEMENT` assertion failure.
+
+New observability: `branch_stats` NDJSON per deployment (`infer_fps`, `inferred_total`, camera
+count, running/failed). `infer_fps` below the camera's `decode_fps` isolates a slow Workflow from
+an ingest problem, which is the distinction Phase 7 needs.
+
+**Shared decode notes (2026-08-05).** Three things had to be settled to make decode production-safe:
+
+- *Canonical encoded format.* The tee now carries `byte-stream`/`au` via a capsfilter after the
+  parser instead of whatever the first consumer negotiated. Left to negotiate, `h264parse` settled
+  on `avc` (the monitor `fakesink` accepts anything) and a decode leg added later could not link at
+  all — `nvv4l2decoder` only accepts `byte-stream`. Fixing the format up front also serves the
+  mid-stream-join requirement, since `config-interval=-1` repeats SPS/PPS inline. Consumers needing
+  `avc` (Phase 4 mp4 evidence) convert inside their own leg.
+- *NVMM surface budget.* Decoded buffers come from a small fixed pool, so every buffer parked in a
+  branch queue is a surface the decoder cannot reuse. NVMM queues are therefore shallow
+  (`kNvmmLegQueueBuffers = 4`, leaky) while the pre-decoder encoded queue stays deep — a slow
+  branch drops its own frames instead of starving decode for the whole camera. The decoder runs
+  with `num-extra-surfaces = 16`, `enable-max-performance`, and `discard-corrupted-frames` (the
+  first frames off a resumed stream are routinely partial, and inference will happily detect on a
+  smeared frame).
+- *Pending legs.* A branch may be reconciled before its camera has negotiated a codec, which is
+  the only moment a decoder can be created. Such legs are parked and attached from
+  `source_pad_added`, so deployment reconciliation never fails on a still-connecting camera.
+
+**Fixed a process-fatal bug found by the new reconnect test.** When an RTSP session dropped,
+`rtspsrc` emitted EOS, which travelled the tee to every sink; once all sinks were EOS the pipeline
+posted EOS on the bus and the handler treated it as unrecoverable and exited — so on a
+single-camera Edge one flaky camera terminated the entire ingest process, and on a multi-camera
+Edge it would take every other camera down with it. EOS is now dropped at each camera's tee sink
+pad and converted into an immediate reconnect (faster than waiting out the 10s stall tick). This
+was pre-existing since Phase 1 and had never been caught because no earlier test killed a camera
+mid-stream. `tools/verify_ingest_reconnect.sh` covers it: camera killed and restored → still one
+RTSP session, decode never rebuilt (`built=1 released=0`), branch legs intact, `decode_fps` back
+to 25.0.
+
+**Verified against real cameras (2026-08-05).** Two Hikvision-class cameras on the plant LAN
+(`profile1`, H.264 High 5.1, **2560x1440** NV12, ~4-4.5 Mbps, 25 fps, no auth) — the first time
+this work ran on anything but the loopback test server. `tools/verify_real_cameras.sh` (both IPs
+passed in via env, nothing hard-coded): 2 cameras → 2 sessions; a Workflow added on each of two
+cameras plus a second Workflow on cam-1 → still 2 sessions, **cam-1 exactly 1 session and 1
+decoder**; `decode_fps` tracked `fps` at 25.0/25.0 with no drops at 2K; removing one of cam-1's
+two Workflows left the survivor's decode untouched; neither camera address appeared anywhere in
+stdout or stderr. The cameras also publish a `vnd.onvif.metadata` track, which `select_stream`
+rejects silently (it only logs for *video* media of an unsupported encoding), so `rtspsrc` never
+creates a pad the pipeline would leave unlinked.
+
+`tools/verify_ingest_silent_loss.sh` closes the other reconnect path: a real camera blackholed
+with a scoped `iptables` DROP produces no FIN and no EOS, so recovery has to come from the stall
+detector rather than the EOS probe. Result: loss detected, process survived, stream and decode
+resumed on exactly 1 session after the rule was removed, decode never rebuilt across the whole
+outage (`built=1 released=0`, 3 reconnect attempts). The rule is removed on every exit path.
+
+**Sizing datum for later phases:** 2560x1440 NV12 is ~5.5 MB per surface, so
+`num-extra-surfaces = 16` costs roughly 88 MB per camera on top of the driver minimum. That is
+comfortable for two cameras on a 16 GB Orin but is the number to revisit when the per-Workflow
+`nvstreammux`/`nvinfer` branches start holding surfaces too, and again before the Phase 7 soak
+test on an 8 GB device.
+
+### Phase 2 remaining work — Go control-plane wiring
+
+The native side can run per-Workflow inference, but nothing in the product can reach it: the Edge
+Agent still sends only `deployment_id` + `cameras`, so every deployment lands as a model-free
+branch. Phase 2 is not closed until a real deployment produces inference through the normal
+reconcile path rather than hand-fed stdin.
+
+The data already exists on the Go side — this is plumbing, not new capability:
+
+- `DeepStreamInference` (`deepstream_manifest.go:41`) already carries `EnginePath`, `Confidence`,
+  `IoU`, `MaxObjects`, `Precision`, populated when the manifest is built (`:154`).
+- `tensorrt_engine.go` already builds engines with a cache key, which satisfies the native side's
+  new refusal to build one inline.
+- `EdgeWorkflowBranch` (`single_ingest_topology.go:23`) already holds `Inference` and `Tracker`
+  per branch.
+
+Concretely:
+
+1. Extend `ingestControlOp` (`ingest_manager.go:109`) with `inference`, `tracker`, and `mux`
+   objects matching the native contract (`config_path` | `engine_path` + `confidence`/`iou`/
+   `max_objects`/`num_classes`/`parser_lib`; `enabled`/`ll_lib`/`ll_config`/`width`/`height`;
+   `width`/`height`/`batched_push_timeout_us`).
+2. `desiredIngestBranches` currently reduces a branch to its camera-key list, which is also what
+   `diffIngestBranches` compares. Both need to carry and compare the inference/tracker/mux
+   settings, or a model change will produce no `add_branch` at all and the Edge will keep running
+   the old model.
+3. Only emit `inference` when `EnginePath` is non-empty and the file exists; otherwise send the
+   branch model-free rather than letting the native side fail it.
+4. Consume the new `branch_stats` NDJSON line (`ingest_manager.go:219` allow-list, `:414` onward)
+   and surface `infer_fps` in the heartbeat next to `ingest_branches`.
+
+Two traps found while building the native side:
+
+- **Do not map `DeepStreamTracker.MinTrackFrames` / `StaleTrackFrames` onto the native `tracker`
+  block.** Those are zone-logic parameters (how many consecutive frames confirm a zone state),
+  not `nvtracker` settings; the native block takes `ll_lib`/`ll_config`/`tracker-width`/
+  `tracker-height` only. They belong with zones in Phase 3.
+- **Batch size is fixed when the chain is built**, from the branch's camera count. A deployment
+  that gains or loses a camera must be re-added, not patched — the mux cannot be rebatched in
+  place. The existing "changed camera set is an add" rule already does the right thing; keep it.
+
+Out of scope here (Phase 6): persisting desired topology across Agent restart, engine reuse by
+fingerprint, and true per-branch diffing that replaces only the changed branch instead of
+rebuilding it.
+
+## Phase 3 - Event and Python logic integration
+
+- Preserve the existing strict NDJSON metadata contract.
+- Keep tracker and zone state isolated by deployment.
+- Bind events to `deployment_id`, `workflow_version_id`, `camera_key`, `source_id`, `track_id`, and `zone_id`.
+- Reload Python logic without restarting native inference.
+- Add configurable entry/exit/dwell/cooldown behavior and diagnostic counters.
+
+Exit criteria: logic-only deployment causes no camera reconnect, engine build, or inference interruption.
+
+## Phase 4 - Evidence from the shared pipeline
+
+- Replace per-camera FFmpeg RTSP readers with encoded `splitmuxsink` rolling segments.
+- Keep bounded one-second segments with disk quotas and atomic cleanup.
+- Assemble before/after video without re-encoding.
+- Capture snapshot and object crop from the exact detection frame/timestamp.
+- Validate bbox bounds, image dimensions, camera identity, and upload lifecycle.
+
+Exit criteria: snapshot, crop, and video match the event camera and timestamp; evidence creates no extra RTSP connection.
+
+## Phase 5 - Shared WebRTC preview
+
+- Replace per-viewer FFmpeg RTSP readers with a branch from the encoded tee.
+- Use H.264 passthrough when browser-compatible and Jetson hardware encoding otherwise.
+- Keep signaling/auth through Backend while media goes Edge to Frontend.
+- Add client limits, idle timeout, leaky queues, and preview health.
+
+Exit criteria: multiple viewers do not add upstream RTSP connections and LAN glass-to-glass latency remains within 100-300 ms under nominal load.
+
+## Phase 6 - Deployment reconciliation and recovery
+
+- Persist desired topology and restore it automatically after Agent restart.
+- Reuse TensorRT engines by runtime/model/profile fingerprint.
+- Replace only changed branches for model/config revisions.
+- Recover one failed camera or Workflow without restarting others.
+- Preserve event spool and in-flight evidence across Backend outages.
+
+Exit criteria: restart, camera loss, Python crash, disk pressure, and Backend outage tests recover without event duplication or cross-Workflow impact.
+
+## Phase 7 - Observability and production rollout
+
+- Extend heartbeat with ingest and branch metrics.
+- Include safe identifiers in logs; never include camera URLs or credentials.
+- Run v1 and v2 shadow comparison without publishing duplicate events.
+- Canary one Edge, then enable v2 per Edge via configuration.
+- Verify one RTSP connection per camera with socket metrics.
+- Complete a 24-hour soak test before making v2 the default.
+- Retain the v1 binary/config rollback path for one release window.
+
+## Acceptance checklist
+
+- [ ] Exactly one upstream RTSP session per camera.
+- [ ] Multiple Workflows and different models can share one camera.
+- [ ] Preview/evidence do not increase upstream connection count.
+- [ ] Slow branches cannot block ingest or other branches.
+- [ ] cam1 and cam2 produce correctly attributed events and evidence.
+- [ ] Snapshot/crop use the exact detection frame.
+- [ ] Logic/zone changes skip TensorRT and camera restart.
+- [ ] Model changes affect only the target branch.
+- [ ] Camera loss does not stop other cameras.
+- [ ] Workflow crash does not stop other Workflows.
+- [ ] Agent restart restores desired deployments automatically.
+- [ ] No credential leakage in files, logs, heartbeat, or events.
+- [ ] Resource quotas and 24-hour soak test pass on Jetson 8 GB.
+
+## Rollback
+
+`SINGLE_INGEST_V2=false` keeps the existing per-deployment DeepStream runtime. Migration changes must not modify published Workflow definitions or event contracts, so an Edge can return to v1 without republishing Workflows.

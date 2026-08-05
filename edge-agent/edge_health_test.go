@@ -28,3 +28,15 @@ func TestProductionHeartbeatIncludesHealthSections(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeHealthReportsPipelineMode(t *testing.T) {
+	root := t.TempDir()
+	cfg := &Config{RuntimeDir: root, EventSpoolDir: root, EvidenceDir: root}
+	if got := collectRuntimeHealth(cfg).PipelineMode; got != "per_deployment_v1" {
+		t.Fatalf("unexpected default pipeline mode %q", got)
+	}
+	cfg.SingleIngestV2 = true
+	if got := collectRuntimeHealth(cfg).PipelineMode; got != "single_ingest_v2" {
+		t.Fatalf("unexpected v2 pipeline mode %q", got)
+	}
+}

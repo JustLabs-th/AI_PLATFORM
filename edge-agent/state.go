@@ -17,6 +17,7 @@ type RuntimeState struct {
 	Cameras       []CameraStatus
 	EventDelivery EventDeliveryStatus
 	Deployments   []DeploymentStatus
+	IngestCameras []IngestCameraStatus
 }
 
 // DeploymentStatus is the operator-visible view of one supervised Workflow
@@ -32,6 +33,12 @@ func (s *RuntimeState) SetDeployments(deployments []DeploymentStatus) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Deployments = deployments
+}
+
+func (s *RuntimeState) SetIngestCameras(cameras []IngestCameraStatus) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.IngestCameras = cameras
 }
 
 // global singleton
@@ -62,9 +69,10 @@ type StatusSnapshot struct {
 	LastHeartbeat *time.Time          `json:"last_heartbeat,omitempty"`
 	LastError     string              `json:"last_error,omitempty"`
 	ModelVersion  int                 `json:"model_version"`
-	Cameras       []CameraStatus      `json:"cameras"`
-	EventDelivery EventDeliveryStatus `json:"event_delivery"`
-	Deployments   []DeploymentStatus  `json:"deployments"`
+	Cameras       []CameraStatus       `json:"cameras"`
+	EventDelivery EventDeliveryStatus  `json:"event_delivery"`
+	Deployments   []DeploymentStatus   `json:"deployments"`
+	IngestCameras []IngestCameraStatus `json:"ingest_cameras,omitempty"`
 }
 
 type EventDeliveryStatus struct {
@@ -98,5 +106,6 @@ func (s *RuntimeState) Snapshot() StatusSnapshot {
 		Cameras:       cams,
 		EventDelivery: s.EventDelivery,
 		Deployments:   append([]DeploymentStatus{}, s.Deployments...),
+		IngestCameras: append([]IngestCameraStatus{}, s.IngestCameras...),
 	}
 }

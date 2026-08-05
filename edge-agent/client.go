@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
-	"io"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -20,7 +19,7 @@ type Client struct {
 	mu       sync.RWMutex
 	base     string
 	http     *http.Client
-	pollHTTP *http.Client // longer timeout for the capture-requests long-poll
+	pollHTTP *http.Client // longer timeout for the live-session long-poll
 }
 
 // SetBase updates the destination used by subsequent requests. The local
@@ -48,9 +47,10 @@ func NewClient(serverURL string) *Client {
 			Timeout:   15 * time.Second,
 			Transport: transport,
 		},
-		// The capture long-poll blocks server-side for RTSP_LONGPOLL_SECONDS
-		// (default 18s); this client's timeout must exceed that plus slack,
-		// or every poll gets truncated locally before the server can respond.
+		// The live-session long-poll blocks server-side for
+		// RTSP_LONGPOLL_SECONDS (default 18s); this client's timeout must
+		// exceed that plus slack, or every poll gets truncated locally before
+		// the server can respond.
 		pollHTTP: &http.Client{
 			Timeout:   45 * time.Second,
 			Transport: transport,
@@ -105,21 +105,6 @@ type ModelInfo struct {
 	DeviceType     string `json:"device_type"`
 }
 
-type DatasetInfo struct {
-	ID          string `json:"id"`
-	ProjectID   string `json:"project_id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-}
-
-type ListDatasetsResponse struct {
-	Data []DatasetInfo `json:"data"`
-}
-
-type UploadImageResponse struct {
-	Data map[string]any `json:"data"`
-}
-
 type EventSource struct {
 	NodeID   string  `json:"node_id"`
 	ToolKey  string  `json:"tool_key"`
@@ -157,19 +142,6 @@ type EventIngestResult struct {
 
 type EventIngestResponse struct {
 	Data EventIngestResult `json:"data"`
-}
-
-// CaptureRequestDTO is what ai-service hands back from a claimed long-poll —
-// mirrors ai-service's edge-facing GET /v1/edge/capture-requests response.
-type CaptureRequestDTO struct {
-	ID        string  `json:"id"`
-	Kind      string  `json:"kind"`
-	CameraKey string  `json:"camera_key"`
-	DatasetID *string `json:"dataset_id,omitempty"`
-}
-
-type captureRequestPollResponse struct {
-	Data *CaptureRequestDTO `json:"data"`
 }
 
 // LiveSessionDTO is what ai-service hands back from a claimed live-preview
@@ -302,79 +274,6 @@ func (c *Client) Heartbeat(cfg *Config, cameras []CameraStatus) (*HeartbeatRespo
 		return nil, err
 	}
 	return &resp, nil
-}
-
-// ListDatasets calls GET /v1/edge/datasets using the edge API token.
-func (c *Client) ListDatasets(cfg *Config) ([]DatasetInfo, error) {
-	var resp ListDatasetsResponse
-	if err := c.get("/v1/edge/datasets", cfg.APIToken, &resp); err != nil {
-		return nil, err
-	}
-	return resp.Data, nil
-}
-
-// UploadImage uploads a raw image byte slice to the dataset.
-func (c *Client) UploadImage(cfg *Config, datasetID, filename string, fileBytes []byte) (map[string]any, error) {
-	var resp UploadImageResponse
-	path := fmt.Sprintf("/v1/edge/datasets/%s/images/upload", datasetID)
-	err := c.postMultipart(path, cfg.APIToken, "image", filename, fileBytes, &resp)
-	if err != nil {
-		return nil, err
-	}
-	return resp.Data, nil
-}
-
-// PollCaptureRequest long-polls GET /v1/edge/capture-requests using the edge
-// API token. Blocks server-side up to ~RTSP_LONGPOLL_SECONDS; returns
-// (nil, nil) on a 204 (nothing pending), ctx cancellation, or timeout.
-func (c *Client) PollCaptureRequest(ctx context.Context, cfg *Config) (*CaptureRequestDTO, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url("/v1/edge/capture-requests"), nil)
-	if err != nil {
-		return nil, err
-	}
-	if cfg.APIToken != "" {
-		req.Header.Set("Authorization", "Bearer "+cfg.APIToken)
-	}
-	resp, err := c.pollHTTP.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, nil
-		}
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNoContent {
-		return nil, nil
-	}
-	if resp.StatusCode >= 400 {
-		var errBody map[string]string
-		json.NewDecoder(resp.Body).Decode(&errBody)
-		return nil, &HTTPError{StatusCode: resp.StatusCode, Message: errBody["error"]}
-	}
-	var out captureRequestPollResponse
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, err
-	}
-	return out.Data, nil
-}
-
-// PostCaptureResult reports a successful dataset_capture — the image is
-// already uploaded via UploadImage; this only links it to the request.
-func (c *Client) PostCaptureResult(cfg *Config, requestID, imageID string) error {
-	body := map[string]string{"image_id": imageID}
-	return c.post(fmt.Sprintf("/v1/edge/capture-requests/%s/result", requestID), cfg.APIToken, body, &struct{}{})
-}
-
-// PostCaptureSnapshot reports a successful preview snapshot capture.
-func (c *Client) PostCaptureSnapshot(cfg *Config, requestID string, data []byte) error {
-	path := fmt.Sprintf("/v1/edge/capture-requests/%s/result", requestID)
-	return c.postMultipart(path, cfg.APIToken, "image", "snapshot.jpg", data, &struct{}{})
-}
-
-// PostCaptureFailure reports that a capture request could not be fulfilled.
-func (c *Client) PostCaptureFailure(cfg *Config, requestID, code, message string) error {
-	body := map[string]string{"status": "failed", "error_code": code, "error_message": message}
-	return c.post(fmt.Sprintf("/v1/edge/capture-requests/%s/result", requestID), cfg.APIToken, body, &struct{}{})
 }
 
 // PollLiveSession long-polls GET /v1/edge/live-sessions using the edge API
@@ -621,43 +520,6 @@ func (c *Client) get(path, bearerToken string, out any) error {
 		var errBody map[string]string
 		json.NewDecoder(resp.Body).Decode(&errBody)
 		return &HTTPError{StatusCode: resp.StatusCode, Message: errBody["error"]}
-	}
-	return json.NewDecoder(resp.Body).Decode(out)
-}
-
-func (c *Client) postMultipart(path, bearerToken, fieldName, filename string, fileBytes []byte, out any) error {
-	bodyBuf := &bytes.Buffer{}
-	bodyWriter := multipart.NewWriter(bodyBuf)
-
-	fileWriter, err := bodyWriter.CreateFormFile(fieldName, filename)
-	if err != nil {
-		return err
-	}
-
-	_, err = io.Copy(fileWriter, bytes.NewReader(fileBytes))
-	if err != nil {
-		return err
-	}
-
-	bodyWriter.Close()
-
-	req, err := http.NewRequest(http.MethodPost, c.url(path), bodyBuf)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", bodyWriter.FormDataContentType())
-	if bearerToken != "" {
-		req.Header.Set("Authorization", "Bearer "+bearerToken)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		var errBody map[string]string
-		json.NewDecoder(resp.Body).Decode(&errBody)
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, errBody["error"])
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }

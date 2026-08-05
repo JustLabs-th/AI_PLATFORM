@@ -20,6 +20,10 @@ RestartSec=5
 # Environment=PYTHON_VERSION=3.12
 # Environment=PACKAGE_INDEX_URL=https://your-approved-python-mirror/simple
 # Environment=WEB_PORT=9090
+# The local UI is Basic-auth protected. WEB_USERNAME defaults to "edge";
+# WEB_PASSWORD has no default and the UI refuses every request until it is set.
+# Put it in a 0600 EnvironmentFile, never here (this unit is world-readable).
+# Environment=WEB_USERNAME=edge
 
 # Standard Output/Error Logging
 StandardOutput=journal
