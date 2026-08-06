@@ -28,17 +28,20 @@ type Config struct {
 	FileConfig
 
 	// Secrets — from env only, never written to file
-	APIToken            string
-	TokenFile           string
-	RegistrationSecret  string
-	ModelDir            string
-	RuntimeDir          string
-	PythonExecutable    string
-	PythonVersion       string
-	PackageIndexURL     string
-	EventSpoolDir       string
-	EvidenceDir         string
-	FFmpegBinary        string
+	APIToken           string
+	TokenFile          string
+	RegistrationSecret string
+	ModelDir           string
+	RuntimeDir         string
+	PythonExecutable   string
+	PythonVersion      string
+	PackageIndexURL    string
+	EventSpoolDir      string
+	EvidenceDir        string
+	// EvidenceMaxFiles bounds the native (v2) rolling evidence buffer: this
+	// many 1-second segments are kept per camera before the oldest is
+	// dropped. 90 matches v1 EvidenceManager's fixed 90-second prune window.
+	EvidenceMaxFiles    int
 	DeepStreamBinary    string
 	IngestManagerBinary string
 	TensorRTBuilder     string
@@ -127,7 +130,7 @@ func loadConfig() *Config {
 		PackageIndexURL:         getEnv("PACKAGE_INDEX_URL", ""),
 		EventSpoolDir:           getEnv("EVENT_SPOOL_DIR", "/var/lib/edge-agent/event-spool"),
 		EvidenceDir:             getEnv("EVIDENCE_DIR", "/var/lib/edge-agent/evidence"),
-		FFmpegBinary:            getEnv("FFMPEG_BINARY", "ffmpeg"),
+		EvidenceMaxFiles:        getEnvInt("EVIDENCE_MAX_FILES", 90),
 		DeepStreamBinary:        getEnv("DEEPSTREAM_RUNTIME_BINARY", "/usr/local/bin/ai-deepstream-runtime"),
 		IngestManagerBinary:     getEnv("INGEST_MANAGER_BINARY", "/usr/local/bin/ai-edge-ingest-manager"),
 		TensorRTBuilder:         getEnv("TENSORRT_BUILDER", "/usr/src/tensorrt/bin/trtexec"),

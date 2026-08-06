@@ -7,9 +7,12 @@
 // upstream connections.
 //
 // Control protocol: NDJSON on stdin, one command per line.
-//   {"op":"add_camera","camera_key":"cam1","uri":"rtsp://...","latency_ms":200,"source_id":0}
+//   {"op":"add_camera","camera_key":"cam1","uri":"rtsp://...","latency_ms":200,"source_id":0,
+//    "evidence_dir":"/var/lib/edge-agent/evidence/buffer/cam1","evidence_max_files":90}
 //   {"op":"remove_camera","camera_key":"cam1"}
 //   {"op":"shutdown"}
+// evidence_dir/evidence_max_files are optional: omitted or empty means this
+// camera does not buffer evidence.
 // RTSP URIs arrive ONLY over stdin — never argv (visible in /proc) and never
 // a manifest file. Nothing this process writes (stdout, stderr) may contain
 // a URI; redact_uris() enforces that on every log line.
@@ -19,21 +22,27 @@
 //   {"type":"ingest_state","camera_key":...,"state":...} on every transition
 //   {"type":"ingest_stats","camera_key":...,...}         every stats tick
 #include <gst/gst.h>
+#include <gst/app/gstappsink.h>  // evidence snapshots are pulled out via appsink
 #include <gstnvdsmeta.h>
 #include <json-glib/json-glib.h>
 #include <nvdsmeta.h>
+#include <glib/gstdio.h>  // g_mkdir_with_parents, for the evidence buffer directory
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <fstream>
 #include <functional>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -59,6 +68,28 @@ constexpr int kNvmmLegQueueBuffers = 4;
 // several concurrent branches plus frames in flight inside the DeepStream
 // chain. Property range is 0-55 and is only settable in NULL/READY.
 constexpr int kDecoderExtraSurfaces = 16;
+// Evidence buffers are host-memory stream copies (no decode), so — like the
+// pre-decoder queue — this can be generous: it only has to absorb a momentary
+// disk stall, never anything GPU-scarce.
+constexpr int kEvidenceQueueBuffers = 60;
+// One-second segments; matches the Agent's (Unix-epoch).ts naming and the
+// v1 runtime's ffmpeg `-segment_time 1`, so the assembly logic that selects a
+// window from segment filenames is unchanged by which runtime wrote them.
+constexpr guint64 kEvidenceSegmentSeconds = 1;
+// Rolling-buffer depth when the Agent does not specify one: 90 one-second
+// segments, matching v1's fixed 90-second EvidenceManager.prune() window.
+constexpr guint kEvidenceDefaultMaxFiles = 90;
+// Decoded frames held as JPEGs so a zone event can be matched to the EXACT
+// frame that produced it. The zone probe sits behind the mux
+// (batched-push-timeout), nvinfer and nvtracker, so it observes a frame
+// noticeably later than the snapshot leg — which taps the NVMM tee directly.
+// The ring only has to span that skew: ~0.5s at 30fps covers it several times
+// over. Each entry is one full-resolution JPEG (~400 KB at 2560x1440), so this
+// is roughly 6 MB per camera.
+constexpr size_t kSnapshotRingFrames = 16;
+// Snapshot JPEGs written for zone events but never claimed (the Workflow's
+// Python logic declined evidence for that event) are pruned like segments.
+constexpr guint kSnapshotMaxFiles = 64;
 
 struct CameraSpec {
   std::string camera_key;
@@ -113,6 +144,36 @@ struct CameraSource {
   GstElement* nvmm_tee{};
   GstPad* decode_tee_pad{};     // request pad on the encoded tee feeding decode
   std::string decode_codec;     // codec the current decoder was built for
+
+  // Evidence recording: encoded tee -> queue -> splitmuxsink, writing rolling
+  // 1s segments directly to the Agent-owned buffer directory. Lives at
+  // PIPELINE level like the tee itself — built once per camera, independent
+  // of any Workflow branch, and unaffected by source-bin reconnects. Empty
+  // evidence_dir means the Agent has not requested recording for this camera.
+  GstElement* evidence_queue{};
+  GstElement* evidence_sink{};       // splitmuxsink
+  GstPad* evidence_tee_pad{};        // request pad on the encoded tee
+  std::string evidence_dir;
+  guint evidence_max_files{};        // 0 -> kEvidenceDefaultMaxFiles
+  gint64 evidence_segments{};        // cumulative, written from format-location
+
+  // Exact-frame snapshots: NVMM tee -> queue -> nvjpegenc -> appsink, keeping
+  // the last few decoded frames as JPEGs so a zone event can be matched to the
+  // frame that actually produced it rather than seeking into recorded video
+  // and landing on whatever keyframe is nearest. Full source resolution,
+  // because it taps the tee before the per-Workflow mux scales anything.
+  // Built lazily: only a branch with zones can produce an event that needs one.
+  GstElement* snapshot_queue{};
+  GstElement* snapshot_encoder{};
+  GstElement* snapshot_sink{};       // appsink
+  GstPad* snapshot_tee_pad{};        // request pad on the NVMM tee
+  std::string snapshot_dir;          // <evidence_dir>/frames
+  // Written by the appsink's streaming thread, read by the zone probe's
+  // streaming thread — different threads, so this needs a real lock rather
+  // than the atomics used for the plain counters elsewhere.
+  std::mutex snapshot_mutex;
+  std::deque<std::pair<GstClockTime, std::vector<guint8>>> snapshot_ring;
+  gint64 snapshots_written{};
   gint64 decoded_frames{};      // written from the decoder's streaming thread
   gint64 prev_decoded_frames{};
 
@@ -260,6 +321,11 @@ struct WorkflowBranch {
   // camera each keep their own confirmations and fire independently.
   std::map<int, std::vector<Zone>> zones;
   std::map<int, std::string> camera_keys;  // source_id -> camera_key, for the payload
+  // source_id -> the camera whose snapshot ring an event on that source should
+  // be matched against. Held per branch, populated when the leg attaches and
+  // cleared when it detaches, so the zone probe never has to read
+  // manager.sources from a streaming thread while the main loop mutates it.
+  std::map<int, CameraSource*> snapshot_sources;
   // tracks is owned exclusively by the streaming thread that runs the zone
   // probe. The stats tick runs on the main loop and must NOT touch it —
   // reading .size() there is a data race on a std::map being mutated
@@ -428,6 +494,19 @@ void emit_stats(CameraSource& source) {
     json_builder_set_member_name(b, "last_error");
     json_builder_add_string_value(b, source.last_error.c_str());
   }
+  // evidence:false with a non-empty evidence_dir configured means the leg
+  // failed (see fail_evidence) — distinguishable from "recording was never
+  // requested for this camera" only by cross-referencing the add_camera the
+  // Agent sent, which is why evidence_segments (cumulative, so it visibly
+  // stops moving on failure too) is reported alongside rather than instead.
+  json_builder_set_member_name(b, "evidence");
+  json_builder_add_boolean_value(b, source.evidence_sink != nullptr);
+  json_builder_set_member_name(b, "evidence_segments");
+  json_builder_add_int_value(b, __atomic_load_n(&source.evidence_segments, __ATOMIC_RELAXED));
+  json_builder_set_member_name(b, "snapshots");
+  json_builder_add_boolean_value(b, source.snapshot_sink != nullptr);
+  json_builder_set_member_name(b, "snapshots_written");
+  json_builder_add_int_value(b, __atomic_load_n(&source.snapshots_written, __ATOMIC_RELAXED));
   json_builder_end_object(b);
   emit_json(b);
 }
@@ -729,6 +808,9 @@ GstPadProbeReturn decode_probe(GstPad*, GstPadProbeInfo* info, gpointer user_dat
 }
 
 void teardown_decode(Manager& manager, CameraSource& source);
+// Defined below with the snapshot machinery; teardown_decode must be able to
+// drop the JPEG ring first, since it hangs off the NVMM tee decode owns.
+void teardown_snapshot_leg(Manager& manager, CameraSource& source);
 
 // ensure_decode builds the camera's single shared decode chain. Decoding once
 // per camera — not once per Workflow — is the whole point of single ingest:
@@ -841,9 +923,12 @@ bool ensure_decode(Manager& manager, CameraSource& source) {
 }
 
 // teardown_decode releases the hardware decoder session. Only safe with no
-// legs attached to the NVMM tee — callers guarantee that.
+// Workflow legs attached to the NVMM tee — callers guarantee that. The
+// snapshot ring is this function's own responsibility, since it is the one
+// consumer of that tee decode created rather than a branch.
 void teardown_decode(Manager& manager, CameraSource& source) {
   if (!source.nvmm_tee) return;
+  teardown_snapshot_leg(manager, source);
   if (source.decode_tee_pad) {
     GstPad* in_sink = gst_element_get_static_pad(source.decode_queue, "sink");
     gst_pad_unlink(source.decode_tee_pad, in_sink);
@@ -860,6 +945,385 @@ void teardown_decode(Manager& manager, CameraSource& source) {
   source.decode_queue = source.decoder = source.nvmm_queue = source.nvmm_tee = nullptr;
   source.decode_codec.clear();
   log_line(source.spec.camera_key, "shared decode released");
+}
+
+// --- evidence recording -------------------------------------------------------
+//
+// Rolling encoded segments straight off the camera's shared tee — no re-encode,
+// no decode, and critically no second RTSP session: v1's evidence recorder
+// opened its own ffmpeg RTSP reader per camera, which is exactly the
+// duplicate-connection problem single ingest exists to eliminate. This taps
+// the same tee every other consumer uses.
+
+// prune_evidence_dir enforces the rolling-buffer quota by hand.
+//
+// splitmuxsink's own max-files property is documented to delete old files
+// once the limit is reached, but that turns out not to hold once a
+// format-location signal handler is supplying filenames: verified live with a
+// minimal repro (max-files=3, a trivial format-location callback) — 12
+// segments accumulated over 12 seconds with none ever deleted. Evidence needs
+// filenames the Agent's existing selection logic understands (Unix-epoch
+// seconds, matching v1), which requires the signal, so the property cannot be
+// relied on here; this replaces it.
+//
+// Safe to call every time a new segment is about to be named: the file being
+// named does not exist yet, so it can never be the one pruned.
+void prune_evidence_dir(const std::string& dir, guint max_files) {
+  if (max_files == 0) return;  // 0 means unbounded, matching the gst property's own convention
+  GError* error = nullptr;
+  GDir* handle = g_dir_open(dir.c_str(), 0, &error);
+  if (!handle) {
+    g_clear_error(&error);
+    return;
+  }
+  std::vector<std::pair<gint64, std::string>> segments;  // (epoch, full path)
+  const gchar* name;
+  while ((name = g_dir_read_name(handle)) != nullptr) {
+    const std::string filename(name);
+    if (filename.size() < 4 || filename.compare(filename.size() - 3, 3, ".ts") != 0) continue;
+    gchar* end = nullptr;
+    const gint64 epoch = g_ascii_strtoll(filename.c_str(), &end, 10);
+    if (end != filename.c_str() + filename.size() - 3) continue;  // not a plain "<digits>.ts"
+    segments.emplace_back(epoch, dir + "/" + filename);
+  }
+  g_dir_close(handle);
+  if (segments.size() <= max_files) return;
+  std::sort(segments.begin(), segments.end());  // oldest (lowest epoch) first
+  const size_t excess = segments.size() - max_files;
+  for (size_t i = 0; i < excess; ++i) g_remove(segments[i].second.c_str());
+}
+
+// evidence_format_location names each new segment file. Filenames are the
+// segment's own wall-clock second — matching the Agent's existing
+// (Unix-epoch).ts convention — so the assembly logic that selects a window and
+// derives a seek offset from a filename works unchanged regardless of which
+// runtime wrote the segment.
+gchar* evidence_format_location(GstElement*, guint /*fragment_id*/, gpointer user_data) {
+  auto* source = static_cast<CameraSource*>(user_data);
+  const guint max_files =
+      source->evidence_max_files > 0 ? source->evidence_max_files : kEvidenceDefaultMaxFiles;
+  prune_evidence_dir(source->evidence_dir, max_files);
+  const gint64 epoch_seconds = g_get_real_time() / G_USEC_PER_SEC;
+  __atomic_add_fetch(&source->evidence_segments, 1, __ATOMIC_RELAXED);
+  return g_strdup_printf("%s/%" G_GINT64_FORMAT ".ts", source->evidence_dir.c_str(), epoch_seconds);
+}
+
+// ensure_evidence_leg builds the camera's rolling evidence buffer exactly once
+// per camera lifetime. A no-op when evidence_dir is empty (the Agent has not
+// requested recording for this camera) or the leg already exists, so callers
+// can call it unconditionally on every add_camera without worrying about
+// rebuilding a healthy leg.
+bool ensure_evidence_leg(Manager& manager, CameraSource& source) {
+  if (source.evidence_sink) return true;
+  if (source.evidence_dir.empty() || !source.tee) return false;
+
+  // The Agent computes and would normally create this directory, but under
+  // v2 it never runs anything that touches the filesystem for evidence — the
+  // native side is the sole writer, so it is the one that must ensure the
+  // directory exists.
+  if (g_mkdir_with_parents(source.evidence_dir.c_str(), 0700) != 0 && errno != EEXIST) {
+    log_line(source.spec.camera_key, "could not create evidence directory " + source.evidence_dir);
+    return false;
+  }
+
+  const std::string name = "camera-" + std::to_string(source.spec.source_id) + "-evidence";
+  GstElement* queue = gst_element_factory_make("queue", (name + "-queue").c_str());
+  GstElement* sink = gst_element_factory_make("splitmuxsink", (name + "-sink").c_str());
+  if (!queue || !sink) {
+    log_line(source.spec.camera_key, "missing GStreamer elements for evidence (queue/splitmuxsink)");
+    for (GstElement* e : {queue, sink}) if (e) gst_object_unref(e);
+    return false;
+  }
+
+  // Encoded, host-memory buffers: leak oldest so a slow disk can never
+  // backpressure the tee and stall ingest, decode, or a Workflow branch.
+  g_object_set(queue, "leaky", 2, "max-size-buffers", kEvidenceQueueBuffers,
+               "max-size-bytes", 0, "max-size-time", static_cast<guint64>(0), nullptr);
+
+  // mpegtsmux needs no finalization step on an interrupted write (unlike
+  // mp4mux's moov atom), so a killed process never leaves a corrupt segment in
+  // the rolling buffer — matching v1's choice of .ts for the same reason.
+  // NOT setting max-files here: it stops pruning once format-location supplies
+  // filenames (see prune_evidence_dir), so it would be dead configuration that
+  // misleads a future reader into thinking GStreamer is enforcing the quota.
+  g_object_set(sink,
+               "muxer-factory", "mpegtsmux",
+               "max-size-time", kEvidenceSegmentSeconds * GST_SECOND,
+               nullptr);
+  g_signal_connect(sink, "format-location", G_CALLBACK(evidence_format_location), &source);
+
+  gst_bin_add_many(GST_BIN(manager.pipeline), queue, sink, nullptr);
+  if (!gst_element_link(queue, sink)) {
+    log_line(source.spec.camera_key, "failed to link evidence leg");
+    for (GstElement* e : {queue, sink}) {
+      gst_element_set_state(e, GST_STATE_NULL);
+      gst_bin_remove(GST_BIN(manager.pipeline), e);
+    }
+    return false;
+  }
+
+  // PLAYING before joining the live tee — the same ordering fixed for decode
+  // and branch legs: linking first leaves a window where the tee pushes into
+  // an element still in NULL, which stops the camera's streaming task.
+  gst_element_sync_state_with_parent(queue);
+  gst_element_sync_state_with_parent(sink);
+
+  GstPad* tee_pad = request_pad(source.tee, "src_%u");
+  GstPad* queue_sink = gst_element_get_static_pad(queue, "sink");
+  const bool linked = tee_pad && gst_pad_link(tee_pad, queue_sink) == GST_PAD_LINK_OK;
+  gst_object_unref(queue_sink);
+  if (!linked) {
+    log_line(source.spec.camera_key, "failed to attach evidence leg to the encoded tee");
+    if (tee_pad) {
+      gst_element_release_request_pad(source.tee, tee_pad);
+      gst_object_unref(tee_pad);
+    }
+    for (GstElement* e : {queue, sink}) {
+      gst_element_set_state(e, GST_STATE_NULL);
+      gst_bin_remove(GST_BIN(manager.pipeline), e);
+    }
+    return false;
+  }
+
+  source.evidence_queue = queue;
+  source.evidence_sink = sink;
+  source.evidence_tee_pad = tee_pad;
+  log_line(source.spec.camera_key, "evidence recording started (" + source.evidence_dir + ")");
+  return true;
+}
+
+void teardown_evidence(Manager& manager, CameraSource& source) {
+  if (!source.evidence_sink) return;
+  if (source.evidence_tee_pad) {
+    GstPad* queue_sink = gst_element_get_static_pad(source.evidence_queue, "sink");
+    gst_pad_unlink(source.evidence_tee_pad, queue_sink);
+    gst_object_unref(queue_sink);
+    if (source.tee) gst_element_release_request_pad(source.tee, source.evidence_tee_pad);
+    gst_object_unref(source.evidence_tee_pad);
+    source.evidence_tee_pad = nullptr;
+  }
+  for (GstElement* e : {source.evidence_queue, source.evidence_sink}) {
+    if (!e) continue;
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_bin_remove(GST_BIN(manager.pipeline), e);
+  }
+  source.evidence_queue = source.evidence_sink = nullptr;
+  log_line(source.spec.camera_key, "evidence recording stopped");
+}
+
+// --- exact-frame snapshots ----------------------------------------------------
+
+// snapshot_new_sample keeps the most recent decoded frames as JPEGs. Runs on
+// the appsink's streaming thread.
+GstFlowReturn snapshot_new_sample(GstAppSink* sink, gpointer user_data) {
+  auto* source = static_cast<CameraSource*>(user_data);
+  GstSample* sample = gst_app_sink_pull_sample(sink);
+  if (!sample) return GST_FLOW_OK;
+  GstBuffer* buffer = gst_sample_get_buffer(sample);
+  GstMapInfo info;
+  if (buffer && gst_buffer_map(buffer, &info, GST_MAP_READ)) {
+    std::vector<guint8> jpeg(info.data, info.data + info.size);
+    const GstClockTime pts = GST_BUFFER_PTS(buffer);
+    gst_buffer_unmap(buffer, &info);
+    std::lock_guard<std::mutex> lock(source->snapshot_mutex);
+    source->snapshot_ring.emplace_back(pts, std::move(jpeg));
+    while (source->snapshot_ring.size() > kSnapshotRingFrames) source->snapshot_ring.pop_front();
+  }
+  gst_sample_unref(sample);
+  return GST_FLOW_OK;
+}
+
+// prune_snapshot_dir bounds the frames directory. Snapshots are written for
+// every zone event, but only the ones whose Workflow logic actually requests
+// evidence are ever claimed and deleted by the Agent; the rest would otherwise
+// accumulate forever.
+void prune_snapshot_dir(const std::string& dir, guint max_files) {
+  if (max_files == 0 || dir.empty()) return;
+  GError* error = nullptr;
+  GDir* handle = g_dir_open(dir.c_str(), 0, &error);
+  if (!handle) {
+    g_clear_error(&error);
+    return;
+  }
+  std::vector<std::pair<gint64, std::string>> frames;
+  const gchar* name;
+  while ((name = g_dir_read_name(handle)) != nullptr) {
+    const std::string filename(name);
+    if (filename.size() < 5 || filename.compare(filename.size() - 4, 4, ".jpg") != 0) continue;
+    gchar* end = nullptr;
+    const gint64 key = g_ascii_strtoll(filename.c_str(), &end, 10);
+    if (end != filename.c_str() + filename.size() - 4) continue;
+    frames.emplace_back(key, dir + "/" + filename);
+  }
+  g_dir_close(handle);
+  if (frames.size() <= max_files) return;
+  std::sort(frames.begin(), frames.end());
+  const size_t excess = frames.size() - max_files;
+  for (size_t i = 0; i < excess; ++i) g_remove(frames[i].second.c_str());
+}
+
+// write_snapshot_for_pts finds the buffered frame matching a detection and
+// writes it out, returning the path (empty when no frame is available).
+//
+// The match is by presentation timestamp, which is the same clock the zone
+// probe reads from NvDsFrameMeta.buf_pts — the mux carries the decoder's PTS
+// through unchanged, so an exact hit is the normal case. Nearest-frame is
+// accepted as a fallback rather than dropping the snapshot entirely, but the
+// distance is reported so a systematic mismatch cannot hide.
+std::string write_snapshot_for_pts(CameraSource& source, GstClockTime target_pts) {
+  if (source.snapshot_dir.empty()) return "";
+  std::vector<guint8> jpeg;
+  GstClockTime chosen = GST_CLOCK_TIME_NONE;
+  {
+    std::lock_guard<std::mutex> lock(source.snapshot_mutex);
+    if (source.snapshot_ring.empty()) return "";
+    const std::pair<GstClockTime, std::vector<guint8>>* best = nullptr;
+    GstClockTime best_delta = GST_CLOCK_TIME_NONE;
+    for (const auto& entry : source.snapshot_ring) {
+      if (!GST_CLOCK_TIME_IS_VALID(entry.first)) continue;
+      const GstClockTime delta =
+          entry.first > target_pts ? entry.first - target_pts : target_pts - entry.first;
+      if (!best || delta < best_delta) {
+        best = &entry;
+        best_delta = delta;
+      }
+    }
+    // Fall back to the newest frame when nothing carries a usable PTS at all.
+    if (!best) best = &source.snapshot_ring.back();
+    chosen = best->first;
+    jpeg = best->second;
+  }
+  if (jpeg.empty()) return "";
+
+  if (g_mkdir_with_parents(source.snapshot_dir.c_str(), 0700) != 0 && errno != EEXIST) {
+    log_line(source.spec.camera_key, "could not create snapshot directory " + source.snapshot_dir);
+    return "";
+  }
+  prune_snapshot_dir(source.snapshot_dir, kSnapshotMaxFiles);
+
+  gchar* path = g_strdup_printf("%s/%" G_GUINT64_FORMAT ".jpg", source.snapshot_dir.c_str(),
+                                static_cast<guint64>(target_pts));
+  const std::string result(path);
+  g_free(path);
+  // Write to a temp name and rename: the Agent may be scanning this directory
+  // concurrently, and a half-written JPEG would fail its validation for no
+  // real reason.
+  const std::string temporary = result + ".part";
+  std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+  if (!out) {
+    log_line(source.spec.camera_key, "could not write snapshot to " + source.snapshot_dir);
+    return "";
+  }
+  out.write(reinterpret_cast<const char*>(jpeg.data()), static_cast<std::streamsize>(jpeg.size()));
+  out.close();
+  if (!out || g_rename(temporary.c_str(), result.c_str()) != 0) {
+    g_remove(temporary.c_str());
+    log_line(source.spec.camera_key, "could not finalise snapshot in " + source.snapshot_dir);
+    return "";
+  }
+  __atomic_add_fetch(&source.snapshots_written, 1, __ATOMIC_RELAXED);
+  if (GST_CLOCK_TIME_IS_VALID(chosen) && chosen != target_pts) {
+    log_line(source.spec.camera_key,
+             "snapshot matched a neighbouring frame (off by " +
+                 std::to_string(static_cast<gint64>(chosen > target_pts ? chosen - target_pts
+                                                                        : target_pts - chosen) /
+                                GST_MSECOND) +
+                 " ms)");
+  }
+  return result;
+}
+
+// ensure_snapshot_leg attaches the JPEG ring to the camera's decoded output.
+// Only a branch with zones can produce an event that needs a snapshot, so this
+// is built on demand rather than encoding every decoded frame of every camera
+// for the whole life of the process.
+bool ensure_snapshot_leg(Manager& manager, CameraSource& source) {
+  if (source.snapshot_sink) return true;
+  if (!source.nvmm_tee || source.evidence_dir.empty()) return false;
+
+  const std::string name = "camera-" + std::to_string(source.spec.source_id) + "-snapshot";
+  GstElement* queue = gst_element_factory_make("queue", (name + "-queue").c_str());
+  GstElement* encoder = gst_element_factory_make("nvjpegenc", (name + "-jpegenc").c_str());
+  GstElement* sink = gst_element_factory_make("appsink", (name + "-sink").c_str());
+  if (!queue || !encoder || !sink) {
+    log_line(source.spec.camera_key, "missing GStreamer elements for snapshots (queue/nvjpegenc/appsink)");
+    for (GstElement* e : {queue, encoder, sink}) if (e) gst_object_unref(e);
+    return false;
+  }
+
+  // NVMM surfaces again: keep this shallow for the same reason branch legs are
+  // (see kNvmmLegQueueBuffers) — buffers parked here are surfaces the decoder
+  // cannot reuse.
+  g_object_set(queue, "leaky", 2, "max-size-buffers", kNvmmLegQueueBuffers,
+               "max-size-bytes", 0, "max-size-time", static_cast<guint64>(0), nullptr);
+  // Drop rather than block if the ring is not drained: a snapshot is
+  // best-effort evidence and must never backpressure decode.
+  g_object_set(sink, "emit-signals", FALSE, "sync", FALSE, "max-buffers", 2, "drop", TRUE, nullptr);
+
+  GstAppSinkCallbacks callbacks{};
+  callbacks.new_sample = snapshot_new_sample;
+  gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, &source, nullptr);
+
+  gst_bin_add_many(GST_BIN(manager.pipeline), queue, encoder, sink, nullptr);
+  if (!gst_element_link_many(queue, encoder, sink, nullptr)) {
+    log_line(source.spec.camera_key, "failed to link the snapshot leg");
+    for (GstElement* e : {queue, encoder, sink}) {
+      gst_element_set_state(e, GST_STATE_NULL);
+      gst_bin_remove(GST_BIN(manager.pipeline), e);
+    }
+    return false;
+  }
+
+  // PLAYING before joining the live tee, as everywhere else.
+  for (GstElement* e : {queue, encoder, sink}) gst_element_sync_state_with_parent(e);
+
+  GstPad* tee_pad = request_pad(source.nvmm_tee, "src_%u");
+  GstPad* queue_sink = gst_element_get_static_pad(queue, "sink");
+  const bool linked = tee_pad && gst_pad_link(tee_pad, queue_sink) == GST_PAD_LINK_OK;
+  gst_object_unref(queue_sink);
+  if (!linked) {
+    log_line(source.spec.camera_key, "failed to attach the snapshot leg to the NVMM tee");
+    if (tee_pad) {
+      gst_element_release_request_pad(source.nvmm_tee, tee_pad);
+      gst_object_unref(tee_pad);
+    }
+    for (GstElement* e : {queue, encoder, sink}) {
+      gst_element_set_state(e, GST_STATE_NULL);
+      gst_bin_remove(GST_BIN(manager.pipeline), e);
+    }
+    return false;
+  }
+
+  source.snapshot_queue = queue;
+  source.snapshot_encoder = encoder;
+  source.snapshot_sink = sink;
+  source.snapshot_tee_pad = tee_pad;
+  source.snapshot_dir = source.evidence_dir + "/frames";
+  log_line(source.spec.camera_key, "exact-frame snapshots ready");
+  return true;
+}
+
+void teardown_snapshot_leg(Manager& manager, CameraSource& source) {
+  if (!source.snapshot_sink) return;
+  if (source.snapshot_tee_pad) {
+    GstPad* queue_sink = gst_element_get_static_pad(source.snapshot_queue, "sink");
+    gst_pad_unlink(source.snapshot_tee_pad, queue_sink);
+    gst_object_unref(queue_sink);
+    if (source.nvmm_tee) gst_element_release_request_pad(source.nvmm_tee, source.snapshot_tee_pad);
+    gst_object_unref(source.snapshot_tee_pad);
+    source.snapshot_tee_pad = nullptr;
+  }
+  for (GstElement* e : {source.snapshot_queue, source.snapshot_encoder, source.snapshot_sink}) {
+    if (!e) continue;
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_bin_remove(GST_BIN(manager.pipeline), e);
+  }
+  source.snapshot_queue = source.snapshot_encoder = source.snapshot_sink = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(source.snapshot_mutex);
+    source.snapshot_ring.clear();
+  }
+  log_line(source.spec.camera_key, "exact-frame snapshots stopped");
 }
 
 // detach_branch_leg removes one branch's leg from one camera's NVMM tee.
@@ -958,7 +1422,8 @@ GstPadProbeReturn branch_infer_probe(GstPad*, GstPadProbeInfo* info, gpointer us
 // process serves them all).
 void emit_zone_event(const WorkflowBranch& branch, int source_id, const std::string& camera_key,
                      const Zone& zone, const NvDsObjectMeta* object,
-                     double frame_width, double frame_height) {
+                     double frame_width, double frame_height,
+                     const std::string& snapshot_path) {
   JsonBuilder* b = json_builder_new();
   json_builder_begin_object(b);
   json_builder_set_member_name(b, "type");
@@ -967,6 +1432,14 @@ void emit_zone_event(const WorkflowBranch& branch, int source_id, const std::str
   json_builder_add_string_value(b, branch.deployment_id.c_str());
   json_builder_set_member_name(b, "source_id");
   json_builder_add_int_value(b, source_id);
+  // Sits OUTSIDE payload: the payload is the v1 detection contract that
+  // reaches ai-service and user Python verbatim, and a local filesystem path
+  // is neither meaningful nor safe to publish there. It is transport between
+  // this process and the Agent only.
+  if (!snapshot_path.empty()) {
+    json_builder_set_member_name(b, "snapshot_path");
+    json_builder_add_string_value(b, snapshot_path.c_str());
+  }
   json_builder_set_member_name(b, "payload");
   json_builder_begin_object(b);
   json_builder_set_member_name(b, "camera_key");
@@ -1060,8 +1533,16 @@ GstPadProbeReturn branch_zone_probe(GstPad*, GstPadProbeInfo* info, gpointer use
           if (state.armed && !state.inside && state.consecutive_inside >= min_frames) {
             state.inside = true;
             state.armed = false;
+            // Capture the frame that actually produced this detection, matched
+            // by the PTS carried through from the decoder, before anything
+            // downstream can move on from it.
+            std::string snapshot_path;
+            auto snapshot_source = branch.snapshot_sources.find(source_id);
+            if (snapshot_source != branch.snapshot_sources.end() && snapshot_source->second) {
+              snapshot_path = write_snapshot_for_pts(*snapshot_source->second, frame->buf_pts);
+            }
             emit_zone_event(branch, source_id, camera_key, zone, object,
-                            frame_width, frame_height);
+                            frame_width, frame_height, snapshot_path);
             __atomic_add_fetch(&branch.events_emitted, 1, __ATOMIC_RELAXED);
           }
         } else if (now_outside) {
@@ -1308,7 +1789,29 @@ bool attach_branch_leg(Manager& manager, WorkflowBranch& branch, CameraSource& s
   gst_pad_add_probe(queue_src, GST_PAD_PROBE_TYPE_BUFFER, branch_leg_probe,
                     &branch.legs[source.spec.camera_key], nullptr);
   gst_object_unref(queue_src);
+
+  // Only a branch with zones on this camera can raise an event that needs a
+  // snapshot, so the JPEG ring is built for exactly those cameras rather than
+  // encoding every decoded frame of every camera unconditionally.
+  if (branch.zones.count(source.spec.source_id) > 0 && ensure_snapshot_leg(manager, source)) {
+    branch.snapshot_sources[source.spec.source_id] = &source;
+  }
   return true;
+}
+
+// camera_needs_snapshots reports whether any branch still has zones on this
+// camera — the condition for keeping the JPEG ring encoding.
+bool camera_needs_snapshots(Manager& manager, int source_id) {
+  for (const auto& [deployment_id, branch] : manager.branches) {
+    if (branch.snapshot_sources.count(source_id) > 0) return true;
+  }
+  return false;
+}
+
+void release_snapshot_if_idle(Manager& manager, CameraSource& source) {
+  if (!source.snapshot_sink) return;
+  if (camera_needs_snapshots(manager, source.spec.source_id)) return;
+  teardown_snapshot_leg(manager, source);
 }
 
 // camera_has_attached_legs reports whether any branch still consumes this
@@ -1508,6 +2011,33 @@ WorkflowBranch* branch_for_message(Manager& manager, GstMessage* message) {
   return nullptr;
 }
 
+// evidence_owner_for_message attributes an error (e.g. disk full, a muxer
+// fault) to the camera whose evidence leg produced it, so a recording failure
+// can never be mistaken for an ingest or Workflow failure.
+CameraSource* evidence_owner_for_message(Manager& manager, GstMessage* message) {
+  for (GstObject* obj = GST_MESSAGE_SRC(message); obj; obj = GST_OBJECT_PARENT(obj)) {
+    for (auto& [key, source_ptr] : manager.sources) {
+      for (GstElement* e : {source_ptr->evidence_queue, source_ptr->evidence_sink}) {
+        if (e && GST_OBJECT(e) == obj) return source_ptr.get();
+      }
+    }
+  }
+  return nullptr;
+}
+
+// fail_evidence tears down a broken evidence leg and stops there: ingest,
+// decode, and every Workflow branch on the camera are unaffected. Not
+// retried automatically — matching how fail_branch already behaves, the Go
+// supervisor's reconcile diff only resends add_camera when its OWN view of
+// desired state changes, so it will not notice this failure and re-issue one
+// on its own. Recovery today means restarting the Agent (which always
+// replays the full camera set) or a future reconcile enhancement that reacts
+// to a reported failure — the same gap Phase 6 exists to close for branches.
+void fail_evidence(Manager& manager, CameraSource& source, const std::string& reason) {
+  log_line(source.spec.camera_key, "evidence recording failed: " + reason);
+  teardown_evidence(manager, source);
+}
+
 // fail_branch tears a broken Workflow down to nothing, releasing the decoders
 // it was the last user of, and reports it. It is NOT retried here: the Go
 // supervisor owns desired state and will re-issue add_branch on the next
@@ -1523,11 +2053,16 @@ void fail_branch(Manager& manager, WorkflowBranch& branch, const std::string& re
     touched.push_back(camera_key);
   }
   branch.legs.clear();
+  // Clear before the release checks below, so this branch's own entries do not
+  // make the camera look like it still needs a snapshot ring.
+  branch.snapshot_sources.clear();
   teardown_inference_chain(manager, branch);
   emit_branch_state(branch, "failed");
   for (const std::string& camera_key : touched) {
     auto source = manager.sources.find(camera_key);
-    if (source != manager.sources.end()) release_decode_if_idle(manager, *source->second);
+    if (source == manager.sources.end()) continue;
+    release_snapshot_if_idle(manager, *source->second);
+    release_decode_if_idle(manager, *source->second);
   }
 }
 
@@ -1548,6 +2083,10 @@ gboolean bus_message(GstBus*, GstMessage* message, gpointer user_data) {
       } else if (WorkflowBranch* branch = branch_for_message(manager, message)) {
         // One Workflow's failure must never take down another's, or ingest.
         fail_branch(manager, *branch, text);
+      } else if (CameraSource* evidence_source = evidence_owner_for_message(manager, message)) {
+        // Evidence is best-effort buffering — a disk error there must never
+        // touch ingest, decode, or any Workflow branch on the camera.
+        fail_evidence(manager, *evidence_source, text);
       } else {
         // Unattributable almost always means "from something we already tore
         // down": schedule_reconnect nulls source.bin before the dying
@@ -1594,16 +2133,34 @@ void handle_add_camera(Manager& manager, JsonObject* obj) {
   }
   if (spec.latency_ms <= 0) spec.latency_ms = 200;
 
+  // Evidence is optional and orthogonal to the camera binding itself — an
+  // empty evidence_dir means the Agent has not asked this camera to buffer.
+  std::string evidence_dir;
+  guint evidence_max_files = 0;
+  if (json_object_has_member(obj, "evidence_dir")) evidence_dir = json_object_get_string_member(obj, "evidence_dir");
+  if (json_object_has_member(obj, "evidence_max_files")) {
+    evidence_max_files = static_cast<guint>(std::max<gint64>(0, json_object_get_int_member(obj, "evidence_max_files")));
+  }
+
   auto existing = manager.sources.find(spec.camera_key);
   if (existing != manager.sources.end()) {
     CameraSource& source = *existing->second;
+    // Evidence is independent of the camera binding: pick up a newly-supplied
+    // directory (e.g. after fail_evidence tore the leg down, or the Agent
+    // enabling recording for a camera that started without it) even when the
+    // URI/latency below are unchanged, and even before the early return.
+    if (source.evidence_dir.empty() && !evidence_dir.empty()) {
+      source.evidence_dir = evidence_dir;
+      source.evidence_max_files = evidence_max_files;
+    }
+    ensure_evidence_leg(manager, source);  // idempotent; no-op once already built
     if (source.spec.uri == spec.uri && source.spec.latency_ms == spec.latency_ms) {
       source.spec.source_id = spec.source_id;  // ID remaps are metadata-only
       return;                                  // no change: never reconnect a healthy camera
     }
     // Binding changed: replace only the upstream source bin. The persistent
-    // tee — and every Workflow branch attached to it — must survive a URI
-    // or latency rebind.
+    // tee — and every Workflow branch and evidence leg attached to it — must
+    // survive a URI or latency rebind.
     if (source.retry_timeout_id != 0) {
       g_source_remove(source.retry_timeout_id);
       source.retry_timeout_id = 0;
@@ -1621,6 +2178,8 @@ void handle_add_camera(Manager& manager, JsonObject* obj) {
 
   auto source = std::make_unique<CameraSource>();
   source->spec = std::move(spec);
+  source->evidence_dir = evidence_dir;
+  source->evidence_max_files = evidence_max_files;
   source->state = SourceState::Connecting;
   CameraSource& ref = *source;
   manager.sources[ref.spec.camera_key] = std::move(source);
@@ -1629,6 +2188,7 @@ void handle_add_camera(Manager& manager, JsonObject* obj) {
   if (!build_source_bin(manager, ref)) {
     schedule_reconnect(manager, ref, "initial source bin build failed");
   }
+  ensure_evidence_leg(manager, ref);  // needs only the tee, which build_source_bin creates first
 }
 
 void emit_branch_state(const WorkflowBranch& branch, const std::string& state) {
@@ -1661,11 +2221,13 @@ void remove_branch_by_id(Manager& manager, const std::string& deployment_id) {
   teardown_inference_chain(manager, it->second);
   emit_branch_state(it->second, "removed");
   manager.branches.erase(it);
-  // Erase first, then check: release_decode_if_idle must not see this
-  // branch's own legs when deciding whether the decoder is still needed.
+  // Erase first, then check: the release helpers must not see this branch's
+  // own legs when deciding whether decode or the snapshot ring is still needed.
   for (const std::string& camera_key : touched) {
     auto source = manager.sources.find(camera_key);
-    if (source != manager.sources.end()) release_decode_if_idle(manager, *source->second);
+    if (source == manager.sources.end()) continue;
+    release_snapshot_if_idle(manager, *source->second);
+    release_decode_if_idle(manager, *source->second);
   }
   log_line("", "removed branch deployment=" + deployment_id);
 }
@@ -1814,8 +2376,12 @@ void handle_remove_camera(Manager& manager, JsonObject* obj) {
     g_source_remove(source.retry_timeout_id);
     source.retry_timeout_id = 0;
   }
-  // Branch legs on this camera go first — they reference the NVMM tee.
+  // Branch legs on this camera go first — they reference the NVMM tee. Their
+  // snapshot_sources entries point at the CameraSource about to be destroyed,
+  // so they must be dropped here too or the zone probe would be left holding a
+  // dangling pointer.
   for (auto& [deployment_id, branch] : manager.branches) {
+    branch.snapshot_sources.erase(source.spec.source_id);
     auto leg = branch.legs.find(camera_key);
     if (leg != branch.legs.end()) {
       detach_branch_leg(manager, leg->second);
@@ -1823,8 +2389,11 @@ void handle_remove_camera(Manager& manager, JsonObject* obj) {
       emit_branch_state(branch, "camera_detached");
     }
   }
-  // Then decode, which is linked to the encoded tee removed just below.
+  // Then the snapshot ring, decode and evidence — the first two hang off the
+  // NVMM tee, the third off the encoded tee removed just below.
+  teardown_snapshot_leg(manager, source);
   teardown_decode(manager, source);
+  teardown_evidence(manager, source);
   teardown_source_bin(manager, source);
   for (GstElement* element : {source.tee, source.monitor_queue, source.monitor_sink}) {
     if (!element) continue;
@@ -1952,7 +2521,9 @@ int main(int argc, char** argv) {
   manager.branches.clear();
   for (auto& [key, source_ptr] : manager.sources) {
     if (source_ptr->retry_timeout_id != 0) g_source_remove(source_ptr->retry_timeout_id);
+    teardown_snapshot_leg(manager, *source_ptr);
     teardown_decode(manager, *source_ptr);
+    teardown_evidence(manager, *source_ptr);
     teardown_source_bin(manager, *source_ptr);
   }
   manager.sources.clear();

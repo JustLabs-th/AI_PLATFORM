@@ -470,13 +470,90 @@ reports "building TensorRT engine" only on a miss.
 
 ## Phase 4 - Evidence from the shared pipeline
 
-- Replace per-camera FFmpeg RTSP readers with encoded `splitmuxsink` rolling segments.
-- Keep bounded one-second segments with disk quotas and atomic cleanup.
-- Assemble before/after video without re-encoding.
-- Capture snapshot and object crop from the exact detection frame/timestamp.
-- Validate bbox bounds, image dimensions, camera identity, and upload lifecycle.
+- [x] Replace per-camera FFmpeg RTSP readers with encoded `splitmuxsink` rolling segments.
+  (evidence leg hangs off the camera's own encoded tee: `queue → splitmuxsink`, no decode, no
+  re-encode, and no second RTSP session. The Agent's v1 recorder is skipped entirely under
+  `SINGLE_INGEST_V2`.)
+- [x] Keep bounded one-second segments with disk quotas and atomic cleanup. (1s segments named by
+  epoch second, the same convention v1 used, so segment selection does not care which runtime
+  wrote them. Quota is `evidence_max_files`, default 90 = v1's 90-second window.)
+- [x] Assemble before/after video without re-encoding. (MPEG-TS is designed to be sliced and
+  rejoined at packet boundaries, so the segments byte-concatenate; `h264parse ! qtmux` then
+  repackages into MP4 without touching an encoded frame.)
+- [x] Capture snapshot and object crop from the exact detection frame/timestamp.
+- [x] Validate bbox bounds, image dimensions, camera identity, and upload lifecycle.
 
 Exit criteria: snapshot, crop, and video match the event camera and timestamp; evidence creates no extra RTSP connection.
+**Met**, verified on-device by `tools/verify_evidence.sh` and
+`tools/verify_exact_frame_snapshots.sh`.
+
+### ffmpeg is gone
+
+The Edge no longer invokes ffmpeg for evidence at all, and `FFmpegBinary` has been removed from
+`Config` rather than left as a knob nothing reads. This mattered practically, not just
+architecturally: **ffmpeg was never installed on the device**, so v1's evidence recorder had been
+failing on every retry (`exec: "ffmpeg": executable file not found`) for the entire life of the
+deployment. Everything now runs on GStreamer, which the Edge already requires for ingest.
+
+`live_preview.go` still shells out to ffmpeg. That is Phase 5's job — WebRTC preview replaces the
+per-viewer MJPEG reader wholesale — so it is deliberately untouched here and is the last remaining
+ffmpeg caller.
+
+### Snapshots are the detection frame, not a seek approximation
+
+The plan's own topology diagram puts "exact-frame snapshot and object crop" under the NVMM
+raw-frame tee, and that is now what happens: a `queue → nvjpegenc → appsink` leg keeps the last
+16 decoded frames as JPEGs, and when a zone fires the probe looks up the frame by the presentation
+timestamp it already has in `NvDsFrameMeta.buf_pts`. Two consequences worth stating:
+
+- **It is the frame, not a nearby one.** Measured across 62 events over two runs: zero fallbacks to
+  a neighbouring frame. The suite fails if even one occurs, so this cannot silently regress.
+- **It is full source resolution**, because the leg taps the tee ahead of the per-Workflow mux.
+  Proven by running the same clip with a 960x544 mux and a 1920x1080 mux: the snapshot is
+  1920x1080 either way. v1's seek-into-the-clip approach could only ever produce the nearest
+  keyframe at whatever resolution the clip happened to be.
+
+The JPEG ring is built lazily — only a branch with zones can raise an event that needs a snapshot,
+so cameras without zones never pay for continuous JPEG encoding. The native side writes one frame
+per zone event regardless of whether the Workflow's Python logic later asks for evidence, so the
+frames directory is pruned on a bound (`kSnapshotMaxFiles`) and the Agent deletes each frame it
+claims.
+
+`snapshot_path` travels on the event line but deliberately **outside** `payload`: the payload is
+the v1 contract published to ai-service and user Python, where a local filesystem path is neither
+meaningful nor safe. A test asserts it never appears there.
+
+### splitmuxsink's `max-files` does not work with a custom `format-location`
+
+Found while verifying the disk quota, and worth recording because the property's documentation
+gives no hint of it. `max-files` is documented to delete old fragments once the limit is reached,
+and it does — until a `format-location` signal handler supplies the filenames, at which point
+pruning silently stops. Reproduced in isolation with a minimal pipeline (`max-files=3`, a trivial
+handler): 12 segments accumulated in 12 seconds, none deleted.
+
+Evidence needs epoch-second filenames so segment selection works across both runtimes, which
+requires the signal, so the property cannot be relied on. `prune_evidence_dir` replaces it, and
+`max-files` is deliberately *not* set — leaving it would read as though GStreamer were enforcing
+the quota.
+
+### Camera identity was not collision-safe
+
+v1 derived the buffer directory with `safePath`, which strips a camera_key to its
+alphanumeric/dash/underscore characters. Two keys differing only in punctuation — `cam-1!!!` and
+`cam-1@@@` — collapse to the same directory, which would mix one camera's footage into another's
+evidence. That is exactly the "camera identity" this phase is meant to validate, so
+`evidenceDirName` now appends a hash of the raw key, making the collision structurally impossible.
+
+### Other validation
+
+Snapshot and crop are both checked with `image.DecodeConfig` before upload, which rejects the
+zero-byte and truncated JPEGs a failed capture produces. Cropping moved from an ffmpeg filter
+string to `image/jpeg` in the Go standard library — no media stack needed — and rejects a bbox that
+is negative, zero-sized, out of bounds, or degenerate after clamping.
+
+Evidence failures are isolated: a bus error from the evidence leg is attributed to the owning
+camera and tears down only that leg, verified by making the buffer directory unwritable and
+confirming the camera kept streaming at full frame rate.
 
 ## Phase 5 - Shared WebRTC preview
 

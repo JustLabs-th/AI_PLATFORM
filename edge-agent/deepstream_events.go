@@ -20,6 +20,11 @@ type deepStreamDetection struct {
 	SourceID   int             `json:"source_id"`
 	OccurredAt *time.Time      `json:"occurred_at,omitempty"`
 	Payload    json.RawMessage `json:"payload"`
+	// SnapshotPath is set by the v2 ingest process: the full-resolution frame
+	// this detection was made on, already written to disk. Deliberately not
+	// part of Payload — that is the contract published to ai-service and user
+	// Python, and a local filesystem path belongs in neither.
+	SnapshotPath string `json:"snapshot_path,omitempty"`
 }
 
 // deepStreamEventSink turns one deployment's detections into durable spool
@@ -138,7 +143,8 @@ func (s *deepStreamEventSink) handle(detection deepStreamDetection) error {
 		return fmt.Errorf("spool DeepStream event from source %q: %w", cameraKey, err)
 	}
 	if evidence != nil && gEvidenceManager != nil {
-		gEvidenceManager.Enqueue(EvidenceJob{EventID: eventID, CameraKey: cameraKey, OccurredAt: occurredAt, Payload: detection.Payload, Request: *evidence})
+		gEvidenceManager.Enqueue(EvidenceJob{EventID: eventID, CameraKey: cameraKey, OccurredAt: occurredAt,
+			Payload: detection.Payload, Request: *evidence, SnapshotPath: detection.SnapshotPath})
 	}
 	return nil
 }

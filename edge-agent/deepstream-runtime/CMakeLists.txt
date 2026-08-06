@@ -7,6 +7,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GSTREAMER REQUIRED gstreamer-1.0 gstreamer-video-1.0)
 pkg_check_modules(JSON_GLIB REQUIRED json-glib-1.0)
+# appsink, for pulling encoded evidence snapshots out of the pipeline (Phase 4).
+pkg_check_modules(GST_APP REQUIRED gstreamer-app-1.0)
 
 set(DEEPSTREAM_ROOT "/opt/nvidia/deepstream/deepstream" CACHE PATH "DeepStream installation root")
 
@@ -44,6 +46,7 @@ add_executable(ai-edge-ingest-manager src/ingest_manager.cpp)
 target_include_directories(ai-edge-ingest-manager PRIVATE
   ${GSTREAMER_INCLUDE_DIRS}
   ${JSON_GLIB_INCLUDE_DIRS}
+  ${GST_APP_INCLUDE_DIRS}
 )
 # Zone evaluation reads NvDsBatchMeta off the buffers, so from Phase 3 the
 # ingest manager needs the DeepStream metadata headers and libraries too.
@@ -54,11 +57,13 @@ target_include_directories(ai-edge-ingest-manager SYSTEM PRIVATE
 target_link_directories(ai-edge-ingest-manager PRIVATE
   ${GSTREAMER_LIBRARY_DIRS}
   ${JSON_GLIB_LIBRARY_DIRS}
+  ${GST_APP_LIBRARY_DIRS}
   ${DEEPSTREAM_ROOT}/lib
 )
 target_link_libraries(ai-edge-ingest-manager PRIVATE
   ${GSTREAMER_LIBRARIES}
   ${JSON_GLIB_LIBRARIES}
+  ${GST_APP_LIBRARIES}
   nvdsgst_meta
   nvds_meta
 )

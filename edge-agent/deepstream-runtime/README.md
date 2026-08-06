@@ -35,6 +35,10 @@ CAM_IP=10.0.0.5 tools/verify_ingest_silent_loss.sh  # camera dies silently (need
 C1=10.0.0.5 C2=10.0.0.6 tools/verify_real_cameras.sh
 C1=10.0.0.5 tools/verify_inference_branches.sh      # 2 Workflows, 2 models, 1 camera
 C1=10.0.0.5 tools/verify_branch_isolation.sh        # a broken Workflow fails alone
+C1=10.0.0.5 tools/verify_zones.sh                   # zones load and evaluate
+tools/verify_zone_events.sh                         # entries fire, H.264 and H.265
+C1=10.0.0.5 tools/verify_evidence.sh                # rolling segments, quota, isolation
+tools/verify_exact_frame_snapshots.sh               # snapshot IS the detection frame
 ```
 
 `BUILD=...` points any of them at another build directory.

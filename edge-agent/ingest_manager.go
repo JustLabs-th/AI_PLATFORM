@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -30,6 +31,11 @@ type ingestCameraBinding struct {
 	URI       string // secret — stdin-only, excluded from every status struct
 	LatencyMS int
 	SourceID  int
+	// EvidenceDir is where the native side should record this camera's
+	// rolling evidence buffer; empty means no recording. Deterministic from
+	// CameraKey (see evidenceDirName), so it never causes a spurious rebind.
+	EvidenceDir      string
+	EvidenceMaxFiles int
 }
 
 // IngestCameraStatus is the operator-visible health of one ingest source.
@@ -80,6 +86,8 @@ func desiredIngestCameras(cfg *Config, topology EdgeIngestTopology) (map[string]
 		}
 		desired[source.CameraKey] = ingestCameraBinding{
 			CameraKey: source.CameraKey, URI: uri, LatencyMS: latencyMS, SourceID: source.SourceID,
+			EvidenceDir:      filepath.Join(cfg.EvidenceDir, "buffer", evidenceDirName(source.CameraKey)),
+			EvidenceMaxFiles: cfg.EvidenceMaxFiles,
 		}
 	}
 	sort.Strings(unbound)
@@ -156,6 +164,10 @@ type ingestControlOp struct {
 	Inference    *ingestInferenceSpec `json:"inference,omitempty"`
 	Tracker      *ingestTrackerSpec   `json:"tracker,omitempty"`
 	Mux          *ingestMuxSpec       `json:"mux,omitempty"`
+	// Evidence recording for this camera, on add_camera only. Empty
+	// EvidenceDir means this camera does not buffer evidence.
+	EvidenceDir      string `json:"evidence_dir,omitempty"`
+	EvidenceMaxFiles int    `json:"evidence_max_files,omitempty"`
 }
 
 // ingestBranchSpec is the desired state of one Workflow branch. It carries the
@@ -294,7 +306,8 @@ func writeIngestOps(w io.Writer, adds []ingestCameraBinding, removes []string) e
 	}
 	for _, binding := range adds {
 		op := ingestControlOp{Op: "add_camera", CameraKey: binding.CameraKey, URI: binding.URI,
-			LatencyMS: binding.LatencyMS, SourceID: binding.SourceID}
+			LatencyMS: binding.LatencyMS, SourceID: binding.SourceID,
+			EvidenceDir: binding.EvidenceDir, EvidenceMaxFiles: binding.EvidenceMaxFiles}
 		if err := encoder.Encode(op); err != nil {
 			return fmt.Errorf("write add_camera: %w", err)
 		}
@@ -321,6 +334,11 @@ type ingestStatusLine struct {
 	// Present only on type:"event" lines — the detection payload, forwarded
 	// to the deployment's sink verbatim so the v1 contract is preserved.
 	Payload json.RawMessage `json:"payload"`
+	// Also event-only: the exact frame this detection was made on, already
+	// written to disk by the native side. Alongside Payload rather than inside
+	// it, because it is transport between the two processes and must not reach
+	// ai-service or user Python.
+	SnapshotPath string `json:"snapshot_path"`
 }
 
 func parseIngestStatusLine(line []byte) (ingestStatusLine, bool) {
@@ -387,7 +405,7 @@ func (m *IngestManager) routeEvent(line ingestStatusLine) {
 		log.Printf("[single-ingest] event for unregistered deployment=%s discarded", line.DeploymentID)
 		return
 	}
-	detection := deepStreamDetection{SourceID: line.SourceID, Payload: line.Payload}
+	detection := deepStreamDetection{SourceID: line.SourceID, Payload: line.Payload, SnapshotPath: line.SnapshotPath}
 	if err := sink.handle(detection); err != nil {
 		log.Printf("[single-ingest] deployment=%s event handling failed: %v", line.DeploymentID, err)
 	}

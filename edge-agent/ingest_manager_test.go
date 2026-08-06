@@ -734,3 +734,59 @@ func TestLogicOnlyRedeployEmitsNoIngestOps(t *testing.T) {
 		t.Fatalf("a model change must still re-add the branch, got %v", adds)
 	}
 }
+
+func TestDesiredIngestCamerasSetsEvidenceFields(t *testing.T) {
+	cfg := &Config{
+		FileConfig:       FileConfig{Cameras: []CameraConfig{{Key: "cam1", RtspURL: "rtsp://user:secret@10.0.0.1/stream"}}},
+		EvidenceDir:      "/var/lib/edge-agent/evidence",
+		EvidenceMaxFiles: 90,
+	}
+	topology := testTopology(EdgeWorkflowBranch{
+		Deployment: DeepStreamDeployment{DeploymentID: "dep-a"},
+		Sources:    []DeepStreamSource{{SourceID: 0, CameraKey: "cam1"}},
+	})
+	desired, _ := desiredIngestCameras(cfg, topology)
+	binding, ok := desired["cam1"]
+	if !ok {
+		t.Fatal("cam1 missing from desired set")
+	}
+	// Built with filepath.Join, not a hardcoded separator, so this test is not
+	// coupled to which OS `go test` happens to run on — the Agent only ever
+	// ships on Linux, but development and CI here run on Windows too.
+	want := filepath.Join("/var/lib/edge-agent/evidence", "buffer", evidenceDirName("cam1"))
+	if binding.EvidenceDir != want {
+		t.Fatalf("EvidenceDir = %q, want %q", binding.EvidenceDir, want)
+	}
+	if binding.EvidenceMaxFiles != 90 {
+		t.Fatalf("EvidenceMaxFiles = %d, want 90", binding.EvidenceMaxFiles)
+	}
+
+	// Deterministic from the camera key alone: recomputing must never differ,
+	// or a stable camera would spuriously look "changed" to diffIngestCameras
+	// on every reconcile tick and churn its evidence leg for no reason.
+	again, _ := desiredIngestCameras(cfg, topology)
+	if again["cam1"] != binding {
+		t.Fatalf("EvidenceDir/EvidenceMaxFiles are not stable across calls: %+v vs %+v", again["cam1"], binding)
+	}
+}
+
+func TestWriteIngestOpsCarriesEvidenceFields(t *testing.T) {
+	var buffer strings.Builder
+	adds := []ingestCameraBinding{{
+		CameraKey: "cam1", URI: "rtsp://user:secret@host/x", LatencyMS: 250, SourceID: 0,
+		EvidenceDir: "/var/lib/edge-agent/evidence/buffer/cam1-abcd1234", EvidenceMaxFiles: 90,
+	}}
+	if err := writeIngestOps(&buffer, adds, nil); err != nil {
+		t.Fatalf("writeIngestOps: %v", err)
+	}
+	var add map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(buffer.String())), &add); err != nil {
+		t.Fatalf("add line: %v", err)
+	}
+	if add["evidence_dir"] != "/var/lib/edge-agent/evidence/buffer/cam1-abcd1234" {
+		t.Fatalf("evidence_dir = %v", add["evidence_dir"])
+	}
+	if add["evidence_max_files"] != float64(90) {
+		t.Fatalf("evidence_max_files = %v", add["evidence_max_files"])
+	}
+}
