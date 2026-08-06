@@ -19,8 +19,11 @@
 //   {"type":"ingest_state","camera_key":...,"state":...} on every transition
 //   {"type":"ingest_stats","camera_key":...,...}         every stats tick
 #include <gst/gst.h>
+#include <gstnvdsmeta.h>
 #include <json-glib/json-glib.h>
+#include <nvdsmeta.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -30,6 +33,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -169,6 +173,70 @@ struct BranchTracker {
   int height{384};
 };
 
+// --- zones -------------------------------------------------------------------
+//
+// Ported verbatim from the v1 runtime (src/main.cpp). The migration must not
+// change what a published Workflow detects — only where the frames come from —
+// so the geometry, the hysteresis band, and the entry/exit debounce rules are
+// kept identical rather than reimplemented.
+
+struct Point {
+  double x{};
+  double y{};
+};
+
+struct Zone {
+  std::string id;
+  std::string name;
+  std::vector<Point> polygon;
+};
+
+struct TrackState {
+  bool inside{false};        // debounced/confirmed state
+  bool armed{false};         // confirmed outside before an entry is legal
+  int consecutive_inside{0};
+  int consecutive_outside{0};
+  guint64 last_frame{};
+};
+
+// Leaving a zone needs a longer confirmation than entering it. A detector's
+// bottom-center anchor commonly oscillates across the polygon edge for a few
+// frames while the vehicle itself has not left. Re-arming after one outside
+// frame turns that jitter into an event storm.
+constexpr int kMinimumExitFrames = 15;
+constexpr double kZoneHysteresis = 0.01;  // normalized: ~13 px at 1280 wide
+
+// source_id, track_id, zone_id — scoped inside one branch, so two Workflows
+// watching the same camera keep entirely separate zone state.
+using TrackKey = std::tuple<int, guint64, std::string>;
+
+bool point_in_polygon(const Point& point, const std::vector<Point>& polygon) {
+  bool inside = false;
+  for (size_t i = 0, j = polygon.size() - 1; i < polygon.size(); j = i++) {
+    const Point& a = polygon[i];
+    const Point& b = polygon[j];
+    const bool crosses = ((a.y > point.y) != (b.y > point.y)) &&
+                         (point.x < (b.x - a.x) * (point.y - a.y) / ((b.y - a.y) + 1e-12) + a.x);
+    if (crosses) inside = !inside;
+  }
+  return inside;
+}
+
+double distance_to_segment(const Point& p, const Point& a, const Point& b) {
+  const double dx = b.x - a.x, dy = b.y - a.y;
+  const double length2 = dx * dx + dy * dy;
+  if (length2 <= 1e-12) return std::hypot(p.x - a.x, p.y - a.y);
+  const double t = std::max(0.0, std::min(1.0, ((p.x - a.x) * dx + (p.y - a.y) * dy) / length2));
+  return std::hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+double distance_to_polygon(const Point& point, const std::vector<Point>& polygon) {
+  double distance = 1e9;
+  for (size_t i = 0, j = polygon.size() - 1; i < polygon.size(); j = i++)
+    distance = std::min(distance, distance_to_segment(point, polygon[j], polygon[i]));
+  return distance;
+}
+
 // WorkflowBranch owns one deployment's private inference chain:
 //   NVMM tee -> queue -> nvstreammux -> nvinfer -> nvtracker -> sink
 // The mux is per branch, not shared, because batch size and push timeout are
@@ -185,6 +253,25 @@ struct WorkflowBranch {
   int mux_width{1280};
   int mux_height{720};
   int batched_push_timeout_us{66000};
+
+  // Zone evaluation, per branch. source_id -> that camera's zones, so a
+  // detection is matched against only the zones drawn for the camera it came
+  // from. Track state is per branch by construction: two Workflows over one
+  // camera each keep their own confirmations and fire independently.
+  std::map<int, std::vector<Zone>> zones;
+  std::map<int, std::string> camera_keys;  // source_id -> camera_key, for the payload
+  // tracks is owned exclusively by the streaming thread that runs the zone
+  // probe. The stats tick runs on the main loop and must NOT touch it —
+  // reading .size() there is a data race on a std::map being mutated
+  // concurrently, which is undefined behaviour and in practice wedged the
+  // probe thread and backpressured the camera into a reconnect loop.
+  // tracked_count mirrors the size atomically for reporting.
+  std::map<TrackKey, TrackState> tracks;
+  gint64 tracked_count{};
+  int min_track_frames{1};
+  int stale_track_frames{90};
+  std::string class_name{"object"};
+  gint64 events_emitted{};
 
   GstElement* mux{};
   GstElement* infer{};
@@ -248,9 +335,15 @@ void emit_json(JsonBuilder* builder) {
   JsonNode* root = json_builder_get_root(builder);
   json_generator_set_root(generator, root);
   gchar* encoded = json_generator_to_data(generator, nullptr);
+  // Zone events are emitted from a streaming thread while status lines come
+  // from the main loop. stdio locks each call individually, so writing the
+  // payload and the newline separately would let the two interleave and splice
+  // one NDJSON line into the middle of another. Hold the lock across all of it.
+  flockfile(stdout);
   std::fputs(encoded, stdout);
   std::fputc('\n', stdout);
   std::fflush(stdout);
+  funlockfile(stdout);
   g_free(encoded);
   json_node_free(root);
   g_object_unref(generator);
@@ -855,6 +948,148 @@ GstPadProbeReturn branch_infer_probe(GstPad*, GstPadProbeInfo* info, gpointer us
   return GST_PAD_PROBE_OK;
 }
 
+// emit_zone_event writes one detection line. The payload is byte-identical in
+// shape to the v1 runtime's so ai-service ingestion and every Python tool see
+// exactly what they saw before; the envelope gains only `type` (to separate
+// events from status on the shared stdout) and `deployment_id` (v1 had one
+// process per deployment, so stdout alone identified the Workflow — here one
+// process serves them all).
+void emit_zone_event(const WorkflowBranch& branch, int source_id, const std::string& camera_key,
+                     const Zone& zone, const NvDsObjectMeta* object,
+                     guint frame_width, guint frame_height) {
+  JsonBuilder* b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "type");
+  json_builder_add_string_value(b, "event");
+  json_builder_set_member_name(b, "deployment_id");
+  json_builder_add_string_value(b, branch.deployment_id.c_str());
+  json_builder_set_member_name(b, "source_id");
+  json_builder_add_int_value(b, source_id);
+  json_builder_set_member_name(b, "payload");
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "camera_key");
+  json_builder_add_string_value(b, camera_key.c_str());
+  json_builder_set_member_name(b, "track_id");
+  json_builder_add_int_value(b, static_cast<gint64>(object->object_id));
+  json_builder_set_member_name(b, "class_id");
+  json_builder_add_int_value(b, object->class_id);
+  json_builder_set_member_name(b, "class_name");
+  json_builder_add_string_value(b, branch.class_name.c_str());
+  json_builder_set_member_name(b, "confidence");
+  json_builder_add_double_value(b, object->confidence);
+  json_builder_set_member_name(b, "zone_id");
+  json_builder_add_string_value(b, zone.id.c_str());
+  json_builder_set_member_name(b, "zone_name");
+  json_builder_add_string_value(b, zone.name.c_str());
+  json_builder_set_member_name(b, "inside");
+  json_builder_add_boolean_value(b, TRUE);
+  json_builder_set_member_name(b, "transition");
+  json_builder_add_string_value(b, "entered");
+  json_builder_set_member_name(b, "bbox");
+  json_builder_begin_array(b);
+  json_builder_add_double_value(b, object->rect_params.left / frame_width);
+  json_builder_add_double_value(b, object->rect_params.top / frame_height);
+  json_builder_add_double_value(b, object->rect_params.width / frame_width);
+  json_builder_add_double_value(b, object->rect_params.height / frame_height);
+  json_builder_end_array(b);
+  json_builder_end_object(b);
+  json_builder_end_object(b);
+  emit_json(b);
+}
+
+// branch_zone_probe evaluates this Workflow's zones against the batch's
+// detections. It runs on the tracker's src pad, so object_id is a stable track
+// rather than a per-frame detection index.
+//
+// The state machine is v1's, unchanged: a track must be confirmed OUTSIDE
+// before an entry is legal (appearing inside a polygon is occupancy, not an
+// entry), entries need min_track_frames consecutive inside frames, exits need
+// at least kMinimumExitFrames, and a neutral hysteresis band around the
+// boundary neither arms nor fires so bbox jitter cannot produce an event storm.
+GstPadProbeReturn branch_zone_probe(GstPad*, GstPadProbeInfo* info, gpointer user_data) {
+  auto& branch = *static_cast<WorkflowBranch*>(user_data);
+  if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER)) return GST_PAD_PROBE_OK;
+  if (branch.zones.empty()) return GST_PAD_PROBE_OK;
+  GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+  NvDsBatchMeta* batch = gst_buffer_get_nvds_batch_meta(buffer);
+  if (!batch) return GST_PAD_PROBE_OK;
+
+  for (NvDsMetaList* frames = batch->frame_meta_list; frames; frames = frames->next) {
+    auto* frame = static_cast<NvDsFrameMeta*>(frames->data);
+    const int source_id = static_cast<int>(frame->source_id);
+    auto zones = branch.zones.find(source_id);
+    if (zones == branch.zones.end() || frame->source_frame_width == 0 || frame->source_frame_height == 0) {
+      continue;
+    }
+    // find, not operator[]: subscripting would INSERT on an unknown source_id
+    // from the streaming thread, mutating a map the main loop also reads.
+    auto camera_it = branch.camera_keys.find(source_id);
+    if (camera_it == branch.camera_keys.end()) continue;
+    const std::string& camera_key = camera_it->second;
+
+    for (NvDsMetaList* objects = frame->obj_meta_list; objects; objects = objects->next) {
+      auto* object = static_cast<NvDsObjectMeta*>(objects->data);
+      if (object->class_id != 0 || object->object_id == UNTRACKED_OBJECT_ID) continue;
+      // Bottom-centre of the box: where the object meets the ground, which is
+      // what a floor-plane zone is drawn against.
+      const Point anchor{
+          (object->rect_params.left + object->rect_params.width * 0.5) / frame->source_frame_width,
+          (object->rect_params.top + object->rect_params.height) / frame->source_frame_height};
+
+      for (const Zone& zone : zones->second) {
+        TrackKey key{source_id, object->object_id, zone.id};
+        TrackState& state = branch.tracks[key];
+        const bool geometrically_inside = point_in_polygon(anchor, zone.polygon);
+        const double boundary_distance = distance_to_polygon(anchor, zone.polygon);
+        const bool now_inside = geometrically_inside && boundary_distance >= kZoneHysteresis;
+        const bool now_outside = !geometrically_inside && boundary_distance >= kZoneHysteresis;
+        const int min_frames = branch.min_track_frames;
+        if (now_inside) {
+          state.consecutive_inside++;
+          state.consecutive_outside = 0;
+          if (state.armed && !state.inside && state.consecutive_inside >= min_frames) {
+            state.inside = true;
+            state.armed = false;
+            emit_zone_event(branch, source_id, camera_key, zone, object,
+                            frame->source_frame_width, frame->source_frame_height);
+            __atomic_add_fetch(&branch.events_emitted, 1, __ATOMIC_RELAXED);
+          }
+        } else if (now_outside) {
+          state.consecutive_outside++;
+          state.consecutive_inside = 0;
+          if (state.inside) {
+            const int exit_frames = std::max(min_frames, kMinimumExitFrames);
+            if (state.consecutive_outside >= exit_frames) {
+              state.inside = false;
+              state.armed = true;
+            }
+          } else if (state.consecutive_outside >= min_frames) {
+            state.armed = true;
+          }
+        } else {
+          state.consecutive_inside = 0;
+          state.consecutive_outside = 0;
+        }
+        state.last_frame = frame->frame_num;
+      }
+    }
+
+    for (auto it = branch.tracks.begin(); it != branch.tracks.end();) {
+      const bool same_source = std::get<0>(it->first) == source_id;
+      const guint64 current_frame = static_cast<guint64>(std::max(frame->frame_num, 0));
+      const bool stale =
+          current_frame > it->second.last_frame + static_cast<guint64>(branch.stale_track_frames);
+      if (same_source && stale) {
+        it = branch.tracks.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    __atomic_store_n(&branch.tracked_count, static_cast<gint64>(branch.tracks.size()), __ATOMIC_RELAXED);
+  }
+  return GST_PAD_PROBE_OK;
+}
+
 // build_inference_chain creates this deployment's mux/infer/tracker/sink.
 // batch_size is the number of cameras the branch watches; nvstreammux batches
 // across them so one inference pass covers every camera in the Workflow.
@@ -944,6 +1179,14 @@ bool build_inference_chain(Manager& manager, WorkflowBranch& branch, int batch_s
   GstPad* infer_src = gst_element_get_static_pad(branch.infer, "src");
   gst_pad_add_probe(infer_src, GST_PAD_PROBE_TYPE_BUFFER, branch_infer_probe, &branch, nullptr);
   gst_object_unref(infer_src);
+
+  // Zones are evaluated after the tracker so object_id is a stable track id
+  // rather than a per-frame detection index — an entry must be attributable to
+  // one object over time, not re-fired every frame.
+  GstElement* zone_stage = branch.tracker_el ? branch.tracker_el : branch.infer;
+  GstPad* zone_src = gst_element_get_static_pad(zone_stage, "src");
+  gst_pad_add_probe(zone_src, GST_PAD_PROBE_TYPE_BUFFER, branch_zone_probe, &branch, nullptr);
+  gst_object_unref(zone_src);
 
   for (GstElement* e : {branch.mux, branch.infer, branch.tracker_el, branch.sink}) {
     if (e) gst_element_sync_state_with_parent(e);
@@ -1181,6 +1424,18 @@ void emit_branch_stats(WorkflowBranch& branch, double elapsed) {
   json_builder_add_double_value(b, std::round(infer_fps * 10) / 10);
   json_builder_set_member_name(b, "inferred_total");
   json_builder_add_int_value(b, inferred);
+  // Zone diagnostics: how many regions this Workflow is evaluating, how many
+  // tracks it is currently debouncing, and how many entries it has fired.
+  // zones>0 with tracks==0 for a streaming camera means detections are not
+  // reaching the zone stage at all — a different fault from "no one entered".
+  json_builder_set_member_name(b, "zones");
+  gint64 zone_count = 0;
+  for (const auto& [source_id, zones] : branch.zones) zone_count += static_cast<gint64>(zones.size());
+  json_builder_add_int_value(b, zone_count);
+  json_builder_set_member_name(b, "tracked");
+  json_builder_add_int_value(b, __atomic_load_n(&branch.tracked_count, __ATOMIC_RELAXED));
+  json_builder_set_member_name(b, "events_total");
+  json_builder_add_int_value(b, __atomic_load_n(&branch.events_emitted, __ATOMIC_RELAXED));
   json_builder_end_object(b);
   emit_json(b);
 }
@@ -1268,9 +1523,14 @@ gboolean bus_message(GstBus*, GstMessage* message, gpointer user_data) {
         // One Workflow's failure must never take down another's, or ingest.
         fail_branch(manager, *branch, text);
       } else {
-        log_line("", "fatal pipeline error outside any source bin: " + text);
-        manager.shutting_down = true;
-        g_main_loop_quit(manager.loop);
+        // Unattributable almost always means "from something we already tore
+        // down": schedule_reconnect nulls source.bin before the dying
+        // rtspsrc's own error reaches the bus, so the late message matches no
+        // camera and no branch. Treating that as fatal killed the entire
+        // process — every other camera included — for one camera's ordinary
+        // reconnect. Recovery is already owned by the reconnect and stall
+        // paths, so log it and keep running.
+        log_line("", "unattributed pipeline error (likely from a torn-down element): " + text);
       }
       break;
     }
@@ -1421,6 +1681,56 @@ void handle_add_branch(Manager& manager, JsonObject* obj) {
     if (json_object_has_member(trk, "ll_config")) cfg.ll_config = json_object_get_string_member(trk, "ll_config");
     if (json_object_has_member(trk, "width")) cfg.width = static_cast<int>(json_object_get_int_member(trk, "width"));
     if (json_object_has_member(trk, "height")) cfg.height = static_cast<int>(json_object_get_int_member(trk, "height"));
+  }
+  // Zones and their debounce settings. Sent per camera because a Workflow may
+  // draw different regions on each of its cameras.
+  if (json_object_has_member(obj, "zone_config")) {
+    JsonObject* zc = json_object_get_object_member(obj, "zone_config");
+    if (json_object_has_member(zc, "min_track_frames")) {
+      branch.min_track_frames =
+          std::max(1, static_cast<int>(json_object_get_int_member(zc, "min_track_frames")));
+    }
+    if (json_object_has_member(zc, "stale_track_frames")) {
+      branch.stale_track_frames = static_cast<int>(json_object_get_int_member(zc, "stale_track_frames"));
+    }
+    if (json_object_has_member(zc, "class_name")) {
+      branch.class_name = json_object_get_string_member(zc, "class_name");
+    }
+  }
+  if (json_object_has_member(obj, "sources")) {
+    JsonArray* sources = json_object_get_array_member(obj, "sources");
+    for (guint i = 0; i < json_array_get_length(sources); ++i) {
+      JsonObject* src = json_array_get_object_element(sources, i);
+      if (!json_object_has_member(src, "source_id") || !json_object_has_member(src, "camera_key")) continue;
+      const int source_id = static_cast<int>(json_object_get_int_member(src, "source_id"));
+      branch.camera_keys[source_id] = json_object_get_string_member(src, "camera_key");
+      if (!json_object_has_member(src, "zones")) continue;
+      JsonArray* zones = json_object_get_array_member(src, "zones");
+      std::vector<Zone> parsed;
+      for (guint z = 0; z < json_array_get_length(zones); ++z) {
+        JsonObject* zone_json = json_array_get_object_element(zones, z);
+        Zone zone;
+        if (json_object_has_member(zone_json, "id")) zone.id = json_object_get_string_member(zone_json, "id");
+        if (json_object_has_member(zone_json, "name")) zone.name = json_object_get_string_member(zone_json, "name");
+        if (json_object_has_member(zone_json, "polygon")) {
+          JsonArray* polygon = json_object_get_array_member(zone_json, "polygon");
+          for (guint p = 0; p < json_array_get_length(polygon); ++p) {
+            JsonArray* pair = json_array_get_array_element(polygon, p);
+            if (!pair || json_array_get_length(pair) < 2) continue;
+            zone.polygon.push_back(Point{json_array_get_double_element(pair, 0),
+                                         json_array_get_double_element(pair, 1)});
+          }
+        }
+        // A polygon needs three points to enclose anything; anything less
+        // would make every point "outside" and silently emit nothing.
+        if (zone.polygon.size() >= 3 && !zone.id.empty()) {
+          parsed.push_back(std::move(zone));
+        } else {
+          log_line("", "branch " + deployment_id + " ignoring degenerate zone '" + zone.id + "'");
+        }
+      }
+      if (!parsed.empty()) branch.zones[source_id] = std::move(parsed);
+    }
   }
   if (json_object_has_member(obj, "mux")) {
     JsonObject* mux = json_object_get_object_member(obj, "mux");

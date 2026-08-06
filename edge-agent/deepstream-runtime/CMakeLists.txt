@@ -45,14 +45,24 @@ target_include_directories(ai-edge-ingest-manager PRIVATE
   ${GSTREAMER_INCLUDE_DIRS}
   ${JSON_GLIB_INCLUDE_DIRS}
 )
+# Zone evaluation reads NvDsBatchMeta off the buffers, so from Phase 3 the
+# ingest manager needs the DeepStream metadata headers and libraries too.
+target_include_directories(ai-edge-ingest-manager SYSTEM PRIVATE
+  ${DEEPSTREAM_ROOT}/sources/includes
+  /usr/local/cuda/include
+)
 target_link_directories(ai-edge-ingest-manager PRIVATE
   ${GSTREAMER_LIBRARY_DIRS}
   ${JSON_GLIB_LIBRARY_DIRS}
+  ${DEEPSTREAM_ROOT}/lib
 )
 target_link_libraries(ai-edge-ingest-manager PRIVATE
   ${GSTREAMER_LIBRARIES}
   ${JSON_GLIB_LIBRARIES}
+  nvdsgst_meta
+  nvds_meta
 )
+target_link_options(ai-edge-ingest-manager PRIVATE "-Wl,-rpath,${DEEPSTREAM_ROOT}/lib")
 target_compile_options(ai-edge-ingest-manager PRIVATE -Wall -Wextra -Wpedantic)
 
 install(TARGETS ai-edge-ingest-manager RUNTIME DESTINATION bin)

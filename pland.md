@@ -349,6 +349,55 @@ Remaining Phase 2 gap: H.265 sources. The test server encodes H.264 only and bot
 are H.264, so `rtph265depay`, `h265parse`, the H.265 capsfilter, and the codec-change decoder
 rebuild have never executed.
 
+### Phase 3 progress — zone evaluation and event emission
+
+Implemented in the native manager and verified over 60 s runs; not complete.
+
+- v1's zone state machine is ported verbatim (`point_in_polygon`, `distance_to_polygon`, the
+  `kZoneHysteresis` neutral band, `armed`/`inside` with `min_track_frames` on entry and
+  `kMinimumExitFrames` on exit, stale-track eviction). The migration must not change what a
+  published Workflow detects, so the rules are copied rather than reimplemented.
+- Zone state is keyed per branch, so two Workflows over one camera debounce and fire
+  independently.
+- Events are emitted on the shared stdout as `{"type":"event","deployment_id":...,"source_id":N,
+  "payload":{...}}`. The payload is shape-identical to v1's; the envelope gains `type` (events and
+  status now share one stream) and `deployment_id` (v1 had one process per deployment, so stdout
+  alone identified the Workflow).
+- `add_branch` gains `zone_config` (`min_track_frames`, `stale_track_frames`, `class_name`) and
+  per-camera `sources[].zones`. Degenerate polygons (fewer than three points) are rejected at parse
+  time rather than silently behaving as a zone nothing can enter.
+- `branch_stats` gains `zones`, `tracked`, `events_total`. `zones > 0` with `tracked == 0` on a
+  streaming camera means detections are not reaching the zone stage at all, which is a different
+  fault from "nobody entered".
+
+Verified on a real 2560x1440 camera: 2 zones loaded with the degenerate one rejected, `infer_fps`
+23.8, `tracked` 10-14 (detections reaching the zone stage), and a full-frame zone firing nothing —
+appearing inside a polygon is occupancy, not an entry, which is v1's rule.
+
+**Not yet proven: a positive entry event.** The factory scene the camera watches had no object
+cross the zone boundary during observation, so `events_total` stayed 0 — correct behaviour, but it
+does not demonstrate emission. Proving it needs either an object that actually crosses, or a
+deterministic harness that drives synthetic detections through the zone stage.
+
+**Three bugs fixed along the way, all found by running this on hardware:**
+
+- An error that could not be attributed to a live source bin or branch was treated as fatal and
+  killed the process. `schedule_reconnect` nulls `source.bin` before the dying `rtspsrc`'s own
+  error reaches the bus, so an ordinary camera reconnect produced an unattributable message that
+  terminated every camera on the Edge. Same family as the EOS bug fixed in Phase 2.
+- The zone probe mutates `branch.tracks` on a streaming thread while the stats tick read
+  `.size()` on the main loop — a data race on a `std::map` that wedged the probe and backpressured
+  the camera into a reconnect loop. The count is now mirrored atomically.
+- `branch.camera_keys[source_id]` used `operator[]`, which *inserts* on an unknown source id, so
+  the streaming thread mutated a map the main loop reads. Now a `find`.
+- `emit_json` wrote payload, newline and flush as three stdio calls; with events coming from a
+  streaming thread and status from the main loop, two lines could splice into each other. Now
+  written under `flockfile`.
+
+Still to do for Phase 3: route events into the spool on the Go side (envelope identity from the
+coordinator's manifest, keyed by `deployment_id`), Python logic reload without restarting
+inference, and the logic-only-deploy exit criterion.
+
 ## Phase 3 - Event and Python logic integration
 
 - Preserve the existing strict NDJSON metadata contract.
