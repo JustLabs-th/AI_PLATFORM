@@ -681,3 +681,56 @@ func TestEventSinkSuppressesRepeatedEntriesForOneTrack(t *testing.T) {
 		t.Fatalf("expected 2 spooled events (one per track), got %d", count)
 	}
 }
+
+// Phase 3 exit criterion: a logic-only deployment must not reconnect a camera,
+// rebuild an engine, or interrupt inference. On the ingest side that reduces to
+// a precise claim — changing only the Python logic changes neither the camera
+// set nor the model, so the reconcile must emit no control ops at all. Any op
+// here would tear the branch down and restart its inference.
+func TestLogicOnlyRedeployEmitsNoIngestOps(t *testing.T) {
+	engine := filepath.Join(t.TempDir(), "model.engine")
+	if err := os.WriteFile(engine, []byte("engine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	branch := EdgeWorkflowBranch{
+		Deployment: DeepStreamDeployment{DeploymentID: "dep-a"},
+		Sources:    []DeepStreamSource{{SourceID: 0, CameraKey: "cam1"}},
+		Inference:  DeepStreamInference{EnginePath: engine, Confidence: 0.5, IoU: 0.45, MaxObjects: 300},
+		Tracker:    DeepStreamTracker{Enabled: true},
+	}
+	topology := testTopology(branch)
+	bound := map[string]ingestCameraBinding{"cam1": {CameraKey: "cam1"}}
+
+	applied := desiredIngestBranches(topology, bound)
+	if len(applied) != 1 || applied["dep-a"].Inference == nil {
+		t.Fatalf("expected one branch carrying a model, got %+v", applied)
+	}
+
+	// A logic-only redeploy: same cameras, same engine, same thresholds. The
+	// Python source is not part of the ingest contract at all — it lives in
+	// the Agent's own filter process — so the desired ingest state is
+	// byte-identical.
+	desired := desiredIngestBranches(testTopology(branch), bound)
+	adds, removes := diffIngestBranches(applied, desired)
+	if len(adds) != 0 || len(removes) != 0 {
+		t.Fatalf("logic-only redeploy produced ingest ops: adds=%v removes=%v", adds, removes)
+	}
+
+	// Cameras must be equally untouched.
+	cfg := &Config{FileConfig: FileConfig{Cameras: []CameraConfig{{Key: "cam1", RtspURL: "rtsp://host/1"}}}}
+	before, _ := desiredIngestCameras(cfg, topology)
+	after, _ := desiredIngestCameras(cfg, testTopology(branch))
+	cameraAdds, cameraRemoves := diffIngestCameras(before, after)
+	if len(cameraAdds) != 0 || len(cameraRemoves) != 0 {
+		t.Fatalf("logic-only redeploy touched cameras: adds=%v removes=%v", cameraAdds, cameraRemoves)
+	}
+
+	// Guard the guard: a model change on the same cameras MUST produce an op,
+	// otherwise this test would pass even if the diff ignored everything.
+	changed := branch
+	changed.Inference.Confidence = 0.9
+	adds, _ = diffIngestBranches(applied, desiredIngestBranches(testTopology(changed), bound))
+	if len(adds) != 1 {
+		t.Fatalf("a model change must still re-add the branch, got %v", adds)
+	}
+}

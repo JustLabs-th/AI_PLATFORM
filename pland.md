@@ -438,13 +438,35 @@ inference, and the logic-only-deploy exit criterion.
 
 ## Phase 3 - Event and Python logic integration
 
-- Preserve the existing strict NDJSON metadata contract.
-- Keep tracker and zone state isolated by deployment.
-- Bind events to `deployment_id`, `workflow_version_id`, `camera_key`, `source_id`, `track_id`, and `zone_id`.
-- Reload Python logic without restarting native inference.
-- Add configurable entry/exit/dwell/cooldown behavior and diagnostic counters.
+- [x] Preserve the existing strict NDJSON metadata contract. (payload emitted by the native side is
+  shape-identical to v1's; the envelope gains only `type` — events and status share one stdout now —
+  and `deployment_id`, which v1 did not need because it ran one process per deployment. The
+  per-line handling is extracted from `ingestDeepStreamEvents` and shared, so both runtimes build
+  the same `EventEnvelope`.)
+- [x] Keep tracker and zone state isolated by deployment. (`WorkflowBranch` owns its own
+  `tracks` map; two Workflows over one camera debounce and fire independently.)
+- [x] Bind events to `deployment_id`, `workflow_version_id`, `camera_key`, `source_id`,
+  `track_id`, and `zone_id`. (routing keys on `deployment_id`; the sink resolves `camera_key` by
+  matching the `SourceID` *field* rather than slice position, because v2 numbers sources
+  Edge-wide; the rest travel in the payload as before.)
+- [x] Reload Python logic without restarting native inference. (the Python filter is an Agent-side
+  subprocess the native runtime never sees; re-registering a deployment's event sink swaps it with
+  no control op reaching the ingest process.)
+- [x] Add diagnostic counters. (`branch_stats` carries `zones`, `tracked`, `armed`, `inside`,
+  `events_total`. `armed`/`inside` are what distinguish "the zone can never be entered" from
+  "nothing entered" — they are how the coordinate-space bug below was found.)
+- Configurable exit/dwell/cooldown behaviour. Entry debounce (`min_track_frames`) and stale-track
+  eviction are carried over from v1 and configurable per deployment; dwell and cooldown are not
+  implemented and v1 has no equivalent to preserve.
 
 Exit criteria: logic-only deployment causes no camera reconnect, engine build, or inference interruption.
+**Met.** On the ingest side the criterion reduces to a precise claim: a logic-only change alters
+neither the camera set nor the model, so the reconcile must emit no control ops at all — any op
+would tear the branch down and restart its inference.
+`TestLogicOnlyRedeployEmitsNoIngestOps` asserts exactly that for both branches and cameras, and
+also asserts that a *model* change still produces an op, so the test cannot pass by a diff that
+ignores everything. Engine builds are already avoided by `ensureUltralyticsEngine`'s cache, which
+reports "building TensorRT engine" only on a miss.
 
 ## Phase 4 - Evidence from the shared pipeline
 
