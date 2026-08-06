@@ -160,10 +160,10 @@ func main() {
 
 	// Huma's built-in /docs page hardcodes apiDescriptionUrl="/openapi.yaml"
 	// (a root-absolute path). That's correct when the app is served at the
-	// domain root, but this API sits behind the gateway's /srt-ai/ prefix
+	// domain root, but this API sits behind the gateway's /api/ai/ prefix
 	// (nginx strips the prefix before proxying, so the app itself has no idea
 	// it's mounted there) — a root-absolute URL from the browser's
-	// perspective resolves to https://host/openapi.yaml, bypassing /srt-ai/
+	// perspective resolves to https://host/openapi.yaml, bypassing /api/ai/
 	// entirely and hitting the *gateway's* root (the unrelated SRT Portal
 	// SPA), not this API. Stoplight Elements then fails with "Failed to
 	// parse OpenAPI file" because it got the Portal's HTML instead of a spec.

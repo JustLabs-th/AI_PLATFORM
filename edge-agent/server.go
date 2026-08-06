@@ -1,12 +1,39 @@
 package main
 
 import (
+	"crypto/subtle"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
-	"time"
+	"strings"
 )
+
+// requireWebAuth gates the whole local UI behind HTTP Basic auth. Everything
+// this server exposes is sensitive: it can install the device's API token,
+// rewrite camera bindings (credentials included), and trigger registration.
+//
+// An unset WEB_PASSWORD denies every request instead of falling through to an
+// open server — a config mistake must fail closed, not silently publish the
+// device's controls to the LAN.
+func requireWebAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cfg := gConfig.Load()
+		if cfg.WebPassword == "" {
+			writeError(w, "web UI is locked: WEB_PASSWORD is not set", http.StatusServiceUnavailable)
+			return
+		}
+		user, pass, ok := r.BasicAuth()
+		// Constant-time on both fields so neither can be recovered by timing.
+		userOK := subtle.ConstantTimeCompare([]byte(user), []byte(cfg.WebUsername)) == 1
+		passOK := subtle.ConstantTimeCompare([]byte(pass), []byte(cfg.WebPassword)) == 1
+		if !ok || !userOK || !passOK {
+			w.Header().Set("WWW-Authenticate", `Basic realm="TIANYAN Edge Agent", charset="UTF-8"`)
+			writeError(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 func StartWebServer(port string) {
 	mux := http.NewServeMux()
@@ -14,13 +41,15 @@ func StartWebServer(port string) {
 	mux.HandleFunc("GET /api/status", handleStatus)
 	mux.HandleFunc("GET /api/config", handleGetConfig)
 	mux.HandleFunc("POST /api/config", handleSaveConfig)
+	mux.HandleFunc("POST /api/token", handleSaveToken)
 	mux.HandleFunc("POST /api/register", handleRegister)
-	mux.HandleFunc("GET /api/datasets", handleListDatasets)
-	mux.HandleFunc("POST /api/capture", handleCaptureImage)
 
 	addr := ":" + port
+	if gConfig.Load().WebPassword == "" {
+		log.Printf("[web] WEB_PASSWORD is not set — the UI will refuse every request until it is")
+	}
 	log.Printf("[web] UI available at http://localhost%s", addr)
-	if err := http.ListenAndServe(addr, mux); err != nil {
+	if err := http.ListenAndServe(addr, requireWebAuth(mux)); err != nil {
 		log.Fatalf("[web] %v", err)
 	}
 }
@@ -33,7 +62,12 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 
 func handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	cfg := gConfig.Load()
-	writeJSON(w, cfg.FileConfig)
+	// FileConfig carries no secrets by construction. has_api_token lets the UI
+	// show whether a token is installed without ever exposing its value.
+	writeJSON(w, struct {
+		FileConfig
+		HasAPIToken bool `json:"has_api_token"`
+	}{FileConfig: cfg.FileConfig, HasAPIToken: cfg.APIToken != ""})
 }
 
 func handleSaveConfig(w http.ResponseWriter, r *http.Request) {
@@ -75,72 +109,45 @@ func handleRegister(w http.ResponseWriter, r *http.Request) {
 	next := *cfg
 	next.APIToken = token
 	gConfig.Store(&next)
-	saveToken(cfg.TokenFile, token)
+	if err := saveToken(cfg.TokenFile, token); err != nil {
+		writeError(w, "registered, but saving the token failed: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	writeJSON(w, map[string]string{"ok": "true", "message": "Registered successfully"})
 }
 
-func handleListDatasets(w http.ResponseWriter, r *http.Request) {
+// handleSaveToken stores a per-device API token that was issued elsewhere —
+// the one shown exactly once when someone creates the Edge from the platform's
+// Edge tab. Without this, adopting a pre-created Edge means hand-copying the
+// token into the token file as root, and self-registration is not an
+// alternative: it always INSERTs and edge_key is UNIQUE, so it would either
+// fail or create a duplicate Edge.
+//
+// Write-only by design. The token lands in the 0600 token file, never in
+// config.json (0644, and echoed back wholesale by GET /api/config), and no
+// handler ever returns it — callers can only learn whether one is set.
+func handleSaveToken(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	token := strings.TrimSpace(body.Token)
+	if token == "" {
+		writeError(w, "token is required", http.StatusBadRequest)
+		return
+	}
 	cfg := gConfig.Load()
-	if cfg.APIToken == "" || cfg.ServerURL == "" {
-		writeError(w, "device is not registered or server url is not set", http.StatusPreconditionFailed)
+	if err := saveToken(cfg.TokenFile, token); err != nil {
+		writeError(w, "saving the token failed: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	client := NewClient(cfg.ServerURL)
-	datasets, err := client.ListDatasets(cfg)
-	if err != nil {
-		writeError(w, "failed to fetch datasets: "+err.Error(), http.StatusBadGateway)
-		return
-	}
-	writeJSON(w, map[string]any{"data": datasets})
-}
-
-func handleCaptureImage(w http.ResponseWriter, r *http.Request) {
-	cfg := gConfig.Load()
-	if cfg.APIToken == "" || cfg.ServerURL == "" {
-		writeError(w, "device is not registered", http.StatusPreconditionFailed)
-		return
-	}
-
-	cameraKey := r.URL.Query().Get("camera_key")
-	datasetID := r.URL.Query().Get("dataset_id")
-	if cameraKey == "" || datasetID == "" {
-		writeError(w, "camera_key and dataset_id query params are required", http.StatusBadRequest)
-		return
-	}
-
-	// Resolve camera RTSP URL from config
-	var rtspURL string
-	for _, cam := range cfg.Cameras {
-		if cam.Key == cameraKey {
-			rtspURL = cam.RtspURL
-			break
-		}
-	}
-	if rtspURL == "" {
-		writeError(w, "camera not found in config", http.StatusNotFound)
-		return
-	}
-
-	// Grab a frame from the RTSP stream via ffmpeg (shared with the remote
-	// capture long-poll loop in capture_poll.go).
-	log.Printf("[web] capturing frame from camera %s...", cameraKey)
-	imgBytes, err := CaptureFrame(rtspURL, cameraKey)
-	if err != nil {
-		log.Printf("[web] capture failed for camera %s: %v", cameraKey, err)
-		writeError(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	// Upload to server
-	filename := fmt.Sprintf("capture_%s_%d.jpg", cameraKey, time.Now().Unix())
-	client := NewClient(cfg.ServerURL)
-	result, err := client.UploadImage(cfg, datasetID, filename, imgBytes)
-	if err != nil {
-		writeError(w, "upload failed: "+err.Error(), http.StatusBadGateway)
-		return
-	}
-
-	writeJSON(w, map[string]any{"ok": true, "data": result})
+	next := *cfg
+	next.APIToken = token
+	gConfig.Store(&next)
+	writeJSON(w, map[string]string{"ok": "true", "message": "Token saved — the next heartbeat will use it"})
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -260,25 +267,6 @@ input:focus,select:focus{border-color:#1A1A1A}
     </div>
   </div>
 
-  <!-- Cameras live status -->
-  <div class="card">
-    <div class="card-header">
-      <h2>Cameras (live)</h2>
-      <span id="camCount" style="font-size:11px;color:#696969"></span>
-    </div>
-    <div class="card-body">
-      <div style="margin-bottom:14px;display:flex;gap:12px;align-items:center;background:#F7F7F5;padding:10px 14px;border-radius:10px">
-        <label style="margin-bottom:0;font-size:11px;font-weight:700;color:#696969;text-transform:uppercase;letter-spacing:.5px;white-space:nowrap">Target Dataset:</label>
-        <select id="captureDataset" style="height:32px;font-size:12px;margin-bottom:0;flex:1">
-          <option value="">Loading datasets...</option>
-        </select>
-      </div>
-      <div id="camList" class="cam-list">
-        <div style="text-align:center;padding:20px;color:#aaa;font-size:13px">Waiting for first heartbeat&#x2026;</div>
-      </div>
-    </div>
-  </div>
-
   <!-- Settings -->
   <div class="card">
     <div class="card-header"><h2>Settings</h2></div>
@@ -322,6 +310,17 @@ input:focus,select:focus{border-color:#1A1A1A}
         </div>
       </div>
 
+      <!-- API token: for an Edge that already exists on the platform. Paste the
+           token shown once when it was created; self-registration cannot adopt
+           an existing Edge. Never rendered back — only its presence is shown. -->
+      <div class="form-group" style="margin-top:20px">
+        <label>API Token <span id="tokenState" class="section-hint"></span></label>
+        <div class="add-cam">
+          <input id="cfgToken" type="password" autocomplete="off" placeholder="paste the token shown when the Edge was created">
+          <button class="btn btn-outline btn-sm" onclick="saveToken()" id="btnToken">Save Token</button>
+        </div>
+      </div>
+
       <div class="actions">
         <button class="btn btn-primary" onclick="saveSettings()" id="btnSave">Save Settings</button>
         <button class="btn btn-outline" onclick="loadConfig()">Reset</button>
@@ -340,7 +339,6 @@ var cfgCameras = [];
 (function() {
   loadStatus();
   loadConfig();
-  loadDatasets();
   setInterval(loadStatus, 5000);
 })();
 
@@ -375,7 +373,6 @@ function renderStatus(s) {
   var okCount = cams.filter(function(c) { return c.status === 'ok'; }).length;
   document.getElementById('statCams').textContent = cams.length;
   document.getElementById('statCamsOk').textContent = cams.length > 0 ? okCount + ' ok' : '';
-  document.getElementById('camCount').textContent = cams.length + ' cameras';
 
   var errBox = document.getElementById('errBox');
   if (s.last_error) {
@@ -384,26 +381,6 @@ function renderStatus(s) {
   } else {
     errBox.style.display = 'none';
   }
-
-  var list = document.getElementById('camList');
-  if (cams.length === 0) {
-    list.innerHTML = '<div style="text-align:center;padding:20px;color:#aaa;font-size:13px">Waiting for first heartbeat...</div>';
-    return;
-  }
-  list.innerHTML = cams.map(function(c) {
-    var st = c.status || 'unknown';
-    return '<div class="cam-row">' +
-      '<div class="cam-dot ' + st + '"></div>' +
-      '<div class="cam-info">' +
-        '<div class="cam-key">' + esc(c.camera_key) + '</div>' +
-        '<div class="cam-url">' + esc(c.rtsp_url) + '</div>' +
-      '</div>' +
-      '<div style="display:flex;align-items:center;gap:12px">' +
-        '<div class="cam-status ' + st + '">' + st + '</div>' +
-        '<button class="btn btn-primary btn-sm" onclick="captureCam(\'' + esc(c.camera_key) + '\', this)" style="height:28px;padding:0 12px;font-size:11px">📷 Capture</button>' +
-      '</div>' +
-    '</div>';
-  }).join('');
 }
 
 function loadConfig() {
@@ -415,6 +392,9 @@ function loadConfig() {
     document.getElementById('cfgDevice').value   = c.device_type || 'computer_runtime';
     document.getElementById('cfgInterval').value = c.heartbeat_interval_sec || 30;
     document.getElementById('hdrEdgeKey').textContent = c.edge_key || '';
+    // The token itself is never sent to the browser; only whether one is set.
+    document.getElementById('cfgToken').value = '';
+    document.getElementById('tokenState').textContent = c.has_api_token ? '(installed)' : '(not set)';
     cfgCameras = (c.cameras || []).map(function(cam) { return {key: cam.key, rtsp_url: cam.rtsp_url}; });
     renderCfgCameras();
   }).catch(function() { showToast('Failed to load config', 'err'); });
@@ -495,6 +475,21 @@ function saveSettings() {
   .finally(function() { btn.disabled = false; btn.textContent = 'Save Settings'; });
 }
 
+function saveToken() {
+  var input = document.getElementById('cfgToken');
+  var token = input.value.trim();
+  if (!token) { showToast('Paste the token first', 'err'); return; }
+  var btn = document.getElementById('btnToken');
+  btn.disabled = true; btn.textContent = 'Saving...';
+  api('POST', '/api/token', {token: token}).then(function(r) {
+    showToast(r.message || 'Token saved', 'ok');
+    // Clear immediately: the token must not sit in the DOM after it is stored.
+    input.value = '';
+    document.getElementById('tokenState').textContent = '(installed)';
+  }).catch(function(e) { showToast(e.message || 'Saving the token failed', 'err'); })
+  .finally(function() { btn.disabled = false; btn.textContent = 'Save Token'; });
+}
+
 function doRegister() {
   if (!confirm('Register this edge device with the server?')) return;
   var btn = document.getElementById('btnReg');
@@ -503,47 +498,8 @@ function doRegister() {
     showToast(r.message || 'Registered', 'ok');
     document.getElementById('regBadge').textContent = 'Registered';
     document.getElementById('regBadge').className = 'registered-badge';
-    loadDatasets();
   }).catch(function(e) { showToast(e.message || 'Registration failed', 'err'); })
   .finally(function() { btn.disabled = false; btn.textContent = 'Register with Server'; });
-}
-
-function loadDatasets() {
-  api('GET', '/api/datasets', null).then(function(res) {
-    var datasets = res.data || [];
-    var sel = document.getElementById('captureDataset');
-    if (datasets.length === 0) {
-      sel.innerHTML = '<option value="">No datasets found in project</option>';
-      return;
-    }
-    sel.innerHTML = datasets.map(function(d) {
-      return '<option value="' + esc(d.id) + '">' + esc(d.name) + ' (' + esc(d.id.substring(0,8)) + ')</option>';
-    }).join('');
-  }).catch(function() {
-    document.getElementById('captureDataset').innerHTML = '<option value="">Failed to load datasets (Not registered?)</option>';
-  });
-}
-
-function captureCam(cameraKey, btn) {
-  var datasetID = document.getElementById('captureDataset').value;
-  if (!datasetID) {
-    showToast('Select a dataset first', 'err');
-    return;
-  }
-  var oldText = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = 'Capturing...';
-  api('POST', '/api/capture?camera_key=' + encodeURIComponent(cameraKey) + '&dataset_id=' + encodeURIComponent(datasetID), null)
-    .then(function(res) {
-      showToast('Image captured and uploaded successfully!', 'ok');
-    })
-    .catch(function(err) {
-      showToast('Capture failed: ' + err.message, 'err');
-    })
-    .finally(function() {
-      btn.disabled = false;
-      btn.textContent = oldText;
-    });
 }
 
 function api(method, path, body) {

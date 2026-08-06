@@ -1,0 +1,1628 @@
+// ai-edge-ingest-manager — Phase 1 of the single-ingest v2 migration.
+//
+// One process per Edge owns every upstream RTSP session. Each camera_key
+// builds exactly one source bin (rtspsrc -> depay -> parse -> tee); any
+// number of downstream consumers (Phase 2 workflow branches, Phase 4
+// evidence, Phase 5 preview) will attach to the tee without opening new
+// upstream connections.
+//
+// Control protocol: NDJSON on stdin, one command per line.
+//   {"op":"add_camera","camera_key":"cam1","uri":"rtsp://...","latency_ms":200,"source_id":0}
+//   {"op":"remove_camera","camera_key":"cam1"}
+//   {"op":"shutdown"}
+// RTSP URIs arrive ONLY over stdin — never argv (visible in /proc) and never
+// a manifest file. Nothing this process writes (stdout, stderr) may contain
+// a URI; redact_uris() enforces that on every log line.
+//
+// Status protocol: NDJSON on stdout.
+//   {"type":"ready"}                                     once at startup
+//   {"type":"ingest_state","camera_key":...,"state":...} on every transition
+//   {"type":"ingest_stats","camera_key":...,...}         every stats tick
+#include <gst/gst.h>
+#include <json-glib/json-glib.h>
+
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <functional>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+constexpr int kStatsIntervalSec = 5;
+constexpr int kStallTimeoutSec = 10;
+constexpr int kBackoffCapSec = 60;
+// A source must stream this long before its reconnect backoff resets —
+// otherwise a camera that dies a moment after connecting resets its own
+// backoff every attempt and hammers the network at the minimum interval.
+constexpr int kBackoffResetAfterStreamingSec = 30;
+
+// Encoded buffers are ordinary host memory, so the pre-decoder queue can be
+// generous — it absorbs jitter without costing anything scarce.
+constexpr int kDecodeInputQueueBuffers = 30;
+// Decoded buffers are NVMM surfaces from a small fixed pool. Every buffer
+// sitting in a branch queue is a surface the decoder cannot reuse, so if these
+// queues are deep, a few branches can starve decode for the whole camera.
+// Keep them shallow: a branch that falls behind should drop frames (it is
+// leaky) rather than hoard GPU surfaces.
+constexpr int kNvmmLegQueueBuffers = 4;
+// Surfaces beyond the driver's minimum, sized to cover the shallow queues of
+// several concurrent branches plus frames in flight inside the DeepStream
+// chain. Property range is 0-55 and is only settable in NULL/READY.
+constexpr int kDecoderExtraSurfaces = 16;
+
+struct CameraSpec {
+  std::string camera_key;
+  std::string uri;   // secret: never logged, never serialized
+  int latency_ms{200};
+  int source_id{-1};
+};
+
+// gst_element_get_request_pad was renamed in 1.20 (JetPack 6.2 target); the
+// old name is still needed for 1.16 (JetPack 5 fleet) and warns there.
+GstPad* request_pad(GstElement* element, const char* template_name) {
+#if GST_CHECK_VERSION(1, 20, 0)
+  return gst_element_request_pad_simple(element, template_name);
+#else
+  return gst_element_get_request_pad(element, template_name);
+#endif
+}
+
+enum class SourceState { Connecting, Streaming, Stalled, Reconnecting };
+
+const char* state_name(SourceState state) {
+  switch (state) {
+    case SourceState::Connecting: return "connecting";
+    case SourceState::Streaming: return "streaming";
+    case SourceState::Stalled: return "stalled";
+    case SourceState::Reconnecting: return "reconnecting";
+  }
+  return "unknown";
+}
+
+struct CameraSource {
+  CameraSpec spec;
+  GstElement* bin{};            // rtspsrc->depay->parse; replaced on reconnect
+  // The tee and its monitor leg live at PIPELINE level and persist across
+  // source-bin reconnects, so attached Workflow branches never observe a
+  // camera reconnect (invariant: reconnects must not disturb branches).
+  GstElement* tee{};
+  GstElement* monitor_queue{};
+  GstElement* monitor_sink{};
+  SourceState state{SourceState::Connecting};
+  std::string codec;            // "h264" | "h265" | "" until negotiated
+
+  // Shared decode, built once per camera and reused by every Workflow branch:
+  //   encoded tee -> decode_queue -> decoder -> nvmm_queue -> nvmm_tee
+  // It also lives at PIPELINE level, so a camera reconnect swaps only the
+  // source bin and attached branches keep their decoded feed.
+  // Built lazily on the first branch attach: a camera that exists only for
+  // preview or evidence must not occupy a hardware decoder session.
+  GstElement* decode_queue{};
+  GstElement* decoder{};
+  GstElement* nvmm_queue{};
+  GstElement* nvmm_tee{};
+  GstPad* decode_tee_pad{};     // request pad on the encoded tee feeding decode
+  std::string decode_codec;     // codec the current decoder was built for
+  gint64 decoded_frames{};      // written from the decoder's streaming thread
+  gint64 prev_decoded_frames{};
+
+  // Stats counters, written from streaming threads via pad probe.
+  gint64 buffers_total{};
+  gint64 bytes_total{};
+  gint64 last_buffer_us{};      // g_get_monotonic_time() of last buffer
+
+  // Deltas snapshotted by the stats tick (main loop only).
+  gint64 prev_buffers{};
+  gint64 prev_bytes{};
+  gint64 prev_stats_us{};
+
+  int reconnects{};
+  int backoff_attempts{};
+  guint retry_timeout_id{};     // pending reconnect g_timeout, 0 if none
+  gint64 streaming_since_us{};
+  std::string last_error;       // already redacted
+  guint64 bin_seq{};            // distinguishes rebuilt bins with equal names
+};
+
+// BranchLeg is one Workflow branch's attachment to one camera's decoded NVMM
+// tee. The inference chain (nvstreammux -> nvinfer -> nvtracker -> zones) will
+// replace the fakesink; everything up to and including the leaky queue is the
+// isolation boundary and does not change.
+//
+// A leg with a null queue is *pending*: the branch asked for a camera whose
+// codec is not negotiated yet, so there is nothing to attach to. It is
+// attached for real from source_pad_added once decode exists. Pending legs are
+// how a deployment can be reconciled before its cameras finish connecting.
+struct BranchLeg {
+  GstElement* queue{};
+  GstElement* sink{};   // only used by inference-less branches
+  GstPad* tee_pad{};    // request pad on the camera's NVMM tee
+  GstPad* mux_pad{};    // request pad on the branch's nvstreammux, if any
+  int source_id{-1};    // mux pad index, stable per camera
+  gint64 buffers{};
+  bool attached() const { return queue != nullptr; }
+};
+
+// Per-Workflow inference settings. Either point at a ready-made nvinfer config
+// (config_path) or supply the pieces and let the manager generate one.
+struct BranchInference {
+  std::string config_path;   // used as-is when set
+  std::string engine_path;
+  std::string parser_lib;
+  double confidence{0.5};
+  double iou{0.45};
+  int max_objects{300};
+  int num_classes{1};
+};
+
+struct BranchTracker {
+  bool enabled{true};
+  std::string ll_lib;
+  std::string ll_config;
+  int width{640};
+  int height{384};
+};
+
+// WorkflowBranch owns one deployment's private inference chain:
+//   NVMM tee -> queue -> nvstreammux -> nvinfer -> nvtracker -> sink
+// The mux is per branch, not shared, because batch size and push timeout are
+// per-Workflow properties: sharing one mux would couple an idle Workflow's
+// batching to a busy one's, which is exactly the cross-Workflow interference
+// this migration exists to remove.
+struct WorkflowBranch {
+  std::string deployment_id;
+  std::map<std::string, BranchLeg> legs;  // camera_key -> leg
+
+  bool has_inference{false};
+  BranchInference inference;
+  BranchTracker tracker;
+  int mux_width{1280};
+  int mux_height{720};
+  int batched_push_timeout_us{66000};
+
+  GstElement* mux{};
+  GstElement* infer{};
+  GstElement* tracker_el{};
+  GstElement* sink{};
+  std::string generated_config;  // file we wrote and must clean up
+  bool failed{false};
+  gint64 inferred_buffers{};
+  gint64 prev_inferred_buffers{};
+};
+
+struct Manager {
+  GstElement* pipeline{};
+  GMainLoop* loop{};
+  std::map<std::string, std::unique_ptr<CameraSource>> sources;
+  std::map<std::string, WorkflowBranch> branches;  // deployment_id -> branch
+  guint64 bin_seq{};
+  bool shutting_down{};
+};
+
+Manager* g_manager = nullptr;
+
+// Defined below with the branch machinery; called from source_pad_added, which
+// is the only place a camera's codec — and therefore its decoder — can first
+// become knowable.
+void attach_pending_legs(Manager& manager, CameraSource& source);
+void schedule_reconnect(Manager& manager, CameraSource& source, const std::string& reason);
+void emit_branch_state(const WorkflowBranch& branch, const std::string& state);
+
+// --- logging (URI-safe) ------------------------------------------------------
+
+// Replace anything that looks like an RTSP/RTSPS URI so GStreamer error
+// strings (which embed the location, credentials included) can never leak.
+std::string redact_uris(const std::string& text) {
+  static GRegex* regex = nullptr;
+  if (!regex) {
+    regex = g_regex_new("rtsps?://[^\\s\"'()<>]*", G_REGEX_CASELESS, static_cast<GRegexMatchFlags>(0), nullptr);
+  }
+  if (!regex) return "(redaction unavailable)";
+  gchar* replaced = g_regex_replace_literal(regex, text.c_str(), -1, 0, "rtsp://<redacted>", static_cast<GRegexMatchFlags>(0), nullptr);
+  if (!replaced) return "(redaction failed)";
+  std::string result(replaced);
+  g_free(replaced);
+  return result;
+}
+
+void log_line(const std::string& camera_key, const std::string& message) {
+  const std::string safe = redact_uris(message);
+  if (camera_key.empty()) {
+    std::fprintf(stderr, "[ingest] %s\n", safe.c_str());
+  } else {
+    std::fprintf(stderr, "[ingest] camera=%s %s\n", camera_key.c_str(), safe.c_str());
+  }
+  std::fflush(stderr);
+}
+
+// --- status output -----------------------------------------------------------
+
+void emit_json(JsonBuilder* builder) {
+  JsonGenerator* generator = json_generator_new();
+  JsonNode* root = json_builder_get_root(builder);
+  json_generator_set_root(generator, root);
+  gchar* encoded = json_generator_to_data(generator, nullptr);
+  std::fputs(encoded, stdout);
+  std::fputc('\n', stdout);
+  std::fflush(stdout);
+  g_free(encoded);
+  json_node_free(root);
+  g_object_unref(generator);
+  g_object_unref(builder);
+}
+
+void emit_state(const CameraSource& source, const std::string& reason) {
+  JsonBuilder* b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "type");
+  json_builder_add_string_value(b, "ingest_state");
+  json_builder_set_member_name(b, "camera_key");
+  json_builder_add_string_value(b, source.spec.camera_key.c_str());
+  json_builder_set_member_name(b, "source_id");
+  json_builder_add_int_value(b, source.spec.source_id);
+  json_builder_set_member_name(b, "state");
+  json_builder_add_string_value(b, state_name(source.state));
+  json_builder_set_member_name(b, "reconnects");
+  json_builder_add_int_value(b, source.reconnects);
+  if (!reason.empty()) {
+    json_builder_set_member_name(b, "reason");
+    json_builder_add_string_value(b, redact_uris(reason).c_str());
+  }
+  json_builder_end_object(b);
+  emit_json(b);
+}
+
+void emit_stats(CameraSource& source) {
+  const gint64 now_us = g_get_monotonic_time();
+  const gint64 buffers = source.buffers_total;
+  const gint64 bytes = source.bytes_total;
+  double fps = 0, kbps = 0, elapsed = 0;
+  if (source.prev_stats_us > 0 && now_us > source.prev_stats_us) {
+    elapsed = (now_us - source.prev_stats_us) / 1e6;
+    fps = (buffers - source.prev_buffers) / elapsed;
+    kbps = ((bytes - source.prev_bytes) * 8.0 / 1000.0) / elapsed;
+  }
+  source.prev_buffers = buffers;
+  source.prev_bytes = bytes;
+  source.prev_stats_us = now_us;
+
+  JsonBuilder* b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "type");
+  json_builder_add_string_value(b, "ingest_stats");
+  json_builder_set_member_name(b, "camera_key");
+  json_builder_add_string_value(b, source.spec.camera_key.c_str());
+  json_builder_set_member_name(b, "source_id");
+  json_builder_add_int_value(b, source.spec.source_id);
+  json_builder_set_member_name(b, "state");
+  json_builder_add_string_value(b, state_name(source.state));
+  json_builder_set_member_name(b, "codec");
+  json_builder_add_string_value(b, source.codec.c_str());
+  json_builder_set_member_name(b, "fps");
+  json_builder_add_double_value(b, std::round(fps * 10) / 10);
+  json_builder_set_member_name(b, "kbps");
+  json_builder_add_double_value(b, std::round(kbps));
+  json_builder_set_member_name(b, "reconnects");
+  json_builder_add_int_value(b, source.reconnects);
+  json_builder_set_member_name(b, "last_frame_age_ms");
+  if (source.last_buffer_us > 0) {
+    json_builder_add_int_value(b, (now_us - source.last_buffer_us) / 1000);
+  } else {
+    json_builder_add_int_value(b, -1);
+  }
+  // Decode is shared, so its rate is a per-camera property, not per-branch.
+  // decode_fps well below fps means the decoder is dropping — the first thing
+  // to look at when a Workflow reports missing frames.
+  json_builder_set_member_name(b, "decoding");
+  json_builder_add_boolean_value(b, source.nvmm_tee != nullptr);
+  if (source.nvmm_tee) {
+    const gint64 decoded = __atomic_load_n(&source.decoded_frames, __ATOMIC_RELAXED);
+    double decode_fps = 0;
+    if (elapsed > 0) decode_fps = (decoded - source.prev_decoded_frames) / elapsed;
+    source.prev_decoded_frames = decoded;
+    json_builder_set_member_name(b, "decode_fps");
+    json_builder_add_double_value(b, std::round(decode_fps * 10) / 10);
+  }
+  if (!source.last_error.empty()) {
+    json_builder_set_member_name(b, "last_error");
+    json_builder_add_string_value(b, source.last_error.c_str());
+  }
+  json_builder_end_object(b);
+  emit_json(b);
+}
+
+// --- pipeline construction ---------------------------------------------------
+
+GstPadProbeReturn monitor_probe(GstPad*, GstPadProbeInfo* info, gpointer user_data) {
+  auto* source = static_cast<CameraSource*>(user_data);
+  if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) {
+    GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+    __atomic_add_fetch(&source->buffers_total, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&source->bytes_total, static_cast<gint64>(gst_buffer_get_size(buffer)), __ATOMIC_RELAXED);
+    __atomic_store_n(&source->last_buffer_us, g_get_monotonic_time(), __ATOMIC_RELAXED);
+  }
+  return GST_PAD_PROBE_OK;
+}
+
+// Accept only H.264/H.265 video streams from the RTSP SDP; rejecting audio
+// here keeps rtspsrc from creating pads this pipeline would leave unlinked.
+gboolean select_stream(GstElement*, guint, GstCaps* caps, gpointer user_data) {
+  auto* source = static_cast<CameraSource*>(user_data);
+  const GstStructure* structure = gst_caps_get_structure(caps, 0);
+  const gchar* media = gst_structure_get_string(structure, "media");
+  const gchar* encoding = gst_structure_get_string(structure, "encoding-name");
+  if (!media || std::strcmp(media, "video") != 0) return FALSE;
+  if (!encoding) return FALSE;
+  if (std::strcmp(encoding, "H264") == 0 || std::strcmp(encoding, "H265") == 0) return TRUE;
+  log_line(source->spec.camera_key, std::string("ignoring unsupported encoding ") + encoding);
+  return FALSE;
+}
+
+void source_pad_added(GstElement* rtspsrc, GstPad* pad, gpointer user_data) {
+  auto* source = static_cast<CameraSource*>(user_data);
+  GstCaps* caps = gst_pad_get_current_caps(pad);
+  if (!caps) caps = gst_pad_query_caps(pad, nullptr);
+  if (!caps) return;
+  const GstStructure* structure = gst_caps_get_structure(caps, 0);
+  const gchar* encoding = structure ? gst_structure_get_string(structure, "encoding-name") : nullptr;
+  std::string codec;
+  const char* depay_factory = nullptr;
+  const char* parse_factory = nullptr;
+  if (encoding && std::strcmp(encoding, "H264") == 0) {
+    codec = "h264"; depay_factory = "rtph264depay"; parse_factory = "h264parse";
+  } else if (encoding && std::strcmp(encoding, "H265") == 0) {
+    codec = "h265"; depay_factory = "rtph265depay"; parse_factory = "h265parse";
+  }
+  gst_caps_unref(caps);
+  if (!depay_factory) return;  // select_stream should have filtered already
+
+  GstElement* bin = GST_ELEMENT(gst_element_get_parent(rtspsrc));
+  if (!bin) return;
+
+  GstElement* depay = gst_element_factory_make(depay_factory, nullptr);
+  GstElement* parse = gst_element_factory_make(parse_factory, nullptr);
+  // The tee must carry ONE canonical encoded format, chosen up front rather
+  // than negotiated. Left to negotiate, h264parse settles on whatever the
+  // first consumer accepts — the monitor fakesink accepts anything, so it
+  // picked avc, and a decode leg added later could not link at all
+  // ("no common format"): nvv4l2decoder only accepts byte-stream/au.
+  // byte-stream is also the format that makes mid-stream joining work, since
+  // config-interval=-1 repeats SPS/PPS inline. Consumers that need avc
+  // (Phase 4's mp4 evidence) convert in their own leg.
+  GstElement* caps_filter = gst_element_factory_make("capsfilter", nullptr);
+  if (!depay || !parse || !caps_filter) {
+    log_line(source->spec.camera_key, std::string("missing GStreamer element: ") + depay_factory);
+    for (GstElement* e : {depay, parse, caps_filter}) if (e) gst_object_unref(e);
+    gst_object_unref(bin);
+    return;
+  }
+  // Periodic SPS/PPS so late-attaching consumers (Phase 2 branches, Phase 4
+  // evidence segments) can decode from any point without renegotiating the
+  // upstream session.
+  g_object_set(parse, "config-interval", -1, nullptr);
+  GstCaps* encoded_caps = gst_caps_new_simple(
+      codec == "h264" ? "video/x-h264" : "video/x-h265",
+      "stream-format", G_TYPE_STRING, "byte-stream",
+      "alignment", G_TYPE_STRING, "au", nullptr);
+  g_object_set(caps_filter, "caps", encoded_caps, nullptr);
+  gst_caps_unref(encoded_caps);
+
+  gst_bin_add_many(GST_BIN(bin), depay, parse, caps_filter, nullptr);
+  if (!gst_element_link_many(depay, parse, caps_filter, nullptr)) {
+    log_line(source->spec.camera_key, "failed to link depay -> parse -> capsfilter");
+    gst_object_unref(bin);
+    return;
+  }
+  GstPad* depay_sink = gst_element_get_static_pad(depay, "sink");
+  if (gst_pad_link(pad, depay_sink) != GST_PAD_LINK_OK) {
+    log_line(source->spec.camera_key, "failed to link rtspsrc pad to depayloader");
+    gst_object_unref(depay_sink);
+    gst_object_unref(bin);
+    return;
+  }
+  gst_object_unref(depay_sink);
+
+  // The bin's ghost src pad was created targetless; point it at the
+  // capsfilter output now so data reaches the persistent pipeline-level tee
+  // in the canonical byte-stream format.
+  GstPad* ghost = gst_element_get_static_pad(bin, "src");
+  GstPad* filter_out = gst_element_get_static_pad(caps_filter, "src");
+  const gboolean targeted = gst_ghost_pad_set_target(GST_GHOST_PAD(ghost), filter_out);
+  gst_object_unref(filter_out);
+  gst_object_unref(ghost);
+  if (!targeted) {
+    log_line(source->spec.camera_key, "failed to target ghost pad at the encoded capsfilter");
+    gst_object_unref(bin);
+    return;
+  }
+
+  // Stats probe sits on the parse src pad: buffers there are frame-shaped
+  // (access-unit aligned) so the counter approximates encoded FPS.
+  GstPad* parse_src = gst_element_get_static_pad(parse, "src");
+  gst_pad_add_probe(parse_src, GST_PAD_PROBE_TYPE_BUFFER, monitor_probe, source, nullptr);
+  gst_object_unref(parse_src);
+
+  gst_element_sync_state_with_parent(depay);
+  gst_element_sync_state_with_parent(parse);
+  gst_element_sync_state_with_parent(caps_filter);
+
+  source->codec = codec;
+  source->state = SourceState::Streaming;
+  source->streaming_since_us = g_get_monotonic_time();
+  emit_state(*source, "");
+  log_line(source->spec.camera_key, "streaming (" + codec + ")");
+  // The codec is only knowable here. Branches that asked for this camera
+  // before it negotiated have been parked as pending legs; attach them now.
+  // Also covers a reconnect that came back on a different codec, where
+  // ensure_decode rebuilds the decoder for the new one.
+  if (g_manager) attach_pending_legs(*g_manager, *source);
+  gst_object_unref(bin);
+}
+
+std::string bin_name_for(const CameraSource& source) {
+  // camera_key may contain characters GStreamer object names dislike; the
+  // sequence suffix alone guarantees uniqueness across rebuilds.
+  return "ingest-src-" + std::to_string(source.bin_seq);
+}
+
+// Carries a camera identity from a streaming thread to the main loop.
+struct EosContext {
+  Manager* manager;
+  std::string camera_key;
+};
+
+gboolean handle_source_eos(gpointer user_data) {
+  auto* ctx = static_cast<EosContext*>(user_data);
+  Manager& manager = *ctx->manager;
+  if (manager.shutting_down) return G_SOURCE_REMOVE;
+  auto it = manager.sources.find(ctx->camera_key);
+  if (it == manager.sources.end()) return G_SOURCE_REMOVE;
+  CameraSource& source = *it->second;
+  if (source.state == SourceState::Streaming || source.state == SourceState::Connecting) {
+    schedule_reconnect(manager, source, "upstream closed the session (EOS)");
+  }
+  return G_SOURCE_REMOVE;
+}
+
+// tee_sink_event_probe stops a dying camera from taking the process with it.
+//
+// When an RTSP session drops, rtspsrc emits EOS. Left alone that EOS travels
+// the tee to every sink, and once ALL sinks are EOS the pipeline posts EOS on
+// the bus — which for a single-camera Edge means one flaky camera terminates
+// the whole ingest process and every other camera with it. The tee is a
+// long-lived hub whose upstream source bins are replaceable, so EOS from one
+// of them is a reconnect signal, not an end of stream.
+//
+// Dropping it also keeps decode and the attached branches alive across the
+// gap: they simply stop receiving buffers until the source comes back.
+// Reacting here rather than waiting for the stall tick makes recovery start
+// immediately instead of up to kStallTimeoutSec later.
+GstPadProbeReturn tee_sink_event_probe(GstPad*, GstPadProbeInfo* info, gpointer user_data) {
+  GstEvent* event = GST_PAD_PROBE_INFO_EVENT(info);
+  if (!event || GST_EVENT_TYPE(event) != GST_EVENT_EOS) return GST_PAD_PROBE_OK;
+  auto* source = static_cast<CameraSource*>(user_data);
+  if (g_manager) {
+    // Probes run on a streaming thread; reconnect touches manager state that
+    // only the main loop may mutate.
+    g_idle_add_full(G_PRIORITY_DEFAULT, handle_source_eos,
+                    new EosContext{g_manager, source->spec.camera_key},
+                    [](gpointer data) { delete static_cast<EosContext*>(data); });
+  }
+  return GST_PAD_PROBE_DROP;
+}
+
+// ensure_camera_tee creates the camera's persistent pipeline-level tee and
+// its monitor leg exactly once per camera lifetime. Workflow branches attach
+// here; source-bin reconnects relink upstream without touching it.
+bool ensure_camera_tee(Manager& manager, CameraSource& source) {
+  if (source.tee) return true;
+  const std::string name = "camera-" + std::to_string(source.spec.source_id) + "-" + std::to_string(++manager.bin_seq);
+  GstElement* tee = gst_element_factory_make("tee", (name + "-tee").c_str());
+  GstElement* queue = gst_element_factory_make("queue", (name + "-monitor-queue").c_str());
+  GstElement* sink = gst_element_factory_make("fakesink", (name + "-monitor-sink").c_str());
+  if (!tee || !queue || !sink) {
+    log_line(source.spec.camera_key, "missing core GStreamer elements (tee/queue/fakesink)");
+    for (GstElement* e : {tee, queue, sink}) if (e) gst_object_unref(e);
+    return false;
+  }
+  // The monitor branch must never exert backpressure on ingest: leak oldest.
+  g_object_set(queue, "leaky", 2 /* downstream */, "max-size-buffers", 3,
+               "max-size-bytes", 0, "max-size-time", static_cast<guint64>(0), nullptr);
+  g_object_set(sink, "sync", FALSE, "async", FALSE, nullptr);
+  // Branches come and go; the tee must tolerate having only the monitor leg,
+  // and unlinked request pads during a detach race.
+  g_object_set(tee, "allow-not-linked", TRUE, nullptr);
+  gst_bin_add_many(GST_BIN(manager.pipeline), tee, queue, sink, nullptr);
+  if (!gst_element_link_many(tee, queue, sink, nullptr)) {
+    log_line(source.spec.camera_key, "failed to link tee monitor branch");
+    return false;
+  }
+  GstPad* tee_sink = gst_element_get_static_pad(tee, "sink");
+  gst_pad_add_probe(tee_sink, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, tee_sink_event_probe, &source, nullptr);
+  gst_object_unref(tee_sink);
+  gst_element_sync_state_with_parent(tee);
+  gst_element_sync_state_with_parent(queue);
+  gst_element_sync_state_with_parent(sink);
+  source.tee = tee;
+  source.monitor_queue = queue;
+  source.monitor_sink = sink;
+  return true;
+}
+
+bool build_source_bin(Manager& manager, CameraSource& source) {
+  if (!ensure_camera_tee(manager, source)) return false;
+  source.bin_seq = ++manager.bin_seq;
+  const std::string name = bin_name_for(source);
+  GstElement* bin = gst_bin_new(name.c_str());
+  GstElement* rtspsrc = gst_element_factory_make("rtspsrc", (name + "-rtspsrc").c_str());
+  if (!bin || !rtspsrc) {
+    log_line(source.spec.camera_key, "missing core GStreamer elements (rtspsrc)");
+    for (GstElement* e : {bin, rtspsrc}) if (e) gst_object_unref(e);
+    return false;
+  }
+
+  // TCP-only transport: deterministic ordering, one socket per camera, and
+  // NAT/firewall friendly. latency bounds the jitter buffer; timestamps are
+  // normalized onto the shared pipeline clock.
+  g_object_set(rtspsrc,
+               "location", source.spec.uri.c_str(),
+               "protocols", 0x4 /* GST_RTSP_LOWER_TRANS_TCP */,
+               "latency", source.spec.latency_ms,
+               "do-rtsp-keep-alive", TRUE,
+               "tcp-timeout", static_cast<guint64>(kStallTimeoutSec) * G_USEC_PER_SEC,
+               nullptr);
+  g_signal_connect(rtspsrc, "select-stream", G_CALLBACK(select_stream), &source);
+  g_signal_connect(rtspsrc, "pad-added", G_CALLBACK(source_pad_added), &source);
+
+  gst_bin_add(GST_BIN(bin), rtspsrc);
+  gst_element_add_pad(bin, gst_ghost_pad_new_no_target("src", GST_PAD_SRC));
+
+  source.bin = bin;
+  source.codec.clear();
+  source.buffers_total = source.bytes_total = 0;
+  source.prev_buffers = source.prev_bytes = 0;
+  source.prev_stats_us = 0;
+  source.last_buffer_us = 0;
+  source.streaming_since_us = 0;
+
+  gst_bin_add(GST_BIN(manager.pipeline), bin);
+  GstPad* bin_src = gst_element_get_static_pad(bin, "src");
+  GstPad* tee_sink = gst_element_get_static_pad(source.tee, "sink");
+  const bool linked = gst_pad_link(bin_src, tee_sink) == GST_PAD_LINK_OK;
+  gst_object_unref(bin_src);
+  gst_object_unref(tee_sink);
+  if (!linked || !gst_element_sync_state_with_parent(bin)) {
+    log_line(source.spec.camera_key, "source bin failed to link or reach pipeline state");
+    gst_element_set_state(bin, GST_STATE_NULL);
+    gst_bin_remove(GST_BIN(manager.pipeline), bin);
+    source.bin = nullptr;
+    return false;
+  }
+  return true;
+}
+
+// teardown_source_bin replaces only the upstream half; the camera tee and
+// every attached branch leg stay untouched (reconnects are invisible to
+// branches — they just see a gap in buffers).
+void teardown_source_bin(Manager& manager, CameraSource& source) {
+  if (!source.bin) return;
+  GstPad* bin_src = gst_element_get_static_pad(source.bin, "src");
+  GstPad* peer = gst_pad_get_peer(bin_src);
+  if (peer) {
+    gst_pad_unlink(bin_src, peer);
+    gst_object_unref(peer);
+  }
+  gst_object_unref(bin_src);
+  gst_element_set_state(source.bin, GST_STATE_NULL);
+  gst_bin_remove(GST_BIN(manager.pipeline), source.bin);  // drops pipeline's ref
+  source.bin = nullptr;
+}
+
+// decode_probe counts frames leaving the decoder. Runs on the decoder's
+// streaming thread, so the counter is atomic and the stats tick only reads it.
+GstPadProbeReturn decode_probe(GstPad*, GstPadProbeInfo* info, gpointer user_data) {
+  if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) {
+    __atomic_add_fetch(&static_cast<CameraSource*>(user_data)->decoded_frames, 1, __ATOMIC_RELAXED);
+  }
+  return GST_PAD_PROBE_OK;
+}
+
+void teardown_decode(Manager& manager, CameraSource& source);
+
+// ensure_decode builds the camera's single shared decode chain. Decoding once
+// per camera — not once per Workflow — is the whole point of single ingest:
+// hardware decoder sessions are a scarcer resource than RTSP sockets, and two
+// Workflows watching one camera must cost one decode.
+//
+// Returns false when decode cannot exist *yet* (codec still unnegotiated),
+// which is not an error: source_pad_added calls again once the codec is known.
+bool ensure_decode(Manager& manager, CameraSource& source) {
+  if (source.nvmm_tee && source.decode_codec == source.codec) return true;
+  if (source.codec.empty()) return false;  // caller retries after negotiation
+  // A codec change can only come from a rebind or a camera reconfigured behind
+  // the same URI. The decoder is codec-specific, so rebuild rather than feed
+  // H.265 into an H.264 session.
+  if (source.nvmm_tee) {
+    log_line(source.spec.camera_key,
+             "codec changed " + source.decode_codec + " -> " + source.codec + ", rebuilding decode");
+    teardown_decode(manager, source);
+  }
+
+  const std::string name = "camera-" + std::to_string(source.spec.source_id) + "-decode";
+  GstElement* in_queue = gst_element_factory_make("queue", (name + "-in-queue").c_str());
+  GstElement* decoder = gst_element_factory_make("nvv4l2decoder", (name + "-decoder").c_str());
+  GstElement* out_queue = gst_element_factory_make("queue", (name + "-out-queue").c_str());
+  GstElement* tee = gst_element_factory_make("tee", (name + "-nvmm-tee").c_str());
+  if (!in_queue || !decoder || !out_queue || !tee) {
+    log_line(source.spec.camera_key, "missing GStreamer elements for decode (nvv4l2decoder/queue/tee)");
+    for (GstElement* e : {in_queue, decoder, out_queue, tee}) if (e) gst_object_unref(e);
+    return false;
+  }
+
+  // Input side is encoded host memory: leak oldest so a decoder hiccup can
+  // never push back into the tee and stall evidence/preview or other cameras.
+  g_object_set(in_queue, "leaky", 2 /* downstream */,
+               "max-size-buffers", kDecodeInputQueueBuffers,
+               "max-size-bytes", 0, "max-size-time", static_cast<guint64>(0), nullptr);
+  // enable-max-performance keeps the decoder clocks up rather than letting
+  // them drop between frames, which on Orin otherwise shows up as jittery
+  // frame delivery under light load.
+  // discard-corrupted-frames matters after every reconnect: the first frames
+  // off a resumed stream are routinely partial, and feeding them downstream
+  // produces smeared frames that inference would happily detect on.
+  g_object_set(decoder,
+               "enable-max-performance", TRUE,
+               "discard-corrupted-frames", TRUE,
+               "num-extra-surfaces", kDecoderExtraSurfaces,
+               nullptr);
+  // Output side holds NVMM surfaces; keep it shallow for the same reason the
+  // branch legs are shallow.
+  g_object_set(out_queue, "leaky", 2,
+               "max-size-buffers", kNvmmLegQueueBuffers,
+               "max-size-bytes", 0, "max-size-time", static_cast<guint64>(0), nullptr);
+  // Branches come and go, and between the last detach and the next attach the
+  // NVMM tee legitimately has no consumer at all.
+  g_object_set(tee, "allow-not-linked", TRUE, nullptr);
+
+  gst_bin_add_many(GST_BIN(manager.pipeline), in_queue, decoder, out_queue, tee, nullptr);
+  if (!gst_element_link_many(in_queue, decoder, out_queue, tee, nullptr)) {
+    log_line(source.spec.camera_key, "failed to link decode chain");
+    for (GstElement* e : {in_queue, decoder, out_queue, tee}) {
+      gst_element_set_state(e, GST_STATE_NULL);
+      gst_bin_remove(GST_BIN(manager.pipeline), e);
+    }
+    return false;
+  }
+
+  // Reach PLAYING *before* joining the live tee. Linking first leaves a window
+  // where the tee pushes into an element still in NULL, which returns
+  // GST_FLOW_FLUSHING; the tee propagates that upstream and stops rtspsrc's
+  // streaming task, and the camera never recovers on its own. The window is
+  // one buffer wide (40 ms at 25 fps), so it hits intermittently and vanishes
+  // under GST_DEBUG — which is exactly how it hid during Phase 2.
+  for (GstElement* e : {in_queue, decoder, out_queue, tee}) gst_element_sync_state_with_parent(e);
+
+  GstPad* tee_pad = request_pad(source.tee, "src_%u");
+  GstPad* in_sink = gst_element_get_static_pad(in_queue, "sink");
+  const GstPadLinkReturn link_result =
+      tee_pad ? gst_pad_link(tee_pad, in_sink) : GST_PAD_LINK_REFUSED;
+  const bool linked = link_result == GST_PAD_LINK_OK;
+  gst_object_unref(in_sink);
+  if (!linked) {
+    log_line(source.spec.camera_key,
+             std::string("failed to attach decode chain to the encoded tee: ") +
+                 (tee_pad ? gst_pad_link_get_name(link_result) : "no tee request pad"));
+    if (tee_pad) {
+      gst_element_release_request_pad(source.tee, tee_pad);
+      gst_object_unref(tee_pad);
+    }
+    for (GstElement* e : {in_queue, decoder, out_queue, tee}) {
+      gst_element_set_state(e, GST_STATE_NULL);
+      gst_bin_remove(GST_BIN(manager.pipeline), e);
+    }
+    return false;
+  }
+
+  source.decode_queue = in_queue;
+  source.decoder = decoder;
+  source.nvmm_queue = out_queue;
+  source.nvmm_tee = tee;
+  source.decode_tee_pad = tee_pad;
+  source.decode_codec = source.codec;
+  source.decoded_frames = source.prev_decoded_frames = 0;
+
+  GstPad* decoder_src = gst_element_get_static_pad(decoder, "src");
+  gst_pad_add_probe(decoder_src, GST_PAD_PROBE_TYPE_BUFFER, decode_probe, &source, nullptr);
+  gst_object_unref(decoder_src);
+
+  log_line(source.spec.camera_key, "shared decode ready (" + source.codec + " -> NVMM)");
+  return true;
+}
+
+// teardown_decode releases the hardware decoder session. Only safe with no
+// legs attached to the NVMM tee — callers guarantee that.
+void teardown_decode(Manager& manager, CameraSource& source) {
+  if (!source.nvmm_tee) return;
+  if (source.decode_tee_pad) {
+    GstPad* in_sink = gst_element_get_static_pad(source.decode_queue, "sink");
+    gst_pad_unlink(source.decode_tee_pad, in_sink);
+    gst_object_unref(in_sink);
+    if (source.tee) gst_element_release_request_pad(source.tee, source.decode_tee_pad);
+    gst_object_unref(source.decode_tee_pad);
+    source.decode_tee_pad = nullptr;
+  }
+  for (GstElement* e : {source.decode_queue, source.decoder, source.nvmm_queue, source.nvmm_tee}) {
+    if (!e) continue;
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_bin_remove(GST_BIN(manager.pipeline), e);
+  }
+  source.decode_queue = source.decoder = source.nvmm_queue = source.nvmm_tee = nullptr;
+  source.decode_codec.clear();
+  log_line(source.spec.camera_key, "shared decode released");
+}
+
+// detach_branch_leg removes one branch's leg from one camera's NVMM tee.
+// A push racing the unlink sees a not-linked pad, which the tee tolerates
+// (allow-not-linked). Real DS branches will upgrade this to a blocking-probe
+// detach when frame-loss-free replacement matters.
+void detach_branch_leg(Manager& manager, BranchLeg& leg) {
+  if (leg.tee_pad) {
+    if (leg.queue) {
+      GstPad* queue_sink = gst_element_get_static_pad(leg.queue, "sink");
+      gst_pad_unlink(leg.tee_pad, queue_sink);
+      gst_object_unref(queue_sink);
+    }
+    GstElement* tee = gst_pad_get_parent_element(leg.tee_pad);
+    if (tee) {
+      gst_element_release_request_pad(tee, leg.tee_pad);
+      gst_object_unref(tee);
+    }
+    gst_object_unref(leg.tee_pad);
+    leg.tee_pad = nullptr;
+  }
+  if (leg.mux_pad) {
+    if (leg.queue) {
+      GstPad* queue_src = gst_element_get_static_pad(leg.queue, "src");
+      gst_pad_unlink(queue_src, leg.mux_pad);
+      gst_object_unref(queue_src);
+    }
+    GstElement* mux = gst_pad_get_parent_element(leg.mux_pad);
+    if (mux) {
+      gst_element_release_request_pad(mux, leg.mux_pad);
+      gst_object_unref(mux);
+    }
+    gst_object_unref(leg.mux_pad);
+    leg.mux_pad = nullptr;
+  }
+  for (GstElement* element : {leg.queue, leg.sink}) {
+    if (!element) continue;
+    gst_element_set_state(element, GST_STATE_NULL);
+    gst_bin_remove(GST_BIN(manager.pipeline), element);
+  }
+  leg.queue = leg.sink = nullptr;
+}
+
+GstPadProbeReturn branch_leg_probe(GstPad*, GstPadProbeInfo* info, gpointer user_data) {
+  if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) {
+    __atomic_add_fetch(&static_cast<BranchLeg*>(user_data)->buffers, 1, __ATOMIC_RELAXED);
+  }
+  return GST_PAD_PROBE_OK;
+}
+
+// write_infer_config generates an nvinfer config from the deployment's
+// parameters. Mirrors the v1 runtime's generator so a Workflow behaves
+// identically under either runtime — the migration must not change detection
+// results, only where the frames come from.
+std::string write_infer_config(const WorkflowBranch& branch, int batch_size) {
+  const std::string path = "/tmp/ai-edge-infer-" + branch.deployment_id + ".ini";
+  std::ofstream out(path, std::ios::trunc);
+  if (!out) return "";
+  std::string parser = branch.inference.parser_lib;
+  if (parser.empty()) {
+    const char* env = std::getenv("DEEPSTREAM_YOLO_PARSER_LIBRARY");
+    parser = (env && *env) ? env : "/usr/local/lib/libai_yolo_parser.so";
+  }
+  out << "[property]\n"
+      << "gpu-id=0\n"
+      << "model-engine-file=" << branch.inference.engine_path << "\n"
+      << "batch-size=" << batch_size << "\n"
+      << "network-mode=2\n"
+      << "num-detected-classes=" << branch.inference.num_classes << "\n"
+      << "network-type=0\ncluster-mode=2\n"
+      // A unique id per deployment keeps NvDsObjectMeta from different
+      // Workflows distinguishable when they run over the same camera.
+      << "gie-unique-id=" << (1 + static_cast<int>(std::hash<std::string>{}(branch.deployment_id) % 1000)) << "\n"
+      << "maintain-aspect-ratio=1\nsymmetric-padding=1\n"
+      << "custom-lib-path=" << parser << "\n"
+      << "parse-bbox-func-name=NvDsInferParseYolo\n"
+      << "[class-attrs-all]\n"
+      << "pre-cluster-threshold=" << branch.inference.confidence << "\n"
+      << "nms-iou-threshold=" << branch.inference.iou << "\n"
+      << "topk=" << branch.inference.max_objects << "\n";
+  return out ? path : std::string();
+}
+
+GstPadProbeReturn branch_infer_probe(GstPad*, GstPadProbeInfo* info, gpointer user_data) {
+  if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) {
+    __atomic_add_fetch(&static_cast<WorkflowBranch*>(user_data)->inferred_buffers, 1, __ATOMIC_RELAXED);
+  }
+  return GST_PAD_PROBE_OK;
+}
+
+// build_inference_chain creates this deployment's mux/infer/tracker/sink.
+// batch_size is the number of cameras the branch watches; nvstreammux batches
+// across them so one inference pass covers every camera in the Workflow.
+bool build_inference_chain(Manager& manager, WorkflowBranch& branch, int batch_size) {
+  if (batch_size < 1) batch_size = 1;
+  const std::string name = "branch-" + branch.deployment_id;
+  branch.mux = gst_element_factory_make("nvstreammux", (name + "-mux").c_str());
+  branch.infer = gst_element_factory_make("nvinfer", (name + "-infer").c_str());
+  branch.sink = gst_element_factory_make("fakesink", (name + "-sink").c_str());
+  if (branch.tracker.enabled) {
+    branch.tracker_el = gst_element_factory_make("nvtracker", (name + "-tracker").c_str());
+  }
+  if (!branch.mux || !branch.infer || !branch.sink || (branch.tracker.enabled && !branch.tracker_el)) {
+    log_line("", "missing DeepStream elements for branch " + branch.deployment_id);
+    for (GstElement* e : {branch.mux, branch.infer, branch.tracker_el, branch.sink}) if (e) gst_object_unref(e);
+    branch.mux = branch.infer = branch.tracker_el = branch.sink = nullptr;
+    return false;
+  }
+
+  // live-source keeps the mux from waiting on wall-clock timestamps that a
+  // camera will never satisfy, and batched-push-timeout bounds how long it
+  // holds a partial batch — without it one stalled camera would stall
+  // inference for every other camera in the same Workflow.
+  g_object_set(branch.mux,
+               "batch-size", static_cast<guint>(batch_size),
+               "width", branch.mux_width,
+               "height", branch.mux_height,
+               "live-source", TRUE,
+               "batched-push-timeout", branch.batched_push_timeout_us,
+               nullptr);
+
+  std::string config = branch.inference.config_path;
+  if (config.empty()) {
+    // Engines are built ahead of time by the Agent and referenced here. If the
+    // engine is missing, nvinfer would silently fall back to building one from
+    // the model files — and it does that synchronously on this thread, which
+    // means minutes with the main loop blocked and EVERY camera and Workflow
+    // on this Edge frozen. Fail the one branch instead; the supervisor owns
+    // engine preparation and will re-issue add_branch once it is ready.
+    std::ifstream engine(branch.inference.engine_path, std::ios::binary);
+    if (!engine) {
+      log_line("", "branch " + branch.deployment_id +
+                       " has no prebuilt TensorRT engine — refusing to build one inline");
+      return false;
+    }
+    config = write_infer_config(branch, batch_size);
+    if (config.empty()) {
+      log_line("", "could not write nvinfer config for branch " + branch.deployment_id);
+      return false;
+    }
+    branch.generated_config = config;
+  }
+  g_object_set(branch.infer, "config-file-path", config.c_str(),
+               "batch-size", static_cast<guint>(batch_size), nullptr);
+
+  if (branch.tracker_el) {
+    std::string lib = branch.tracker.ll_lib;
+    std::string cfg = branch.tracker.ll_config;
+    if (lib.empty()) {
+      const char* env = std::getenv("DEEPSTREAM_TRACKER_LIBRARY");
+      lib = (env && *env) ? env
+                          : "/opt/nvidia/deepstream/deepstream/lib/libnvds_nvmultiobjecttracker.so";
+    }
+    if (cfg.empty()) {
+      const char* env = std::getenv("DEEPSTREAM_TRACKER_CONFIG");
+      cfg = (env && *env)
+                ? env
+                : "/opt/nvidia/deepstream/deepstream/samples/configs/deepstream-app/config_tracker_NvDCF_perf.yml";
+    }
+    g_object_set(branch.tracker_el, "ll-lib-file", lib.c_str(), "ll-config-file", cfg.c_str(),
+                 "tracker-width", branch.tracker.width, "tracker-height", branch.tracker.height,
+                 nullptr);
+  }
+  g_object_set(branch.sink, "sync", FALSE, "async", FALSE, nullptr);
+
+  gst_bin_add_many(GST_BIN(manager.pipeline), branch.mux, branch.infer, branch.sink, nullptr);
+  if (branch.tracker_el) gst_bin_add(GST_BIN(manager.pipeline), branch.tracker_el);
+  const gboolean linked =
+      branch.tracker_el
+          ? gst_element_link_many(branch.mux, branch.infer, branch.tracker_el, branch.sink, nullptr)
+          : gst_element_link_many(branch.mux, branch.infer, branch.sink, nullptr);
+  if (!linked) {
+    log_line("", "failed to link inference chain for branch " + branch.deployment_id);
+    return false;
+  }
+
+  GstPad* infer_src = gst_element_get_static_pad(branch.infer, "src");
+  gst_pad_add_probe(infer_src, GST_PAD_PROBE_TYPE_BUFFER, branch_infer_probe, &branch, nullptr);
+  gst_object_unref(infer_src);
+
+  for (GstElement* e : {branch.mux, branch.infer, branch.tracker_el, branch.sink}) {
+    if (e) gst_element_sync_state_with_parent(e);
+  }
+  log_line("", "inference chain ready for branch " + branch.deployment_id +
+                   " (batch=" + std::to_string(batch_size) + ")");
+  return true;
+}
+
+void teardown_inference_chain(Manager& manager, WorkflowBranch& branch) {
+  for (GstElement* e : {branch.mux, branch.infer, branch.tracker_el, branch.sink}) {
+    if (!e) continue;
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_bin_remove(GST_BIN(manager.pipeline), e);
+  }
+  branch.mux = branch.infer = branch.tracker_el = branch.sink = nullptr;
+  if (!branch.generated_config.empty()) {
+    std::remove(branch.generated_config.c_str());
+    branch.generated_config.clear();
+  }
+}
+
+// attach_branch_leg links one branch onto a camera's decoded NVMM tee,
+// building the shared decode chain first if this is the camera's first branch.
+// The leaky queue is the branch isolation boundary: a slow or wedged branch
+// drops ITS OWN frames and never backpressures decode, ingest, or a sibling
+// branch.
+//
+// When the camera has not negotiated a codec yet the leg is recorded as
+// pending and attached later — deployments are reconciled on their own
+// schedule and must not fail just because a camera is still connecting.
+bool attach_branch_leg(Manager& manager, WorkflowBranch& branch, CameraSource& source) {
+  if (!ensure_decode(manager, source)) {
+    if (source.codec.empty()) {
+      branch.legs[source.spec.camera_key] = BranchLeg{};  // pending
+      log_line(source.spec.camera_key,
+               "branch " + branch.deployment_id + " queued until the codec is negotiated");
+      return true;
+    }
+    return false;
+  }
+
+  BranchLeg leg;
+  leg.source_id = source.spec.source_id;
+  const std::string name = "branch-" + branch.deployment_id + "-" + source.spec.camera_key;
+  leg.queue = gst_element_factory_make("queue", (name + "-queue").c_str());
+  if (!leg.queue) return false;
+  g_object_set(leg.queue, "leaky", 2, "max-size-buffers", kNvmmLegQueueBuffers,
+               "max-size-bytes", 0, "max-size-time", static_cast<guint64>(0), nullptr);
+  gst_bin_add(GST_BIN(manager.pipeline), leg.queue);
+
+  if (branch.mux) {
+    // Feed this camera into the Workflow's own batcher. The pad index is the
+    // camera's stable source_id, which is what downstream metadata uses to
+    // attribute a detection back to a camera.
+    const std::string pad_name = "sink_" + std::to_string(leg.source_id);
+    leg.mux_pad = request_pad(branch.mux, pad_name.c_str());
+    if (!leg.mux_pad) leg.mux_pad = request_pad(branch.mux, "sink_%u");
+    GstPad* queue_src = gst_element_get_static_pad(leg.queue, "src");
+    const bool muxed = leg.mux_pad && gst_pad_link(queue_src, leg.mux_pad) == GST_PAD_LINK_OK;
+    gst_object_unref(queue_src);
+    if (!muxed) {
+      log_line(source.spec.camera_key, "failed to link leg into the mux for " + branch.deployment_id);
+      detach_branch_leg(manager, leg);
+      return false;
+    }
+  } else {
+    // No model on this deployment: terminate the leg locally so the tee still
+    // has a consumer and the leg's isolation behaviour is unchanged.
+    leg.sink = gst_element_factory_make("fakesink", (name + "-sink").c_str());
+    if (!leg.sink) { detach_branch_leg(manager, leg); return false; }
+    g_object_set(leg.sink, "sync", FALSE, "async", FALSE, nullptr);
+    gst_bin_add(GST_BIN(manager.pipeline), leg.sink);
+    if (!gst_element_link(leg.queue, leg.sink)) {
+      log_line(source.spec.camera_key, "failed to link branch leg for " + branch.deployment_id);
+      detach_branch_leg(manager, leg);
+      return false;
+    }
+  }
+  // PLAYING before joining the live NVMM tee, for the same reason the decode
+  // chain does: a tee pushing into a NULL-state element gets FLUSHING back and
+  // propagates it upstream, which stops the camera.
+  gst_element_sync_state_with_parent(leg.queue);
+  if (leg.sink) gst_element_sync_state_with_parent(leg.sink);
+
+  leg.tee_pad = request_pad(source.nvmm_tee, "src_%u");
+  GstPad* queue_sink = gst_element_get_static_pad(leg.queue, "sink");
+  const bool linked = leg.tee_pad && gst_pad_link(leg.tee_pad, queue_sink) == GST_PAD_LINK_OK;
+  gst_object_unref(queue_sink);
+  if (!linked) {
+    log_line(source.spec.camera_key, "failed to attach branch leg to NVMM tee for " + branch.deployment_id);
+    detach_branch_leg(manager, leg);
+    return false;
+  }
+  GstPad* queue_src = gst_element_get_static_pad(leg.queue, "src");
+  branch.legs[source.spec.camera_key] = leg;
+  gst_pad_add_probe(queue_src, GST_PAD_PROBE_TYPE_BUFFER, branch_leg_probe,
+                    &branch.legs[source.spec.camera_key], nullptr);
+  gst_object_unref(queue_src);
+  return true;
+}
+
+// camera_has_attached_legs reports whether any branch still consumes this
+// camera's decoded output — the condition for keeping decode alive.
+bool camera_has_attached_legs(Manager& manager, const std::string& camera_key) {
+  for (const auto& [deployment_id, branch] : manager.branches) {
+    auto leg = branch.legs.find(camera_key);
+    if (leg != branch.legs.end() && leg->second.attached()) return true;
+  }
+  return false;
+}
+
+// release_decode_if_idle frees the hardware decoder as soon as the last branch
+// leaves, so a camera kept open only for preview or evidence costs no decoder
+// session. Pending legs do not count: they hold no surfaces.
+void release_decode_if_idle(Manager& manager, CameraSource& source) {
+  if (!source.nvmm_tee) return;
+  if (camera_has_attached_legs(manager, source.spec.camera_key)) return;
+  teardown_decode(manager, source);
+}
+
+// attach_pending_legs is called once a camera's codec is known; it converts
+// every leg that was waiting on this camera into a real attachment.
+void attach_pending_legs(Manager& manager, CameraSource& source) {
+  bool wanted = false;
+  for (const auto& [deployment_id, branch] : manager.branches) {
+    auto leg = branch.legs.find(source.spec.camera_key);
+    if (leg != branch.legs.end() && !leg->second.attached()) { wanted = true; break; }
+  }
+  if (!wanted) return;
+  if (!ensure_decode(manager, source)) return;
+
+  for (auto& [deployment_id, branch] : manager.branches) {
+    auto leg = branch.legs.find(source.spec.camera_key);
+    if (leg == branch.legs.end() || leg->second.attached()) continue;
+    branch.legs.erase(leg);
+    if (!attach_branch_leg(manager, branch, source)) {
+      log_line(source.spec.camera_key, "deferred branch attach failed for " + deployment_id);
+    } else {
+      log_line(source.spec.camera_key, "deferred branch attached for " + deployment_id);
+    }
+  }
+}
+
+// --- reconnect scheduling ----------------------------------------------------
+
+struct RetryContext {
+  Manager* manager;
+  std::string camera_key;
+};
+
+gboolean retry_connect(gpointer user_data);
+
+void schedule_reconnect(Manager& manager, CameraSource& source, const std::string& reason) {
+  if (manager.shutting_down || source.retry_timeout_id != 0) return;
+
+  // Streaming long enough counts as a healthy session: start backoff over.
+  if (source.streaming_since_us > 0 &&
+      (g_get_monotonic_time() - source.streaming_since_us) / G_USEC_PER_SEC >= kBackoffResetAfterStreamingSec) {
+    source.backoff_attempts = 0;
+  }
+
+  teardown_source_bin(manager, source);
+  source.state = SourceState::Reconnecting;
+  source.reconnects++;
+  source.last_error = redact_uris(reason);
+  emit_state(source, reason);
+
+  int delay = 1 << (source.backoff_attempts < 6 ? source.backoff_attempts : 6);
+  if (delay > kBackoffCapSec) delay = kBackoffCapSec;
+  source.backoff_attempts++;
+  log_line(source.spec.camera_key, "reconnect in " + std::to_string(delay) + "s: " + reason);
+
+  auto* retry = new RetryContext{&manager, source.spec.camera_key};
+  source.retry_timeout_id = g_timeout_add_seconds_full(
+      G_PRIORITY_DEFAULT, delay, retry_connect, retry,
+      [](gpointer data) { delete static_cast<RetryContext*>(data); });
+}
+
+gboolean retry_connect(gpointer user_data) {
+  auto* retry = static_cast<RetryContext*>(user_data);
+  Manager& manager = *retry->manager;
+  auto it = manager.sources.find(retry->camera_key);
+  if (it == manager.sources.end() || manager.shutting_down) return G_SOURCE_REMOVE;
+  CameraSource& source = *it->second;
+  source.retry_timeout_id = 0;
+  source.state = SourceState::Connecting;
+  emit_state(source, "");
+  if (!build_source_bin(manager, source)) {
+    schedule_reconnect(manager, source, "source bin rebuild failed");
+  }
+  return G_SOURCE_REMOVE;
+}
+
+// --- periodic health tick ----------------------------------------------------
+
+gboolean stall_tick(gpointer user_data) {
+  auto& manager = *static_cast<Manager*>(user_data);
+  const gint64 now_us = g_get_monotonic_time();
+  for (auto& [key, source_ptr] : manager.sources) {
+    CameraSource& source = *source_ptr;
+    if (source.state != SourceState::Streaming) continue;
+    const gint64 last = __atomic_load_n(&source.last_buffer_us, __ATOMIC_RELAXED);
+    if (last > 0 && (now_us - last) / G_USEC_PER_SEC >= kStallTimeoutSec) {
+      source.state = SourceState::Stalled;
+      emit_state(source, "no frames for " + std::to_string(kStallTimeoutSec) + "s");
+      schedule_reconnect(manager, source, "stalled stream");
+    }
+  }
+  return G_SOURCE_CONTINUE;
+}
+
+// emit_branch_stats reports per-Workflow inference throughput. It is the
+// signal that separates "the camera is fine but this Workflow is not keeping
+// up" from an ingest problem — infer_fps below the camera's decode_fps means
+// this branch's leaky queue is dropping, and only this branch is affected.
+void emit_branch_stats(WorkflowBranch& branch, double elapsed) {
+  if (!branch.has_inference) return;
+  const gint64 inferred = __atomic_load_n(&branch.inferred_buffers, __ATOMIC_RELAXED);
+  double infer_fps = 0;
+  if (elapsed > 0) infer_fps = (inferred - branch.prev_inferred_buffers) / elapsed;
+  branch.prev_inferred_buffers = inferred;
+
+  JsonBuilder* b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "type");
+  json_builder_add_string_value(b, "branch_stats");
+  json_builder_set_member_name(b, "deployment_id");
+  json_builder_add_string_value(b, branch.deployment_id.c_str());
+  json_builder_set_member_name(b, "state");
+  json_builder_add_string_value(b, branch.failed ? "failed" : "running");
+  json_builder_set_member_name(b, "cameras");
+  json_builder_add_int_value(b, static_cast<gint64>(branch.legs.size()));
+  json_builder_set_member_name(b, "infer_fps");
+  json_builder_add_double_value(b, std::round(infer_fps * 10) / 10);
+  json_builder_set_member_name(b, "inferred_total");
+  json_builder_add_int_value(b, inferred);
+  json_builder_end_object(b);
+  emit_json(b);
+}
+
+gboolean stats_tick(gpointer user_data) {
+  auto& manager = *static_cast<Manager*>(user_data);
+  for (auto& [key, source_ptr] : manager.sources) emit_stats(*source_ptr);
+  static gint64 prev_us = 0;
+  const gint64 now_us = g_get_monotonic_time();
+  const double elapsed = prev_us > 0 ? (now_us - prev_us) / 1e6 : 0;
+  prev_us = now_us;
+  for (auto& [deployment_id, branch] : manager.branches) emit_branch_stats(branch, elapsed);
+  return G_SOURCE_CONTINUE;
+}
+
+// --- bus ---------------------------------------------------------------------
+
+CameraSource* source_for_message(Manager& manager, GstMessage* message) {
+  for (GstObject* obj = GST_MESSAGE_SRC(message); obj; obj = GST_OBJECT_PARENT(obj)) {
+    for (auto& [key, source_ptr] : manager.sources) {
+      if (source_ptr->bin && GST_OBJECT(source_ptr->bin) == obj) return source_ptr.get();
+    }
+  }
+  return nullptr;
+}
+
+// branch_for_message attributes an error to the deployment that owns the
+// failing element. A bad engine file, an OOM inside nvinfer, or a tracker
+// config error must take down only that Workflow — the invariant is that one
+// Workflow's crash never stops another's, nor ingest.
+WorkflowBranch* branch_for_message(Manager& manager, GstMessage* message) {
+  for (GstObject* obj = GST_MESSAGE_SRC(message); obj; obj = GST_OBJECT_PARENT(obj)) {
+    for (auto& [deployment_id, branch] : manager.branches) {
+      for (GstElement* e : {branch.mux, branch.infer, branch.tracker_el, branch.sink}) {
+        if (e && GST_OBJECT(e) == obj) return &branch;
+      }
+      for (auto& [camera_key, leg] : branch.legs) {
+        for (GstElement* e : {leg.queue, leg.sink}) {
+          if (e && GST_OBJECT(e) == obj) return &branch;
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
+// fail_branch tears a broken Workflow down to nothing, releasing the decoders
+// it was the last user of, and reports it. It is NOT retried here: the Go
+// supervisor owns desired state and will re-issue add_branch on the next
+// reconcile, which is also where a corrected model would arrive.
+void fail_branch(Manager& manager, WorkflowBranch& branch, const std::string& reason) {
+  if (branch.failed) return;
+  branch.failed = true;
+  const std::string deployment_id = branch.deployment_id;
+  log_line("", "branch " + deployment_id + " failed: " + reason);
+  std::vector<std::string> touched;
+  for (auto& [camera_key, leg] : branch.legs) {
+    detach_branch_leg(manager, leg);
+    touched.push_back(camera_key);
+  }
+  branch.legs.clear();
+  teardown_inference_chain(manager, branch);
+  emit_branch_state(branch, "failed");
+  for (const std::string& camera_key : touched) {
+    auto source = manager.sources.find(camera_key);
+    if (source != manager.sources.end()) release_decode_if_idle(manager, *source->second);
+  }
+}
+
+gboolean bus_message(GstBus*, GstMessage* message, gpointer user_data) {
+  auto& manager = *static_cast<Manager*>(user_data);
+  switch (GST_MESSAGE_TYPE(message)) {
+    case GST_MESSAGE_ERROR: {
+      GError* error = nullptr;
+      gchar* debug = nullptr;
+      gst_message_parse_error(message, &error, &debug);
+      const std::string text = error ? error->message : "unknown pipeline error";
+      g_clear_error(&error);
+      g_free(debug);
+      if (CameraSource* source = source_for_message(manager, message)) {
+        // One camera's failure must never take down the process — contain it
+        // to that source bin and let backoff bring it back.
+        schedule_reconnect(manager, *source, text);
+      } else if (WorkflowBranch* branch = branch_for_message(manager, message)) {
+        // One Workflow's failure must never take down another's, or ingest.
+        fail_branch(manager, *branch, text);
+      } else {
+        log_line("", "fatal pipeline error outside any source bin: " + text);
+        manager.shutting_down = true;
+        g_main_loop_quit(manager.loop);
+      }
+      break;
+    }
+    case GST_MESSAGE_EOS:
+      // Camera EOS is dropped at each tee's sink pad (see
+      // tee_sink_event_probe), so reaching here means something other than a
+      // camera ended the stream — a genuinely unrecoverable pipeline state.
+      // The Go supervisor relaunches us.
+      log_line("", "pipeline EOS");
+      manager.shutting_down = true;
+      g_main_loop_quit(manager.loop);
+      break;
+    case GST_MESSAGE_ELEMENT: {
+      // rtspsrc posts element messages on connection trouble before erroring;
+      // no action needed, stall/error paths cover recovery.
+      break;
+    }
+    default:
+      break;
+  }
+  return TRUE;
+}
+
+// --- control (stdin) ---------------------------------------------------------
+
+void handle_add_camera(Manager& manager, JsonObject* obj) {
+  CameraSpec spec;
+  if (json_object_has_member(obj, "camera_key")) spec.camera_key = json_object_get_string_member(obj, "camera_key");
+  if (json_object_has_member(obj, "uri")) spec.uri = json_object_get_string_member(obj, "uri");
+  if (json_object_has_member(obj, "latency_ms")) spec.latency_ms = static_cast<int>(json_object_get_int_member(obj, "latency_ms"));
+  if (json_object_has_member(obj, "source_id")) spec.source_id = static_cast<int>(json_object_get_int_member(obj, "source_id"));
+  if (spec.camera_key.empty() || spec.uri.empty()) {
+    log_line("", "add_camera rejected: camera_key and uri are required");
+    return;
+  }
+  if (spec.latency_ms <= 0) spec.latency_ms = 200;
+
+  auto existing = manager.sources.find(spec.camera_key);
+  if (existing != manager.sources.end()) {
+    CameraSource& source = *existing->second;
+    if (source.spec.uri == spec.uri && source.spec.latency_ms == spec.latency_ms) {
+      source.spec.source_id = spec.source_id;  // ID remaps are metadata-only
+      return;                                  // no change: never reconnect a healthy camera
+    }
+    // Binding changed: replace only the upstream source bin. The persistent
+    // tee — and every Workflow branch attached to it — must survive a URI
+    // or latency rebind.
+    if (source.retry_timeout_id != 0) {
+      g_source_remove(source.retry_timeout_id);
+      source.retry_timeout_id = 0;
+    }
+    teardown_source_bin(manager, source);
+    source.spec = std::move(spec);
+    source.state = SourceState::Connecting;
+    source.backoff_attempts = 0;
+    emit_state(source, "rebinding");
+    if (!build_source_bin(manager, source)) {
+      schedule_reconnect(manager, source, "rebind source bin build failed");
+    }
+    return;
+  }
+
+  auto source = std::make_unique<CameraSource>();
+  source->spec = std::move(spec);
+  source->state = SourceState::Connecting;
+  CameraSource& ref = *source;
+  manager.sources[ref.spec.camera_key] = std::move(source);
+  emit_state(ref, "");
+  log_line(ref.spec.camera_key, "adding camera source");
+  if (!build_source_bin(manager, ref)) {
+    schedule_reconnect(manager, ref, "initial source bin build failed");
+  }
+}
+
+void emit_branch_state(const WorkflowBranch& branch, const std::string& state) {
+  JsonBuilder* b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "type");
+  json_builder_add_string_value(b, "branch_state");
+  json_builder_set_member_name(b, "deployment_id");
+  json_builder_add_string_value(b, branch.deployment_id.c_str());
+  json_builder_set_member_name(b, "state");
+  json_builder_add_string_value(b, state.c_str());
+  json_builder_set_member_name(b, "cameras");
+  json_builder_begin_array(b);
+  for (const auto& [camera_key, leg] : branch.legs) {
+    json_builder_add_string_value(b, camera_key.c_str());
+  }
+  json_builder_end_array(b);
+  json_builder_end_object(b);
+  emit_json(b);
+}
+
+void remove_branch_by_id(Manager& manager, const std::string& deployment_id) {
+  auto it = manager.branches.find(deployment_id);
+  if (it == manager.branches.end()) return;
+  std::vector<std::string> touched;
+  for (auto& [camera_key, leg] : it->second.legs) {
+    detach_branch_leg(manager, leg);
+    touched.push_back(camera_key);
+  }
+  teardown_inference_chain(manager, it->second);
+  emit_branch_state(it->second, "removed");
+  manager.branches.erase(it);
+  // Erase first, then check: release_decode_if_idle must not see this
+  // branch's own legs when deciding whether the decoder is still needed.
+  for (const std::string& camera_key : touched) {
+    auto source = manager.sources.find(camera_key);
+    if (source != manager.sources.end()) release_decode_if_idle(manager, *source->second);
+  }
+  log_line("", "removed branch deployment=" + deployment_id);
+}
+
+void handle_add_branch(Manager& manager, JsonObject* obj) {
+  if (!json_object_has_member(obj, "deployment_id") || !json_object_has_member(obj, "cameras")) {
+    log_line("", "add_branch rejected: deployment_id and cameras are required");
+    return;
+  }
+  const std::string deployment_id = json_object_get_string_member(obj, "deployment_id");
+  // Re-adding replaces the branch atomically from the topology's view:
+  // detach old legs, attach the new set. (DS branches will refine this to
+  // per-leg diffing so an unchanged camera never blips.)
+  remove_branch_by_id(manager, deployment_id);
+  WorkflowBranch& branch = manager.branches[deployment_id];
+  branch.deployment_id = deployment_id;
+
+  // Inference is optional: a deployment with no model still gets its legs and
+  // its isolation, it just terminates them locally. That keeps logic-only and
+  // ingest-only deployments working, and keeps the socket-count tests free of
+  // any model dependency.
+  if (json_object_has_member(obj, "inference")) {
+    JsonObject* inf = json_object_get_object_member(obj, "inference");
+    BranchInference& cfg = branch.inference;
+    if (json_object_has_member(inf, "config_path")) cfg.config_path = json_object_get_string_member(inf, "config_path");
+    if (json_object_has_member(inf, "engine_path")) cfg.engine_path = json_object_get_string_member(inf, "engine_path");
+    if (json_object_has_member(inf, "parser_lib")) cfg.parser_lib = json_object_get_string_member(inf, "parser_lib");
+    if (json_object_has_member(inf, "confidence")) cfg.confidence = json_object_get_double_member(inf, "confidence");
+    if (json_object_has_member(inf, "iou")) cfg.iou = json_object_get_double_member(inf, "iou");
+    if (json_object_has_member(inf, "max_objects")) cfg.max_objects = static_cast<int>(json_object_get_int_member(inf, "max_objects"));
+    if (json_object_has_member(inf, "num_classes")) cfg.num_classes = static_cast<int>(json_object_get_int_member(inf, "num_classes"));
+    branch.has_inference = !cfg.config_path.empty() || !cfg.engine_path.empty();
+  }
+  if (json_object_has_member(obj, "tracker")) {
+    JsonObject* trk = json_object_get_object_member(obj, "tracker");
+    BranchTracker& cfg = branch.tracker;
+    if (json_object_has_member(trk, "enabled")) cfg.enabled = json_object_get_boolean_member(trk, "enabled");
+    if (json_object_has_member(trk, "ll_lib")) cfg.ll_lib = json_object_get_string_member(trk, "ll_lib");
+    if (json_object_has_member(trk, "ll_config")) cfg.ll_config = json_object_get_string_member(trk, "ll_config");
+    if (json_object_has_member(trk, "width")) cfg.width = static_cast<int>(json_object_get_int_member(trk, "width"));
+    if (json_object_has_member(trk, "height")) cfg.height = static_cast<int>(json_object_get_int_member(trk, "height"));
+  }
+  if (json_object_has_member(obj, "mux")) {
+    JsonObject* mux = json_object_get_object_member(obj, "mux");
+    if (json_object_has_member(mux, "width")) branch.mux_width = static_cast<int>(json_object_get_int_member(mux, "width"));
+    if (json_object_has_member(mux, "height")) branch.mux_height = static_cast<int>(json_object_get_int_member(mux, "height"));
+    if (json_object_has_member(mux, "batched_push_timeout_us")) {
+      branch.batched_push_timeout_us = static_cast<int>(json_object_get_int_member(mux, "batched_push_timeout_us"));
+    }
+  }
+
+  JsonArray* cameras = json_object_get_array_member(obj, "cameras");
+  const int camera_count = static_cast<int>(json_array_get_length(cameras));
+
+  // The chain must exist before any leg, because a leg links into the mux.
+  // Batch size is fixed at build time from the camera count, so a Workflow
+  // that gains or loses a camera is re-added and rebuilt — the mux cannot be
+  // rebatched in place.
+  if (branch.has_inference && !build_inference_chain(manager, branch, camera_count)) {
+    branch.failed = true;
+    teardown_inference_chain(manager, branch);
+    emit_branch_state(branch, "failed");
+    log_line("", "branch " + deployment_id + " could not build its inference chain");
+    return;
+  }
+
+  for (guint i = 0; i < json_array_get_length(cameras); ++i) {
+    const std::string camera_key = json_array_get_string_element(cameras, i);
+    auto source = manager.sources.find(camera_key);
+    if (source == manager.sources.end() || !source->second->tee) {
+      log_line(camera_key, "branch " + deployment_id + " references a camera with no active tee — skipping leg");
+      continue;
+    }
+    if (!attach_branch_leg(manager, branch, *source->second)) {
+      log_line(camera_key, "branch leg attach failed for " + deployment_id);
+    }
+  }
+  emit_branch_state(branch, "attached");
+  log_line("", "attached branch deployment=" + deployment_id + " legs=" +
+                   std::to_string(branch.legs.size()) +
+                   (branch.has_inference ? " (inference)" : " (no model)"));
+}
+
+void handle_remove_branch(Manager& manager, JsonObject* obj) {
+  if (!json_object_has_member(obj, "deployment_id")) return;
+  remove_branch_by_id(manager, json_object_get_string_member(obj, "deployment_id"));
+}
+
+void handle_remove_camera(Manager& manager, JsonObject* obj) {
+  if (!json_object_has_member(obj, "camera_key")) return;
+  const std::string camera_key = json_object_get_string_member(obj, "camera_key");
+  auto it = manager.sources.find(camera_key);
+  if (it == manager.sources.end()) return;
+  CameraSource& source = *it->second;
+  if (source.retry_timeout_id != 0) {
+    g_source_remove(source.retry_timeout_id);
+    source.retry_timeout_id = 0;
+  }
+  // Branch legs on this camera go first — they reference the NVMM tee.
+  for (auto& [deployment_id, branch] : manager.branches) {
+    auto leg = branch.legs.find(camera_key);
+    if (leg != branch.legs.end()) {
+      detach_branch_leg(manager, leg->second);
+      branch.legs.erase(leg);
+      emit_branch_state(branch, "camera_detached");
+    }
+  }
+  // Then decode, which is linked to the encoded tee removed just below.
+  teardown_decode(manager, source);
+  teardown_source_bin(manager, source);
+  for (GstElement* element : {source.tee, source.monitor_queue, source.monitor_sink}) {
+    if (!element) continue;
+    gst_element_set_state(element, GST_STATE_NULL);
+    gst_bin_remove(GST_BIN(manager.pipeline), element);
+  }
+  source.tee = source.monitor_queue = source.monitor_sink = nullptr;
+  manager.sources.erase(it);
+  log_line(camera_key, "removed camera source");
+}
+
+gboolean stdin_ready(GIOChannel* channel, GIOCondition condition, gpointer user_data) {
+  auto& manager = *static_cast<Manager*>(user_data);
+  if (condition & (G_IO_HUP | G_IO_ERR)) {
+    // Supervisor went away; a headless ingest process must not outlive it.
+    log_line("", "control channel closed — shutting down");
+    manager.shutting_down = true;
+    g_main_loop_quit(manager.loop);
+    return G_SOURCE_REMOVE;
+  }
+  gchar* line = nullptr;
+  gsize length = 0;
+  GError* error = nullptr;
+  const GIOStatus status = g_io_channel_read_line(channel, &line, &length, nullptr, &error);
+  if (status == G_IO_STATUS_EOF) {
+    log_line("", "control channel EOF — shutting down");
+    manager.shutting_down = true;
+    g_main_loop_quit(manager.loop);
+    g_clear_error(&error);
+    return G_SOURCE_REMOVE;
+  }
+  if (status != G_IO_STATUS_NORMAL || !line) {
+    g_clear_error(&error);
+    return G_SOURCE_CONTINUE;
+  }
+
+  JsonParser* parser = json_parser_new();
+  if (json_parser_load_from_data(parser, line, static_cast<gssize>(length), nullptr) &&
+      json_parser_get_root(parser) && JSON_NODE_HOLDS_OBJECT(json_parser_get_root(parser))) {
+    JsonObject* obj = json_node_get_object(json_parser_get_root(parser));
+    const gchar* op = json_object_has_member(obj, "op") ? json_object_get_string_member(obj, "op") : "";
+    if (g_strcmp0(op, "add_camera") == 0) {
+      handle_add_camera(manager, obj);
+    } else if (g_strcmp0(op, "remove_camera") == 0) {
+      handle_remove_camera(manager, obj);
+    } else if (g_strcmp0(op, "add_branch") == 0) {
+      handle_add_branch(manager, obj);
+    } else if (g_strcmp0(op, "remove_branch") == 0) {
+      handle_remove_branch(manager, obj);
+    } else if (g_strcmp0(op, "shutdown") == 0) {
+      manager.shutting_down = true;
+      g_main_loop_quit(manager.loop);
+    } else {
+      log_line("", std::string("unknown control op: ") + (op ? op : ""));
+    }
+  } else {
+    log_line("", "discarding malformed control line");
+  }
+  g_object_unref(parser);
+  g_free(line);
+  return G_SOURCE_CONTINUE;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  // Camera ingest is LAN-only by definition; GIO's GSocketClient honors
+  // proxy environment variables, and a host-level corporate proxy silently
+  // reroutes (and kills) every RTSP connect. Confirmed live on a Jetson with
+  // /etc/environment proxies whose no_proxy did not cover the camera subnet.
+  for (const char* name : {"http_proxy", "https_proxy", "all_proxy",
+                           "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}) {
+    g_unsetenv(name);
+  }
+  gst_init(&argc, &argv);
+  if (argc != 1) {
+    // No arguments by design: camera bindings are stdin-only so URIs never
+    // appear in /proc/<pid>/cmdline.
+    std::fprintf(stderr, "usage: ai-edge-ingest-manager (control on stdin)\n");
+    return 2;
+  }
+
+  Manager manager;
+  g_manager = &manager;
+  manager.pipeline = gst_pipeline_new("ai-edge-ingest");
+  if (!manager.pipeline) {
+    std::fprintf(stderr, "fatal: could not create pipeline\n");
+    return 1;
+  }
+  manager.loop = g_main_loop_new(nullptr, FALSE);
+
+  GstBus* bus = gst_pipeline_get_bus(GST_PIPELINE(manager.pipeline));
+  gst_bus_add_watch(bus, bus_message, &manager);
+  gst_object_unref(bus);
+
+  GIOChannel* stdin_channel = g_io_channel_unix_new(0);
+  g_io_channel_set_line_term(stdin_channel, "\n", 1);
+  g_io_add_watch(stdin_channel, static_cast<GIOCondition>(G_IO_IN | G_IO_HUP | G_IO_ERR), stdin_ready, &manager);
+
+  g_timeout_add_seconds(1, stall_tick, &manager);
+  g_timeout_add_seconds(kStatsIntervalSec, stats_tick, &manager);
+
+  // An empty pipeline (no cameras yet) still runs: PLAYING with zero bins is
+  // legal, and add_camera syncs each new bin to this state.
+  if (gst_element_set_state(manager.pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
+    std::fprintf(stderr, "fatal: pipeline failed to start\n");
+    return 1;
+  }
+
+  {
+    JsonBuilder* b = json_builder_new();
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "type");
+    json_builder_add_string_value(b, "ready");
+    json_builder_end_object(b);
+    emit_json(b);
+  }
+  log_line("", "ingest manager ready");
+
+  g_main_loop_run(manager.loop);
+
+  for (auto& [deployment_id, branch] : manager.branches) {
+    for (auto& [camera_key, leg] : branch.legs) detach_branch_leg(manager, leg);
+  }
+  manager.branches.clear();
+  for (auto& [key, source_ptr] : manager.sources) {
+    if (source_ptr->retry_timeout_id != 0) g_source_remove(source_ptr->retry_timeout_id);
+    teardown_decode(manager, *source_ptr);
+    teardown_source_bin(manager, *source_ptr);
+  }
+  manager.sources.clear();
+  gst_element_set_state(manager.pipeline, GST_STATE_NULL);
+  g_io_channel_unref(stdin_channel);
+  gst_object_unref(manager.pipeline);
+  g_main_loop_unref(manager.loop);
+  return 0;
+}

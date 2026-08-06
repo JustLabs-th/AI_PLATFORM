@@ -34,8 +34,15 @@ func main() {
 				log.Printf("self-register failed: %v (will retry on next heartbeat or configure via web UI)", err)
 			} else {
 				cfg.APIToken = token
-				saveToken(cfg.TokenFile, token)
-				log.Printf("registered successfully — token persisted to %s", cfg.TokenFile)
+				if err := saveToken(cfg.TokenFile, token); err != nil {
+					// The in-memory token still works for this run, but it is
+					// gone on restart and the backend has already burned the
+					// one-time plaintext — say so loudly rather than silently
+					// re-registering (and creating a duplicate Edge) later.
+					log.Printf("registered, but persisting the token to %s failed: %v", cfg.TokenFile, err)
+				} else {
+					log.Printf("registered successfully — token persisted to %s", cfg.TokenFile)
+				}
 			}
 		} else {
 			log.Printf("no API_TOKEN and no REGISTRATION_SECRET found — please configure and register via Web UI")
@@ -46,6 +53,10 @@ func main() {
 
 	log.Printf("heartbeat every %ds  cameras=%d  model-dir=%s",
 		cfg.HeartbeatInterval, len(cfg.Cameras), cfg.ModelDir)
+	if cfg.SingleIngestV2 {
+		log.Printf("[single-ingest] v2 desired-state coordinator enabled")
+		gIngestManager = NewIngestManager(cfg.IngestManagerBinary)
+	}
 
 	if err := os.MkdirAll(cfg.ModelDir, 0755); err != nil {
 		log.Fatalf("create model dir: %v", err)
@@ -74,9 +85,11 @@ func main() {
 	gEvidenceManager = NewEvidenceManager(cfg, client)
 	go gEvidenceManager.Run(ctx)
 
+	if gIngestManager != nil {
+		go gIngestManager.Run(ctx)
+	}
 	go StartWebServer(cfg.WebPort)
 	go RunEventDispatcher(client)
-	go RunCapturePoll(ctx, client)
 	go RunLivePreviewPoll(ctx, client)
 	go RunDeploymentSupervisor(ctx, client, gRuntimeManager)
 	go RunHeartbeat(client)

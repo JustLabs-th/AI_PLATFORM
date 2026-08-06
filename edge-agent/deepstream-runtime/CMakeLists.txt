@@ -14,8 +14,12 @@ add_executable(ai-deepstream-runtime src/main.cpp)
 target_include_directories(ai-deepstream-runtime PRIVATE
   ${GSTREAMER_INCLUDE_DIRS}
   ${JSON_GLIB_INCLUDE_DIRS}
+)
+# DeepStream/CUDA headers are third-party and are not warning-clean under
+# -Wall -Wextra -Wpedantic; SYSTEM keeps their diagnostics out of our build.
+target_include_directories(ai-deepstream-runtime SYSTEM PRIVATE
   ${DEEPSTREAM_ROOT}/sources/includes
-	/usr/local/cuda/include
+  /usr/local/cuda/include
 )
 target_link_directories(ai-deepstream-runtime PRIVATE
   ${GSTREAMER_LIBRARY_DIRS}
@@ -33,8 +37,51 @@ target_link_options(ai-deepstream-runtime PRIVATE "-Wl,-rpath,${DEEPSTREAM_ROOT}
 
 install(TARGETS ai-deepstream-runtime RUNTIME DESTINATION bin)
 
+# Phase 1 single-ingest v2: Edge-owned camera pipeline manager. Pure
+# GStreamer + json-glib — no DeepStream/CUDA dependency until Phase 2 adds
+# the shared decode and inference branches.
+add_executable(ai-edge-ingest-manager src/ingest_manager.cpp)
+target_include_directories(ai-edge-ingest-manager PRIVATE
+  ${GSTREAMER_INCLUDE_DIRS}
+  ${JSON_GLIB_INCLUDE_DIRS}
+)
+target_link_directories(ai-edge-ingest-manager PRIVATE
+  ${GSTREAMER_LIBRARY_DIRS}
+  ${JSON_GLIB_LIBRARY_DIRS}
+)
+target_link_libraries(ai-edge-ingest-manager PRIVATE
+  ${GSTREAMER_LIBRARIES}
+  ${JSON_GLIB_LIBRARIES}
+)
+target_compile_options(ai-edge-ingest-manager PRIVATE -Wall -Wextra -Wpedantic)
+
+install(TARGETS ai-edge-ingest-manager RUNTIME DESTINATION bin)
+
+# Test-only synthetic RTSP cameras, for proving the one-session-per-camera
+# invariant on a bench device with no camera LAN. Built only when the
+# rtsp-server dev package is present, and never installed.
+pkg_check_modules(GST_RTSP_SERVER QUIET gstreamer-rtsp-server-1.0)
+if(GST_RTSP_SERVER_FOUND)
+  add_executable(ai-rtsp-test-server tools/rtsp_test_server.cpp)
+  target_include_directories(ai-rtsp-test-server PRIVATE
+    ${GSTREAMER_INCLUDE_DIRS}
+    ${GST_RTSP_SERVER_INCLUDE_DIRS}
+  )
+  target_link_directories(ai-rtsp-test-server PRIVATE
+    ${GSTREAMER_LIBRARY_DIRS}
+    ${GST_RTSP_SERVER_LIBRARY_DIRS}
+  )
+  target_link_libraries(ai-rtsp-test-server PRIVATE
+    ${GSTREAMER_LIBRARIES}
+    ${GST_RTSP_SERVER_LIBRARIES}
+  )
+  target_compile_options(ai-rtsp-test-server PRIVATE -Wall -Wextra -Wpedantic)
+else()
+  message(STATUS "gstreamer-rtsp-server-1.0 not found - skipping ai-rtsp-test-server")
+endif()
+
 add_library(ai_yolo_parser SHARED src/yolo_parser.cpp)
-target_include_directories(ai_yolo_parser PRIVATE
+target_include_directories(ai_yolo_parser SYSTEM PRIVATE
   ${DEEPSTREAM_ROOT}/sources/includes
   /usr/local/cuda/include
 )

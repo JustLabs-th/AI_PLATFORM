@@ -1,6 +1,6 @@
 # TIANYAN Industrial Vision & Edge AI Platform — Plan & Status
 
-**Last updated:** 2026-08-03 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
+**Last updated:** 2026-08-04 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
 > **How to use this file**
 > - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
@@ -651,6 +651,59 @@ duration; stable error code; redacted error message; core resource metrics.
 ---
 
 ## 10. Change Log
+
+### 2026-08-04
+
+- **Single-ingest v2 Phase 1 (Edge camera pipeline manager) — code-complete, unit-verified;
+  on-device verification pending.** Per the migration plan in `pland.md`, the Edge Agent gains a
+  new native binary `ai-edge-ingest-manager` (`edge-agent/deepstream-runtime/src/ingest_manager.cpp`,
+  new CMake target, GStreamer + json-glib only — no DeepStream/CUDA dependency until Phase 2): one
+  process per Edge owns every upstream RTSP session with per-camera source bins
+  (`rtspsrc` TCP-only → depay → parse → tee), bounded jitter buffering via `rtspsrc latency`,
+  per-source reconnect with exponential backoff (1s→60s cap, reset after 30s healthy streaming),
+  10s stalled-stream detection, and dynamic add/remove that never touches unrelated source bins.
+  Control is NDJSON on stdin (`add_camera`/`remove_camera`/`shutdown`) so RTSP URIs never reach
+  argv, manifests, or disk; status is NDJSON on stdout (per-camera state/codec/FPS/kbps/
+  reconnects/last-frame age), and every log/status line passes URI redaction. The Go side
+  (`edge-agent/ingest_manager.go`) supervises the process behind `SINGLE_INGEST_V2` (launch,
+  restart with backoff, full desired-set replay after relaunch), resolves the deduplicated camera
+  set from the Phase 0 `singleIngestCoordinator` topology (max latency across branches sharing a
+  camera; unbound camera keys surfaced as `unbound`, never fatal), and folds per-camera ingest
+  stats into `RuntimeState`/`RuntimeHealth` heartbeat (`ingest_manager_up`, `ingest_manager_restarts`,
+  `ingest_cameras`). New env knob `INGEST_MANAGER_BINARY` (default
+  `/usr/local/bin/ai-edge-ingest-manager`). Verification: Edge Agent `go build`/`go vet`/
+  `go test ./...` green, including new tests for binding resolution + max-latency, diff/no-op
+  semantics, control-op shape (removes before adds; no URI on remove), status parsing, URI
+  scrubbing, secret-free status serialization, and two fake-process supervision tests proving a
+  shared camera is NOT removed while another deployment still references it. **On-device
+  verification (same day, Jetson JetPack 5.1.2 / GStreamer 1.16.3):** compiled with zero warnings,
+  installed to `/usr/local/bin/ai-edge-ingest-manager`; live socket-count test with two real H.264
+  cameras proved the single-session invariant — 2 cameras = 2 upstream RTSP connections, duplicate
+  add of a shared camera leaves the count unchanged, removing one camera drops only its own
+  connection while the other streams on (25 fps, ~4 Mbps), and no RTSP URI appeared anywhere in
+  output. **Live bug found and fixed:** host-level `/etc/environment` proxy settings silently broke
+  every rtspsrc connect (GIO GSocketClient honors proxy env; camera subnet missing from `no_proxy`;
+  v1 was immune only because systemd strips those vars) — the Go supervisor now launches the ingest
+  child with proxy variables stripped and the native binary unsets them defensively at startup.
+  **Limitations:** the full exit-criterion form (preview + two deployed Workflows) awaits Phase 2
+  branches and Phase 5 preview; `-race` unavailable on the Windows dev host (no gcc). v1
+  per-deployment runtime is unchanged and deployments still run through it (shadow mode) until
+  Phase 2 attaches inference branches to the ingest tee.
+
+- **Single-ingest v2 Phase 2 groundwork (DS-agnostic half) delivered and live-verified; target
+  platform decided: JetPack 6.2 + DeepStream 7.1.** Native `ingest_manager.cpp`: camera tee (and
+  its monitor leg) moved from the source bin to persistent pipeline level, so RTSP
+  reconnects/rebinds replace only the upstream bin and attached consumers survive; new
+  `add_branch`/`remove_branch` control ops attach per-deployment stub legs (leaky queue→fakesink —
+  the DS 7.1 `nvstreammux→nvinfer→nvtracker` chain drops in behind the same contract) with
+  per-branch backpressure isolation. Go: branch reconcile from the Phase 0 topology (cameras
+  ordered before branches; diff by deployment + camera set), branch status in heartbeat
+  (`ingest_branches`). Live-verified on the JP5 dev Jetson: two branches on one camera add zero
+  upstream connections; branch removal and camera rebind leave siblings untouched; no URI leaks;
+  Go build/vet/test green. **Platform note:** the new ASUS PE1100N Orin NX 16G runs L4T **35.6.2**
+  (JetPack 5 line — not JetPack 6.2 despite the "6.2") with no DeepStream; it must be flashed with
+  ASUS's JetPack 6.2 BSP before the DS-specific half of Phase 2 can proceed. DeepStream 7.1
+  installers staged in `edge-agent/sdk/`.
 
 ### 2026-08-03
 

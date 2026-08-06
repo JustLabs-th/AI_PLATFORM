@@ -40,10 +40,20 @@ type Config struct {
 	EvidenceDir         string
 	FFmpegBinary        string
 	DeepStreamBinary    string
+	IngestManagerBinary string
 	TensorRTBuilder     string
 	EngineBuilderPython string
 	RuntimeFingerprint  string
+	SingleIngestV2      bool
 	ConfigFile          string
+
+	// Credentials for the local status/config UI. They gate registration, the
+	// API token, camera bindings and capture, so they are read from the
+	// environment (edge-agent.env, 0600) rather than being compiled in — a
+	// literal in source would ship the device password to everyone with repo
+	// access and survive in git history after any rotation.
+	WebUsername string
+	WebPassword string
 
 	HeartbeatDuration time.Duration
 
@@ -62,7 +72,7 @@ func loadConfig() *Config {
 
 	// Read JSON config (may not exist on first boot)
 	fc := FileConfig{
-		ServerURL:         getEnv("SERVER_URL", "https://192.168.89.15/srt-ai"),
+		ServerURL:         getEnv("SERVER_URL", "https://192.168.89.15/api/ai"),
 		ProjectKey:        getEnv("PROJECT_KEY", ""),
 		EdgeKey:           getEnv("EDGE_KEY", ""),
 		EdgeName:          getEnv("EDGE_NAME", ""),
@@ -119,10 +129,14 @@ func loadConfig() *Config {
 		EvidenceDir:             getEnv("EVIDENCE_DIR", "/var/lib/edge-agent/evidence"),
 		FFmpegBinary:            getEnv("FFMPEG_BINARY", "ffmpeg"),
 		DeepStreamBinary:        getEnv("DEEPSTREAM_RUNTIME_BINARY", "/usr/local/bin/ai-deepstream-runtime"),
+		IngestManagerBinary:     getEnv("INGEST_MANAGER_BINARY", "/usr/local/bin/ai-edge-ingest-manager"),
 		TensorRTBuilder:         getEnv("TENSORRT_BUILDER", "/usr/src/tensorrt/bin/trtexec"),
 		EngineBuilderPython:     getEnv("ENGINE_BUILDER_PYTHON", "/opt/ai-edge-engine-builder/bin/python3"),
 		RuntimeFingerprint:      getEnv("DEEPSTREAM_RUNTIME_FINGERPRINT", ""),
+		SingleIngestV2:          getEnvBool("SINGLE_INGEST_V2", false),
 		RegistrationSecret:      os.Getenv("REGISTRATION_SECRET"),
+		WebUsername:             getEnv("WEB_USERNAME", "edge"),
+		WebPassword:             os.Getenv("WEB_PASSWORD"),
 		HeartbeatDuration:       time.Duration(fc.HeartbeatInterval) * time.Second,
 		DeploymentMemoryLimitMB: getEnvInt("DEPLOYMENT_MEMORY_LIMIT_MB", 1024),
 	}
@@ -162,11 +176,14 @@ func SaveFileConfig(fc FileConfig) error {
 	return nil
 }
 
-func saveToken(tokenFile, token string) {
+// saveToken persists the per-device API token. 0600 because this file is the
+// device's entire identity to the backend — anything that can read it can
+// impersonate this Edge.
+func saveToken(tokenFile, token string) error {
 	if err := os.MkdirAll(dirOf(tokenFile), 0755); err != nil {
-		return
+		return err
 	}
-	os.WriteFile(tokenFile, []byte(token), 0600)
+	return os.WriteFile(tokenFile, []byte(token), 0600)
 }
 
 func getEnv(key, fallback string) string {
@@ -186,6 +203,18 @@ func getEnvInt(key string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+func getEnvBool(key string, fallback bool) bool {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseBool(value)
+	if err != nil {
+		return fallback
+	}
+	return parsed
 }
 
 func dirOf(path string) string {

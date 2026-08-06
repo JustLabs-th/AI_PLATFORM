@@ -1,11 +1,9 @@
 package main
 
 import (
-	"fmt"
 	"net"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync"
 	"time"
@@ -81,30 +79,4 @@ func dialRTSP(rawURL string) bool {
 	}
 	conn.Close()
 	return true
-}
-
-// CaptureFrame grabs a single JPEG frame from rtspURL via ffmpeg, returning
-// the raw bytes. Used both by the local /api/capture endpoint and by the
-// remote capture long-poll loop.
-func CaptureFrame(rtspURL, cameraKey string) ([]byte, error) {
-	tmpFilepath := filepath.Join(os.TempDir(), fmt.Sprintf("capture_%s_%d.jpg", cameraKey, time.Now().UnixNano()))
-	defer os.Remove(tmpFilepath)
-
-	cmd := exec.Command("ffmpeg", "-y", "-rtsp_transport", "tcp", "-timeout", "5000000",
-		"-i", rtspURL, "-vframes", "1", "-f", "image2", tmpFilepath)
-	// ffmpeg's combined output routinely echoes the -i URL (including
-	// embedded credentials) verbatim. Never surface it in the returned
-	// error — it may be logged locally or forwarded to ai-service as a
-	// capture failure reason. Callers that want raw diagnostics for local
-	// debugging only should log cmd.CombinedOutput() output separately
-	// with their own redaction, not via this error.
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("ffmpeg failed (make sure ffmpeg is installed and the stream is online): %w", err)
-	}
-
-	data, err := os.ReadFile(tmpFilepath)
-	if err != nil {
-		return nil, fmt.Errorf("read captured frame: %w", err)
-	}
-	return data, nil
 }

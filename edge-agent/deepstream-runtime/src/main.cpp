@@ -18,6 +18,16 @@
 
 namespace {
 
+// gst_element_get_request_pad was renamed in 1.20 (JetPack 6.2 target); the
+// old name is still needed for 1.16 (JetPack 5 fleet) and warns there.
+GstPad* request_pad(GstElement* element, const char* name) {
+#if GST_CHECK_VERSION(1, 20, 0)
+  return gst_element_request_pad_simple(element, name);
+#else
+  return gst_element_get_request_pad(element, name);
+#endif
+}
+
 struct Point { double x{}; double y{}; };
 struct Zone { std::string id; std::string name; std::vector<Point> polygon; };
 struct Source { guint id{}; std::string camera_key; std::vector<Zone> zones; };
@@ -363,7 +373,7 @@ int run(const std::string& manifest_path) {
     gst_bin_add(GST_BIN(app.pipeline), source_bin);
     GstPad* src = gst_element_get_static_pad(source_bin, "src");
     const std::string sink_name = "sink_" + std::to_string(source.id);
-    GstPad* mux_sink = gst_element_get_request_pad(app.streammux, sink_name.c_str());
+    GstPad* mux_sink = request_pad(app.streammux, sink_name.c_str());
     if (!src || !mux_sink || gst_pad_link(src, mux_sink) != GST_PAD_LINK_OK) throw std::runtime_error("failed to connect camera source");
     gst_object_unref(src);
     gst_object_unref(mux_sink);
