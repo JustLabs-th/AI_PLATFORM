@@ -507,6 +507,54 @@ Exit criteria: restart, camera loss, Python crash, disk pressure, and Backend ou
 - Complete a 24-hour soak test before making v2 the default.
 - Retain the v1 binary/config rollback path for one release window.
 
+## Deferred until after the migration — resolution and aspect ratio
+
+Both of these change what the model sees, and therefore what a published Workflow detects. The
+migration's whole premise is that it moves where frames come from without changing detections, so
+neither belongs inside it: doing either now would make the Phase 7 v1/v2 shadow comparison
+meaningless, because differences could no longer be attributed. Revisit once that comparison has
+run and v2 is the default.
+
+### High-resolution cameras are downscaled twice
+
+`nvstreammux` must scale every input to one size — batching requires it — and the manager defaults
+to 1280x720, matching what v1 hardcodes. The Agent never sends a `mux` block, so that default
+always applies. `nvinfer` then scales again to the network input, which the engine is built at
+640x640 (`deepstream_launch.go`). A 2560x1440 camera therefore goes
+**2560x1440 → 1280x720 → 640x640**, and the intermediate step costs detail that a direct
+2560x1440 → 640x640 resize would keep. It matters most for small or distant objects.
+
+What is *not* downscaled: the shared decode and the NVMM tee carry full-resolution frames, so
+Phase 4's "snapshot and object crop from the exact detection frame" can still be captured at full
+resolution — provided it reads from the tee rather than from the mux output.
+
+Improving this means sending `mux` sized to the camera and considering a larger network input,
+which trades FPS and memory.
+
+### 4:3 cameras are currently distorted
+
+`enable-padding` on `nvstreammux` defaults to false, so a 4:3 source is stretched to fill a 16:9
+mux. Objects come out the wrong shape and a model trained on undistorted imagery detects them
+worse. Note this happens only at camera → mux: the mux → network resize already preserves aspect,
+since the generated nvinfer config sets `maintain-aspect-ratio=1` and `symmetric-padding=1`.
+
+Two fixes, and the choice between them is really a choice about coordinates:
+
+- **Size the mux to the camera's aspect** (e.g. 960x720 for 4:3). The mux is already per branch and
+  the control protocol already carries `mux`, so this is configuration rather than new capability.
+  Zone coordinates stay 1:1 with the camera image, which is the decisive advantage. Only works
+  when a branch's cameras share an aspect ratio.
+- **`enable-padding=1`**, needed when one Workflow mixes aspect ratios. This letterboxes instead of
+  stretching, but then the image occupies only part of the mux frame — a 4:3 source in a 16:9 mux
+  leaves ~12.5% black on each side — so normalised coordinates over the mux frame no longer match
+  the camera image, and zones drawn in the UI land in the wrong place. Enabling the flag without
+  also transforming zone coordinates reproduces exactly the failure mode fixed in Phase 3: zones
+  that silently never fire. Treat the flag and the transform as one change, never separately.
+
+Either fix first needs the Edge to know each camera's real resolution. The native side learns it
+when decode negotiates caps but does not report it; `ingest_stats` would have to carry it before
+the Agent can size anything.
+
 ## Acceptance checklist
 
 - [ ] Exactly one upstream RTSP session per camera.
