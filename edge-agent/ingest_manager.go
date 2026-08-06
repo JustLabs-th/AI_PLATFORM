@@ -318,6 +318,9 @@ type ingestStatusLine struct {
 	DeploymentID   string   `json:"deployment_id"`
 	Cameras        []string `json:"cameras"`
 	InferFPS       float64  `json:"infer_fps"`
+	// Present only on type:"event" lines — the detection payload, forwarded
+	// to the deployment's sink verbatim so the v1 contract is preserved.
+	Payload json.RawMessage `json:"payload"`
 }
 
 func parseIngestStatusLine(line []byte) (ingestStatusLine, bool) {
@@ -326,7 +329,7 @@ func parseIngestStatusLine(line []byte) (ingestStatusLine, bool) {
 		return ingestStatusLine{}, false
 	}
 	switch status.Type {
-	case "ready", "ingest_state", "ingest_stats", "branch_state", "branch_stats":
+	case "ready", "ingest_state", "ingest_stats", "branch_state", "branch_stats", "event":
 		return status, true
 	}
 	return ingestStatusLine{}, false
@@ -343,8 +346,51 @@ type IngestManager struct {
 	mu       sync.Mutex
 	statuses map[string]IngestCameraStatus
 	branches map[string]IngestBranchStatus
+	// sinks routes an event line to the deployment that produced it. v1 had
+	// one native process per deployment, so its stdout was already scoped;
+	// here one process serves the whole Edge and the deployment_id on each
+	// event is what identifies the owner.
+	sinks    map[string]*deepStreamEventSink
 	restarts int
 	up       bool
+}
+
+// RegisterEventSink attaches a deployment's envelope identity and Python logic
+// to the ingest process's event stream. Called by the supervisor once the
+// deployment's Python filter is running; replacing an existing registration is
+// how a logic-only redeploy swaps main.py without the native side noticing.
+func (m *IngestManager) RegisterEventSink(deployment DeploymentDTO, manifest DeepStreamManifest, filter *pythonMetadataFilter) {
+	cfg := m.loadConfig()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sinks == nil {
+		m.sinks = map[string]*deepStreamEventSink{}
+	}
+	m.sinks[deployment.ID] = newDeepStreamEventSink(cfg, deployment, manifest, filter)
+}
+
+func (m *IngestManager) UnregisterEventSink(deploymentID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.sinks, deploymentID)
+}
+
+// routeEvent hands one detection to its deployment's sink. An event for a
+// deployment with no sink is dropped rather than spooled: without the
+// manifest there is no envelope identity to give it, and a mis-attributed
+// event is worse than a missing one.
+func (m *IngestManager) routeEvent(line ingestStatusLine) {
+	m.mu.Lock()
+	sink := m.sinks[line.DeploymentID]
+	m.mu.Unlock()
+	if sink == nil {
+		log.Printf("[single-ingest] event for unregistered deployment=%s discarded", line.DeploymentID)
+		return
+	}
+	detection := deepStreamDetection{SourceID: line.SourceID, Payload: line.Payload}
+	if err := sink.handle(detection); err != nil {
+		log.Printf("[single-ingest] deployment=%s event handling failed: %v", line.DeploymentID, err)
+	}
 }
 
 func NewIngestManager(binary string) *IngestManager {
@@ -521,6 +567,12 @@ func (m *IngestManager) runOnce(ctx context.Context) error {
 }
 
 func (m *IngestManager) applyStatus(line ingestStatusLine) {
+	// Events are not status: they carry a payload to spool rather than state to
+	// display, and routeEvent takes the lock itself.
+	if line.Type == "event" {
+		m.routeEvent(line)
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if line.Type == "branch_state" {

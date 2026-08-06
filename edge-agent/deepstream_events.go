@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -21,13 +22,134 @@ type deepStreamDetection struct {
 	Payload    json.RawMessage `json:"payload"`
 }
 
-// ingestDeepStreamEvents consumes the native runtime's stdout as strict
+// deepStreamEventSink turns one deployment's detections into durable spool
+// records. It carries the envelope identity, that deployment's Python logic,
+// and its own entry-dedup window.
+//
+// It is a type rather than a loop body because v2 runs one native process for
+// the whole Edge: the ingest manager's stdout carries events for every
+// deployment, so the routing layer needs one sink per deployment to hand a
+// detection to. v1 still owns exactly one sink fed from its own process's
+// stdout, so both runtimes produce byte-identical envelopes.
+type deepStreamEventSink struct {
+	cfg        *Config
+	deployment DeploymentDTO
+	manifest   DeepStreamManifest
+	filter     *pythonMetadataFilter
+
+	// The Python filter is one subprocess with one stdin/stdout pair, so a
+	// deployment handles one detection at a time. Under v2 the caller is a
+	// single reader goroutine, but the lock also guards recentEntries against
+	// a deployment being re-registered concurrently.
+	mu            sync.Mutex
+	recentEntries map[string]time.Time
+}
+
+func newDeepStreamEventSink(cfg *Config, deployment DeploymentDTO, manifest DeepStreamManifest, filter *pythonMetadataFilter) *deepStreamEventSink {
+	return &deepStreamEventSink{
+		cfg: cfg, deployment: deployment, manifest: manifest, filter: filter,
+		recentEntries: map[string]time.Time{},
+	}
+}
+
+// cameraKeyFor resolves a detection's source to the camera it came from.
+// Matching the SourceID field rather than the slice position matters for v2,
+// where source ids are assigned Edge-wide and one deployment's sources are not
+// necessarily numbered 0..n-1.
+func (s *deepStreamEventSink) cameraKeyFor(sourceID int) (string, bool) {
+	for _, source := range s.manifest.Sources {
+		if source.SourceID == sourceID {
+			return source.CameraKey, true
+		}
+	}
+	return "", false
+}
+
+func (s *deepStreamEventSink) handle(detection deepStreamDetection) error {
+	if len(detection.Payload) == 0 || !json.Valid(detection.Payload) {
+		log.Printf("[deepstream] discarded invalid event contract")
+		return nil
+	}
+	cameraKey, ok := s.cameraKeyFor(detection.SourceID)
+	if !ok {
+		log.Printf("[deepstream] discarded event for unknown source %d", detection.SourceID)
+		return nil
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	eventID, err := randomUUID()
+	if err != nil {
+		return err
+	}
+	occurredAt := time.Now().UTC()
+	if detection.OccurredAt != nil {
+		occurredAt = detection.OccurredAt.UTC()
+	}
+	if key := detectionIdentity(cameraKey, detection.Payload); key != "" {
+		if previous, seen := s.recentEntries[key]; seen && occurredAt.Sub(previous) < 10*time.Second {
+			return nil
+		}
+		s.recentEntries[key] = occurredAt
+		for candidate, seenAt := range s.recentEntries {
+			if occurredAt.Sub(seenAt) > 5*time.Minute {
+				delete(s.recentEntries, candidate)
+			}
+		}
+	}
+
+	eventType := s.manifest.Event.EventType
+	payload := detection.Payload
+	var evidence *EvidenceRequest
+	if s.filter != nil {
+		var metadata map[string]any
+		if err := json.Unmarshal(payload, &metadata); err != nil {
+			return fmt.Errorf("decode DeepStream metadata: %w", err)
+		}
+		metadata["occurred_at"] = occurredAt.Format(time.RFC3339Nano)
+		payload, err = json.Marshal(metadata)
+		if err != nil {
+			return err
+		}
+		var emit bool
+		payload, eventType, evidence, emit, err = s.filter.apply(payload, eventType)
+		if err != nil {
+			return err
+		}
+		if !emit {
+			return nil
+		}
+	}
+
+	record := EventSpoolRecord{
+		Envelope: EventEnvelope{
+			EnvelopeVersion: 1, EventID: eventID, EventType: eventType,
+			OccurredAt: occurredAt, ProjectID: s.deployment.ProjectID,
+			WorkflowVersionID: s.deployment.WorkflowVersionID, DeploymentID: s.deployment.ID,
+			EdgeID: s.deployment.EdgeID, SchemaVersion: s.manifest.Event.SchemaVersion,
+			PersistenceMode: s.manifest.Event.PersistenceMode,
+			Source:          EventSource{NodeID: s.manifest.Event.NodeID, ToolKey: s.manifest.Event.ToolKey},
+			Payload:         payload,
+		},
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := writeEventSpoolRecord(filepath.Join(s.cfg.EventSpoolDir, eventID+eventSpoolSuffix), record); err != nil {
+		return fmt.Errorf("spool DeepStream event from source %q: %w", cameraKey, err)
+	}
+	if evidence != nil && gEvidenceManager != nil {
+		gEvidenceManager.Enqueue(EvidenceJob{EventID: eventID, CameraKey: cameraKey, OccurredAt: occurredAt, Payload: detection.Payload, Request: *evidence})
+	}
+	return nil
+}
+
+// ingestDeepStreamEvents consumes the v1 runtime's stdout as strict
 // newline-delimited JSON. The agent owns envelope identity and durable spool
 // creation, so the native process never receives API credentials.
 func ingestDeepStreamEvents(reader io.Reader, cfg *Config, deployment DeploymentDTO, manifest DeepStreamManifest, filter *pythonMetadataFilter) error {
+	sink := newDeepStreamEventSink(cfg, deployment, manifest, filter)
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64<<10), maxDeepStreamEventLineBytes)
-	recentEntries := make(map[string]time.Time)
 	for scanner.Scan() {
 		line := bytes.TrimSpace(scanner.Bytes())
 		// GStreamer and NVIDIA plugins may write startup diagnostics to
@@ -40,69 +162,14 @@ func ingestDeepStreamEvents(reader io.Reader, cfg *Config, deployment Deployment
 			log.Printf("[deepstream] discarded malformed event output")
 			continue
 		}
-		if detection.SourceID < 0 || detection.SourceID >= len(manifest.Sources) || len(detection.Payload) == 0 || !json.Valid(detection.Payload) {
+		// v1 numbers its own sources 0..n-1, so an out-of-range id is
+		// corruption rather than another deployment's event.
+		if detection.SourceID < 0 || detection.SourceID >= len(manifest.Sources) {
 			log.Printf("[deepstream] discarded invalid event contract")
 			continue
 		}
-		eventID, err := randomUUID()
-		if err != nil {
+		if err := sink.handle(detection); err != nil {
 			return err
-		}
-		occurredAt := time.Now().UTC()
-		if detection.OccurredAt != nil {
-			occurredAt = detection.OccurredAt.UTC()
-		}
-		source := manifest.Sources[detection.SourceID]
-		if key := detectionIdentity(source.CameraKey, detection.Payload); key != "" {
-			if previous, ok := recentEntries[key]; ok && occurredAt.Sub(previous) < 10*time.Second {
-				continue
-			}
-			recentEntries[key] = occurredAt
-			for candidate, seenAt := range recentEntries {
-				if occurredAt.Sub(seenAt) > 5*time.Minute {
-					delete(recentEntries, candidate)
-				}
-			}
-		}
-		eventType := manifest.Event.EventType
-		payload := detection.Payload
-		var evidence *EvidenceRequest
-		if filter != nil {
-			var metadata map[string]any
-			if err := json.Unmarshal(payload, &metadata); err != nil {
-				return fmt.Errorf("decode DeepStream metadata: %w", err)
-			}
-			metadata["occurred_at"] = occurredAt.Format(time.RFC3339Nano)
-			payload, err = json.Marshal(metadata)
-			if err != nil {
-				return err
-			}
-			var emit bool
-			payload, eventType, evidence, emit, err = filter.apply(payload, eventType)
-			if err != nil {
-				return err
-			}
-			if !emit {
-				continue
-			}
-		}
-		record := EventSpoolRecord{
-			Envelope: EventEnvelope{
-				EnvelopeVersion: 1, EventID: eventID, EventType: eventType,
-				OccurredAt: occurredAt, ProjectID: deployment.ProjectID,
-				WorkflowVersionID: deployment.WorkflowVersionID, DeploymentID: deployment.ID,
-				EdgeID: deployment.EdgeID, SchemaVersion: manifest.Event.SchemaVersion,
-				PersistenceMode: manifest.Event.PersistenceMode,
-				Source:          EventSource{NodeID: manifest.Event.NodeID, ToolKey: manifest.Event.ToolKey},
-				Payload:         payload,
-			},
-			CreatedAt: time.Now().UTC(),
-		}
-		if err := writeEventSpoolRecord(filepath.Join(cfg.EventSpoolDir, eventID+eventSpoolSuffix), record); err != nil {
-			return fmt.Errorf("spool DeepStream event from source %q: %w", source.CameraKey, err)
-		}
-		if evidence != nil && gEvidenceManager != nil {
-			gEvidenceManager.Enqueue(EvidenceJob{EventID: eventID, CameraKey: source.CameraKey, OccurredAt: occurredAt, Payload: detection.Payload, Request: *evidence})
 		}
 	}
 	return scanner.Err()

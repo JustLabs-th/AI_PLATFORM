@@ -744,6 +744,16 @@ func (s *DeploymentSupervisor) launchDeepStreamAndSupervise(procCtx context.Cont
 	}
 	defer metadataFilter.close()
 
+	// Under v2 the camera pipeline lives in the Edge-wide ingest process, so
+	// this deployment's events arrive on that process's stdout rather than on
+	// the child launched below. Registering the sink is what gives those
+	// events their envelope identity and routes them through this
+	// deployment's Python logic.
+	if cfg.SingleIngestV2 && gIngestManager != nil {
+		gIngestManager.RegisterEventSink(d, plan.Manifest, metadataFilter)
+		defer gIngestManager.UnregisterEventSink(d.ID)
+	}
+
 	report("starting", "launching DeepStream runtime", "", nil)
 	cmd := exec.CommandContext(procCtx, plan.Executable, "--manifest", plan.ManifestPath)
 	cmd.Dir = filepath.Dir(plan.ManifestPath)

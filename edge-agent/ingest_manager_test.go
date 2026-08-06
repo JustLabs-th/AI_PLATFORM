@@ -565,3 +565,119 @@ func TestIngestManagerRemovesRetiredCameras(t *testing.T) {
 	cancel()
 	<-done
 }
+
+// Under v2 one native process emits events for every deployment, so the
+// routing layer is what gives an event its envelope identity. A mis-routed
+// event would be attributed to the wrong Workflow, which is worse than a
+// dropped one — hence the unregistered case is asserted too.
+func TestIngestManagerRoutesEventsToTheOwningDeployment(t *testing.T) {
+	spoolDir := t.TempDir()
+	cfg := &Config{EventSpoolDir: spoolDir}
+	manager := &IngestManager{
+		loadConfig: func() *Config { return cfg },
+		statuses:   map[string]IngestCameraStatus{},
+		branches:   map[string]IngestBranchStatus{},
+	}
+
+	manager.RegisterEventSink(
+		DeploymentDTO{ID: "dep-a", ProjectID: "proj-1", WorkflowVersionID: "wfv-1", EdgeID: "edge-1"},
+		DeepStreamManifest{
+			// source_id 7 deliberately: v2 assigns ids Edge-wide, so a
+			// deployment's sources are not positions in this slice.
+			Sources: []DeepStreamSource{{SourceID: 7, CameraKey: "cam-north"}},
+			Event: DeepStreamEvent{
+				NodeID: "node-9", ToolKey: "event.emit", EventType: "zone.entered",
+				SchemaVersion: 3, PersistenceMode: "full_payload",
+			},
+		},
+		nil, // no Python logic: the payload must pass through untouched
+	)
+
+	payload := json.RawMessage(`{"camera_key":"cam-north","track_id":42,"zone_id":"z1","transition":"entered"}`)
+	manager.applyStatus(ingestStatusLine{
+		Type: "event", DeploymentID: "dep-a", SourceID: 7, Payload: payload,
+	})
+	// An event whose deployment has no sink has no envelope identity available.
+	manager.applyStatus(ingestStatusLine{
+		Type: "event", DeploymentID: "dep-unknown", SourceID: 7, Payload: payload,
+	})
+	// A source this deployment does not own must not be attributed to it.
+	manager.applyStatus(ingestStatusLine{
+		Type: "event", DeploymentID: "dep-a", SourceID: 99, Payload: payload,
+	})
+
+	entries, err := os.ReadDir(spoolDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spooled []string
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), eventSpoolSuffix) {
+			spooled = append(spooled, entry.Name())
+		}
+	}
+	if len(spooled) != 1 {
+		t.Fatalf("expected exactly 1 spooled event, got %d (%v)", len(spooled), spooled)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(spoolDir, spooled[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record EventSpoolRecord
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatal(err)
+	}
+	envelope := record.Envelope
+	if envelope.DeploymentID != "dep-a" || envelope.ProjectID != "proj-1" ||
+		envelope.WorkflowVersionID != "wfv-1" || envelope.EdgeID != "edge-1" {
+		t.Fatalf("envelope identity wrong: %+v", envelope)
+	}
+	if envelope.EventType != "zone.entered" || envelope.SchemaVersion != 3 ||
+		envelope.PersistenceMode != "full_payload" {
+		t.Fatalf("envelope event contract wrong: %+v", envelope)
+	}
+	if envelope.Source.NodeID != "node-9" || envelope.Source.ToolKey != "event.emit" {
+		t.Fatalf("envelope source wrong: %+v", envelope.Source)
+	}
+	// The payload is the v1 contract and must cross unchanged.
+	if string(envelope.Payload) != string(payload) {
+		t.Fatalf("payload was rewritten:\n got %s\nwant %s", envelope.Payload, payload)
+	}
+}
+
+// Repeated "entered" for the same track and zone is the detector re-confirming
+// one arrival, not a second one.
+func TestEventSinkSuppressesRepeatedEntriesForOneTrack(t *testing.T) {
+	spoolDir := t.TempDir()
+	sink := newDeepStreamEventSink(
+		&Config{EventSpoolDir: spoolDir},
+		DeploymentDTO{ID: "dep-a"},
+		DeepStreamManifest{Sources: []DeepStreamSource{{SourceID: 0, CameraKey: "cam1"}}},
+		nil,
+	)
+	entry := json.RawMessage(`{"track_id":7,"zone_id":"z1","transition":"entered"}`)
+	for i := 0; i < 3; i++ {
+		if err := sink.handle(deepStreamDetection{SourceID: 0, Payload: entry}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A different track in the same zone is a separate arrival.
+	other := json.RawMessage(`{"track_id":8,"zone_id":"z1","transition":"entered"}`)
+	if err := sink.handle(deepStreamDetection{SourceID: 0, Payload: other}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(spoolDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), eventSpoolSuffix) {
+			count++
+		}
+	}
+	if count != 2 {
+		t.Fatalf("expected 2 spooled events (one per track), got %d", count)
+	}
+}

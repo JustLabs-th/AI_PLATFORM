@@ -349,6 +349,44 @@ Remaining Phase 2 gap: H.265 sources. The test server encodes H.264 only and bot
 are H.264, so `rtph265depay`, `h265parse`, the H.265 capsfilter, and the codec-change decoder
 rebuild have never executed.
 
+### Phase 3 — zone events proven, and a coordinate-space bug inherited from v1
+
+**A zone entry now demonstrably fires an event.** Proving this against a live camera was not
+possible on demand: nothing crossed the boundary while it was watched, and "no event" was then
+correct rather than informative. `ai-rtsp-test-server` gained `--file`, which replays a recorded
+elementary stream on a loop, so DeepStream's own traffic clip drives vehicles across a fixed zone
+every pass. `tools/verify_zone_events.sh` asserts events fire, that each carries its
+`deployment_id`, and that the payload still has the v1 shape (`transition`, `zone_id`, `track_id`,
+`bbox`).
+
+**Object coordinates are in the mux output resolution, not the source's.** The v1 runtime
+normalises the anchor and the bbox by `frame->source_frame_width/height`, and that was ported here
+verbatim. Whenever the mux size differs from the camera's — which is the normal case, v1 hardcodes
+1280x720 — every anchor is squashed into the top-left `mux/source` fraction of the unit square, so
+a zone drawn over the lower or right part of the frame can never be entered and simply never
+fires. Nothing reports an error.
+
+Measured on the same clip and the same zone, before the fix:
+
+| mux | entry events |
+|---|---|
+| 960x544 (source 1920x1080) | **0** |
+| 1920x1080 (matches source) | 46 |
+
+After normalising by the mux dimensions both produce 41, and `verify_zone_events.sh` runs both
+sizes precisely so a regression here cannot pass. The `armed`/`inside` counters added for the plan's
+"diagnostic counters" are what exposed it: `armed: 52, inside: 0` says every track was confirmed
+outside and none ever got in, which is a different fault from "nothing entered".
+
+**This bug also exists in the v1 runtime** (`src/main.cpp`), where zones have been evaluated in a
+squashed coordinate space for any camera that is not 1280x720. It is not fixed there — v1 is
+frozen behind the feature flag — but any comparison of v1 and v2 detections during the Phase 7
+shadow run must expect them to differ for exactly this reason.
+
+**H.265 is no longer an untested gap.** The same clip replayed as H.265 exercises
+`rtph265depay`, `h265parse`, the H.265 capsfilter and the decoder's H.265 path: codec negotiated
+as `h265`, decode 30 fps, inference 30 fps, 39 entry events.
+
 ### Phase 3 progress — zone evaluation and event emission
 
 Implemented in the native manager and verified over 60 s runs; not complete.

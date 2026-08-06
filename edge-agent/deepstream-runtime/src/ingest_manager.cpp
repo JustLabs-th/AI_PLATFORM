@@ -268,6 +268,8 @@ struct WorkflowBranch {
   // tracked_count mirrors the size atomically for reporting.
   std::map<TrackKey, TrackState> tracks;
   gint64 tracked_count{};
+  gint64 armed_count{};
+  gint64 inside_count{};
   int min_track_frames{1};
   int stale_track_frames{90};
   std::string class_name{"object"};
@@ -956,7 +958,7 @@ GstPadProbeReturn branch_infer_probe(GstPad*, GstPadProbeInfo* info, gpointer us
 // process serves them all).
 void emit_zone_event(const WorkflowBranch& branch, int source_id, const std::string& camera_key,
                      const Zone& zone, const NvDsObjectMeta* object,
-                     guint frame_width, guint frame_height) {
+                     double frame_width, double frame_height) {
   JsonBuilder* b = json_builder_new();
   json_builder_begin_object(b);
   json_builder_set_member_name(b, "type");
@@ -1018,9 +1020,17 @@ GstPadProbeReturn branch_zone_probe(GstPad*, GstPadProbeInfo* info, gpointer use
     auto* frame = static_cast<NvDsFrameMeta*>(frames->data);
     const int source_id = static_cast<int>(frame->source_id);
     auto zones = branch.zones.find(source_id);
-    if (zones == branch.zones.end() || frame->source_frame_width == 0 || frame->source_frame_height == 0) {
-      continue;
-    }
+    if (zones == branch.zones.end()) continue;
+    // Object coordinates are in the MUX OUTPUT resolution, not the source's.
+    // Normalising by frame->source_frame_width/height — which is what the v1
+    // runtime does — squashes every anchor into the top-left
+    // mux/source fraction of the unit square whenever the two differ, so a
+    // zone drawn over the lower or right part of the frame can never be
+    // entered. Measured directly: with a 1920x1080 source, a mux of 960x544
+    // produced zero entries and a mux of 1920x1080 produced 46 from the same
+    // clip and the same zone.
+    const double frame_width = branch.mux_width > 0 ? branch.mux_width : 1;
+    const double frame_height = branch.mux_height > 0 ? branch.mux_height : 1;
     // find, not operator[]: subscripting would INSERT on an unknown source_id
     // from the streaming thread, mutating a map the main loop also reads.
     auto camera_it = branch.camera_keys.find(source_id);
@@ -1033,8 +1043,8 @@ GstPadProbeReturn branch_zone_probe(GstPad*, GstPadProbeInfo* info, gpointer use
       // Bottom-centre of the box: where the object meets the ground, which is
       // what a floor-plane zone is drawn against.
       const Point anchor{
-          (object->rect_params.left + object->rect_params.width * 0.5) / frame->source_frame_width,
-          (object->rect_params.top + object->rect_params.height) / frame->source_frame_height};
+          (object->rect_params.left + object->rect_params.width * 0.5) / frame_width,
+          (object->rect_params.top + object->rect_params.height) / frame_height};
 
       for (const Zone& zone : zones->second) {
         TrackKey key{source_id, object->object_id, zone.id};
@@ -1051,7 +1061,7 @@ GstPadProbeReturn branch_zone_probe(GstPad*, GstPadProbeInfo* info, gpointer use
             state.inside = true;
             state.armed = false;
             emit_zone_event(branch, source_id, camera_key, zone, object,
-                            frame->source_frame_width, frame->source_frame_height);
+                            frame_width, frame_height);
             __atomic_add_fetch(&branch.events_emitted, 1, __ATOMIC_RELAXED);
           }
         } else if (now_outside) {
@@ -1085,7 +1095,19 @@ GstPadProbeReturn branch_zone_probe(GstPad*, GstPadProbeInfo* info, gpointer use
         ++it;
       }
     }
+    // Diagnostic counters. A track must be confirmed outside ("armed") before
+    // an entry is legal, so armed==0 with tracks>0 means every object was
+    // first seen already inside the zone — occupancy, which never fires. That
+    // is the difference between "the zone is wrong" and "nothing entered", and
+    // it is not otherwise visible from outside the process.
+    gint64 armed = 0, inside = 0;
+    for (const auto& [key, state] : branch.tracks) {
+      if (state.armed) armed++;
+      if (state.inside) inside++;
+    }
     __atomic_store_n(&branch.tracked_count, static_cast<gint64>(branch.tracks.size()), __ATOMIC_RELAXED);
+    __atomic_store_n(&branch.armed_count, armed, __ATOMIC_RELAXED);
+    __atomic_store_n(&branch.inside_count, inside, __ATOMIC_RELAXED);
   }
   return GST_PAD_PROBE_OK;
 }
@@ -1434,6 +1456,10 @@ void emit_branch_stats(WorkflowBranch& branch, double elapsed) {
   json_builder_add_int_value(b, zone_count);
   json_builder_set_member_name(b, "tracked");
   json_builder_add_int_value(b, __atomic_load_n(&branch.tracked_count, __ATOMIC_RELAXED));
+  json_builder_set_member_name(b, "armed");
+  json_builder_add_int_value(b, __atomic_load_n(&branch.armed_count, __ATOMIC_RELAXED));
+  json_builder_set_member_name(b, "inside");
+  json_builder_add_int_value(b, __atomic_load_n(&branch.inside_count, __ATOMIC_RELAXED));
   json_builder_set_member_name(b, "events_total");
   json_builder_add_int_value(b, __atomic_load_n(&branch.events_emitted, __ATOMIC_RELAXED));
   json_builder_end_object(b);
