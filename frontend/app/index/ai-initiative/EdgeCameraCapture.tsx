@@ -6,10 +6,8 @@ import PhotoCameraIcon from '@mui/icons-material/PhotoCamera';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import StopIcon from '@mui/icons-material/Stop';
 import { workflowApi, type EdgeCamera, type WorkflowEdge } from '@/lib/workflowApi';
-import { cameraCaptureApi, type CaptureStatus } from '@/lib/cameraCaptureApi';
+import { aiFetch } from '@/lib/aiAuth';
 import { useCameraLivePreview } from '@/app/hooks/useCameraLivePreview';
-
-const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
 export default function EdgeCameraCapture({
   projectKey,
@@ -67,30 +65,33 @@ export default function EdgeCameraCapture({
 
   const startLive = () => void startLiveFor(cameraId);
 
-  const pollCaptureStatus = async (id: string): Promise<CaptureStatus> => {
-    for (let attempt = 0; attempt < 45 && !cancelled.current; attempt += 1) {
-      const result = await cameraCaptureApi.getCaptureRequest(projectKey, id);
-      if (result?.status === 'failed' || result?.status === 'timeout') {
-        throw new Error(result.error_message || result.error_code || `Capture ${result.status}.`);
-      }
-      // Dataset-capture success returns the Image DTO directly (no status field).
-      if (result?.status === 'succeeded' || (result?.id && result?.dataset_id)) return result;
-      await wait(1000);
-    }
-    throw new Error('Capture timed out while waiting for the Edge.');
-  };
-
-  // Capture to Dataset is independent of live preview — it opens its own
-  // one-shot capture-requests session server-side and must keep working
-  // whether or not a live session is currently streaming.
   const captureToDataset = async () => {
-    if (!cameraId || capturing) return;
+    const video = videoRef.current;
+    if (!cameraId || capturing || !mediaStream || !video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+      setCaptureError('Start Live and wait for the camera image before capturing.');
+      return;
+    }
     setCapturing(true);
     setCaptureError('');
     try {
-      const accepted = await cameraCaptureApi.createCaptureRequest(projectKey, cameraId, { kind: 'dataset_capture', dataset_id: datasetId });
-      if (!accepted?.id) throw new Error('Capture request was accepted without a request ID.');
-      await pollCaptureStatus(accepted.id);
+      const canvas = document.createElement('canvas');
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      if (!canvas.width || !canvas.height) throw new Error('The live frame has no usable dimensions yet.');
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Could not create the capture canvas.');
+      context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((value) => value ? resolve(value) : reject(new Error('Could not encode the captured frame.')), 'image/jpeg', 0.92);
+      });
+      const formData = new FormData();
+      formData.append('image', new File([blob], `${selectedCamera?.camera_key || 'camera'}_${Date.now()}.jpg`, { type: 'image/jpeg' }));
+      const response = await aiFetch(`/projects/${projectKey}/datasets/${datasetId}/images/upload`, {
+        method: 'POST',
+        body: formData,
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(body?.detail || body?.title || 'Failed to upload the captured frame.');
       await onCaptured();
     } catch (cause) {
       setCaptureError(cause instanceof Error ? cause.message : 'Camera capture failed.');
@@ -151,7 +152,7 @@ export default function EdgeCameraCapture({
           </Button>
         )}
         <Button variant="contained" startIcon={capturing ? <CircularProgress size={16} color="inherit" /> : <PhotoCameraIcon />}
-          disabled={!cameraId || capturing} onClick={() => void captureToDataset()}>
+          disabled={!cameraId || !mediaStream || capturing} onClick={() => void captureToDataset()}>
           {capturing ? 'Capturing…' : 'Capture to Dataset'}
         </Button>
       </Box>
