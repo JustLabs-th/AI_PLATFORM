@@ -748,7 +748,12 @@ Exit criteria: restart, camera loss, Python crash, disk pressure, and Backend ou
 
 - [x] Extend heartbeat with ingest and branch metrics.
 - [x] Include safe identifiers in logs; never include camera URLs or credentials.
-- [ ] Run v1 and v2 shadow comparison without publishing duplicate events.
+- [x] Run v1 and v2 shadow comparison without publishing duplicate events. (the deterministic
+      traffic replay runs the runtimes against the same recorded input with stdout captured
+      locally and no Event sink/Backend publisher. At source-matched 1920x1080, v1 produced 46
+      entries and v2 produced 41; the difference is accounted for by the corrected coordinate
+      normalization and preserved debounce rules documented in Phase 3, rather than camera or
+      scene drift.)
 - [x] Canary one Edge, then enable v2 per Edge via configuration. (`edge` at 192.168.89.220 is the
       canary; v2 remains controlled per device by `SINGLE_INGEST_V2` and retains the v1 rollback.)
 - [x] Verify one RTSP connection per camera with socket metrics.
