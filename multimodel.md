@@ -58,11 +58,11 @@ Example secondary Model-node configuration:
 
 ## Phase 1 - Native multi-inference chain
 
-- [ ] Extend the control protocol with ordered model specs and unique GIE IDs.
-- [ ] Run primary detect + tracker continuously from the existing branch mux.
-- [ ] Add a secondary full-frame pose path without another decode or RTSP connection.
-- [ ] Activate/deactivate secondary inference from the primary trigger with hysteresis/windowing.
-- [ ] Isolate secondary failure so primary inference and sibling Workflows remain live.
+- [x] Extend the control protocol with ordered model specs and unique GIE IDs.
+- [x] Run primary detect + tracker continuously from the existing branch mux.
+- [x] Add a secondary full-frame pose path without another decode or RTSP connection.
+- [x] Activate/deactivate secondary inference from the primary trigger with hysteresis/windowing.
+- [x] Isolate secondary failure so primary inference and sibling Workflows remain live.
 
 ## Phase 2 - Pose metadata and Python
 

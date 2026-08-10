@@ -287,10 +287,15 @@ func branchInferenceSpec(branch EdgeWorkflowBranch) *ingestInferenceSpec {
 }
 
 func branchModelSpecs(branch EdgeWorkflowBranch) []ingestModelSpec {
-	models := branch.Models
+	models := append([]DeepStreamModel(nil), branch.Models...)
 	if len(models) == 0 && branch.Inference.ToolKey != "" {
 		models = []DeepStreamModel{{DeepStreamInference: branch.Inference, Task: "detect", Stage: "primary"}}
 	}
+	// The native chain is ordered: primary must precede tracker and every
+	// secondary. Preserve author order within each stage for deterministic IDs.
+	sort.SliceStable(models, func(i, j int) bool {
+		return models[i].Stage == "primary" && models[j].Stage != "primary"
+	})
 	result := make([]ingestModelSpec, 0, len(models))
 	for _, model := range models {
 		engine := strings.TrimSpace(model.EnginePath)
@@ -333,10 +338,15 @@ func desiredIngestBranches(topology EdgeIngestTopology, bound map[string]ingestC
 			className = branch.Event.Classes[0]
 		}
 		modelSpecs := branchModelSpecs(branch)
+		if len(branch.Models) > 0 && len(modelSpecs) != len(branch.Models) {
+			log.Printf("[single-ingest] deployment=%s waiting for all %d model engines before materializing branch",
+				branch.Deployment.DeploymentID, len(branch.Models))
+			continue
+		}
 		spec := ingestBranchSpec{Cameras: keys, Sources: sources, Inference: branchInferenceSpec(branch), Models: modelSpecs,
 			ZoneConfig: &ingestZoneConfig{MinTrackFrames: branch.Tracker.MinTrackFrames,
 				StaleTrackFrames: branch.Tracker.StaleTrackFrames, ClassName: className}}
-		if spec.Inference != nil {
+		if spec.Inference != nil || len(spec.Models) > 0 {
 			// nvtracker only makes sense behind inference.
 			spec.Tracker = &ingestTrackerSpec{Enabled: branch.Tracker.Enabled}
 		}

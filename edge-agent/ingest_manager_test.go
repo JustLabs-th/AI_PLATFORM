@@ -18,7 +18,7 @@ func testTopology(branches ...EdgeWorkflowBranch) EdgeIngestTopology {
 	for _, branch := range branches {
 		manifests = append(manifests, DeepStreamManifest{
 			Deployment: branch.Deployment, Sources: branch.Sources,
-			Inference: branch.Inference, Tracker: branch.Tracker, Event: branch.Event,
+			Inference: branch.Inference, Models: branch.Models, Tracker: branch.Tracker, Event: branch.Event,
 		})
 	}
 	topology, err := buildEdgeIngestTopology(manifests)
@@ -331,6 +331,59 @@ func TestBranchInferenceSpecRequiresBuiltEngine(t *testing.T) {
 	branch.Inference.EnginePath = empty
 	if spec := branchInferenceSpec(branch); spec != nil {
 		t.Fatalf("empty engine produced a spec: %+v", spec)
+	}
+}
+
+func TestBranchModelSpecsOrdersPrimaryAndCarriesCascade(t *testing.T) {
+	dir := t.TempDir()
+	primaryEngine := filepath.Join(dir, "primary.engine")
+	poseEngine := filepath.Join(dir, "pose.engine")
+	if err := os.WriteFile(primaryEngine, []byte("primary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(poseEngine, []byte("pose"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	branch := EdgeWorkflowBranch{Models: []DeepStreamModel{
+		{DeepStreamInference: DeepStreamInference{ToolKey: "pose", EnginePath: poseEngine}, Task: "pose", Stage: "secondary", OperateOn: "full_frame", TriggerModel: "detector", TriggerClasses: []string{"stacked_pallet"}, ActivationMS: 5000},
+		{DeepStreamInference: DeepStreamInference{ToolKey: "detector", EnginePath: primaryEngine}, Task: "detect", Stage: "primary"},
+	}}
+	models := branchModelSpecs(branch)
+	if len(models) != 2 || models[0].ToolKey != "detector" || models[1].ToolKey != "pose" {
+		t.Fatalf("models were not ordered primary-first: %+v", models)
+	}
+	if models[1].OperateOn != "full_frame" || models[1].TriggerModel != "detector" ||
+		len(models[1].TriggerClasses) != 1 || models[1].ActivationMS != 5000 {
+		t.Fatalf("secondary cascade contract was lost: %+v", models[1])
+	}
+	raw, err := json.Marshal(ingestControlOp{Op: "add_branch", DeploymentID: "dep", Models: models})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"models"`, `"task":"pose"`, `"trigger_model":"detector"`, `"activation_ms":5000`} {
+		if !strings.Contains(string(raw), field) {
+			t.Fatalf("control protocol missing %s: %s", field, raw)
+		}
+	}
+}
+
+func TestDesiredIngestBranchesDoesNotPartiallyMaterializeMultiModel(t *testing.T) {
+	dir := t.TempDir()
+	primary := filepath.Join(dir, "primary.engine")
+	if err := os.WriteFile(primary, []byte("primary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	topology := testTopology(EdgeWorkflowBranch{
+		Deployment: DeepStreamDeployment{DeploymentID: "dep"},
+		Sources:    []DeepStreamSource{{CameraKey: "cam1"}},
+		Models: []DeepStreamModel{
+			{DeepStreamInference: DeepStreamInference{ToolKey: "detector", EnginePath: primary}, Task: "detect", Stage: "primary"},
+			{DeepStreamInference: DeepStreamInference{ToolKey: "pose", EnginePath: filepath.Join(dir, "missing.engine")}, Task: "pose", Stage: "secondary"},
+		},
+	})
+	desired := desiredIngestBranches(topology, map[string]ingestCameraBinding{"cam1": {CameraKey: "cam1"}})
+	if _, exists := desired["dep"]; exists {
+		t.Fatalf("multi-model branch must not materialize until every engine is ready: %+v", desired["dep"])
 	}
 }
 

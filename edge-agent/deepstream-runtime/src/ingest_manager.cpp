@@ -244,6 +244,27 @@ struct BranchInference {
   int num_classes{1};
 };
 
+struct BranchModel {
+  std::string tool_key;
+  std::string task{"detect"};
+  std::string stage{"primary"};
+  std::string operate_on;
+  std::string trigger_model;
+  std::vector<std::string> trigger_classes;
+  int activation_ms{5000};
+  int gie_id{};
+  BranchInference inference;
+  GstElement* infer{};
+  GstElement* queue{};
+  GstElement* sink{};
+  GstPad* tee_pad{};
+  std::string generated_config;
+  std::string primary_class_name{"object"};
+  gint64 active_until_us{};
+  gint64 inferred_buffers{};
+  gint64 prev_inferred_buffers{};
+};
+
 struct BranchTracker {
   bool enabled{true};
   std::string ll_lib;
@@ -317,7 +338,8 @@ double distance_to_polygon(const Point& point, const std::vector<Point>& polygon
 }
 
 // WorkflowBranch owns one deployment's private inference chain:
-//   NVMM tee -> queue -> nvstreammux -> nvinfer -> nvtracker -> sink
+//   NVMM tee -> queue -> nvstreammux -> primary nvinfer -> nvtracker
+//            -> zero or more secondary nvinfer elements -> sink
 // The mux is per branch, not shared, because batch size and push timeout are
 // per-Workflow properties: sharing one mux would couple an idle Workflow's
 // batching to a busy one's, which is exactly the cross-Workflow interference
@@ -333,6 +355,7 @@ struct WorkflowBranch {
 
   bool has_inference{false};
   BranchInference inference;
+  std::vector<BranchModel> models;
   BranchTracker tracker;
   int mux_width{1280};
   int mux_height{720};
@@ -367,6 +390,8 @@ struct WorkflowBranch {
   GstElement* mux{};
   GstElement* infer{};
   GstElement* tracker_el{};
+  GstElement* model_tee{};
+  GstElement* output_queue{};
   GstElement* sink{};
   std::string generated_config;  // file we wrote and must clean up
   bool failed{false};
@@ -388,6 +413,7 @@ struct Manager {
   // independent peer connection.
   std::map<std::string, std::unique_ptr<PreviewSession>> previews;
   guint64 bin_seq{};
+  guint gie_seq{};
   bool shutting_down{};
 };
 
@@ -1899,40 +1925,81 @@ GstPadProbeReturn branch_leg_probe(GstPad*, GstPadProbeInfo* info, gpointer user
 // parameters. Mirrors the v1 runtime's generator so a Workflow behaves
 // identically under either runtime — the migration must not change detection
 // results, only where the frames come from.
-std::string write_infer_config(const WorkflowBranch& branch, int batch_size) {
-  const std::string path = "/tmp/ai-edge-infer-" + branch.runtime_id + ".ini";
+std::string write_infer_config(const WorkflowBranch& branch, BranchModel& model, int batch_size) {
+  const std::string path = "/tmp/ai-edge-infer-" + branch.runtime_id + "-" +
+                           std::to_string(model.gie_id) + ".ini";
   std::ofstream out(path, std::ios::trunc);
   if (!out) return "";
-  std::string parser = branch.inference.parser_lib;
+  std::string parser = model.inference.parser_lib;
   if (parser.empty()) {
     const char* env = std::getenv("DEEPSTREAM_YOLO_PARSER_LIBRARY");
     parser = (env && *env) ? env : "/usr/local/lib/libai_yolo_parser.so";
   }
   out << "[property]\n"
       << "gpu-id=0\n"
-      << "model-engine-file=" << branch.inference.engine_path << "\n"
+      << "model-engine-file=" << model.inference.engine_path << "\n"
       << "batch-size=" << batch_size << "\n"
       << "network-mode=2\n"
-      << "num-detected-classes=" << branch.inference.num_classes << "\n"
-      << "network-type=0\ncluster-mode=2\n"
-      // A unique id per deployment keeps NvDsObjectMeta from different
-      // Workflows distinguishable when they run over the same camera.
-      << "gie-unique-id=" << (1 + static_cast<int>(std::hash<std::string>{}(branch.deployment_id) % 1000)) << "\n"
-      << "maintain-aspect-ratio=1\nsymmetric-padding=1\n"
-      << "custom-lib-path=" << parser << "\n"
-      << "parse-bbox-func-name=NvDsInferParseYolo\n"
-      << "[class-attrs-all]\n"
-      << "pre-cluster-threshold=" << branch.inference.confidence << "\n"
-      << "nms-iou-threshold=" << branch.inference.iou << "\n"
-      << "topk=" << branch.inference.max_objects << "\n";
+      << "gie-unique-id=" << model.gie_id << "\n"
+      << "maintain-aspect-ratio=1\nsymmetric-padding=1\n";
+  if (model.task == "pose") {
+    // Phase 2 parses the raw pose tensor metadata. process-mode=1 is full
+    // frame; this must never crop pose input to the pallet detection.
+    out << "network-type=100\nprocess-mode=1\noutput-tensor-meta=1\n";
+  } else {
+    out << "num-detected-classes=" << model.inference.num_classes << "\n"
+        << "network-type=0\ncluster-mode=2\n"
+        << "custom-lib-path=" << parser << "\n"
+        << "parse-bbox-func-name=NvDsInferParseYolo\n"
+        << "[class-attrs-all]\n"
+        << "pre-cluster-threshold=" << model.inference.confidence << "\n"
+        << "nms-iou-threshold=" << model.inference.iou << "\n"
+        << "topk=" << model.inference.max_objects << "\n";
+  }
   return out ? path : std::string();
 }
 
-GstPadProbeReturn branch_infer_probe(GstPad*, GstPadProbeInfo* info, gpointer user_data) {
+GstPadProbeReturn model_infer_probe(GstPad*, GstPadProbeInfo* info, gpointer user_data) {
   if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) {
-    __atomic_add_fetch(&static_cast<WorkflowBranch*>(user_data)->inferred_buffers, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&static_cast<BranchModel*>(user_data)->inferred_buffers, 1, __ATOMIC_RELAXED);
   }
   return GST_PAD_PROBE_OK;
+}
+
+bool model_trigger_matches(const BranchModel& model, const NvDsObjectMeta* object) {
+  if (!object) return false;
+  if (model.trigger_classes.empty()) return true;
+  std::string label = object->obj_label;
+  if (label.empty()) label = model.primary_class_name;
+  return std::find(model.trigger_classes.begin(), model.trigger_classes.end(), label) !=
+         model.trigger_classes.end();
+}
+
+// Secondary inference receives the same decoded full frame as primary. It is
+// admitted only while a primary detection keeps the activation window alive;
+// dropping here avoids invoking TensorRT at all while inactive.
+GstPadProbeReturn secondary_gate_probe(GstPad*, GstPadProbeInfo* info, gpointer user_data) {
+  auto& model = *static_cast<BranchModel*>(user_data);
+  if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER)) return GST_PAD_PROBE_OK;
+  GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+  NvDsBatchMeta* batch = gst_buffer_get_nvds_batch_meta(buffer);
+  bool triggered = false;
+  if (batch) {
+    for (NvDsMetaList* frames = batch->frame_meta_list; frames && !triggered; frames = frames->next) {
+      auto* frame = static_cast<NvDsFrameMeta*>(frames->data);
+      for (NvDsMetaList* objects = frame->obj_meta_list; objects; objects = objects->next) {
+        if (model_trigger_matches(model, static_cast<NvDsObjectMeta*>(objects->data))) {
+          triggered = true;
+          break;
+        }
+      }
+    }
+  }
+  const gint64 now = g_get_monotonic_time();
+  if (triggered) {
+    model.active_until_us = now + static_cast<gint64>(std::max(1, model.activation_ms)) * 1000;
+  }
+  return now <= model.active_until_us ? GST_PAD_PROBE_OK : GST_PAD_PROBE_DROP;
 }
 
 // emit_zone_event writes one detection line. The payload is byte-identical in
@@ -2121,14 +2188,41 @@ bool build_inference_chain(Manager& manager, WorkflowBranch& branch, int batch_s
   if (batch_size < 1) batch_size = 1;
   const std::string name = "branch-" + branch.runtime_id;
   branch.mux = gst_element_factory_make("nvstreammux", (name + "-mux").c_str());
-  branch.infer = gst_element_factory_make("nvinfer", (name + "-infer").c_str());
   branch.sink = gst_element_factory_make("fakesink", (name + "-sink").c_str());
+  branch.model_tee = gst_element_factory_make("tee", (name + "-model-tee").c_str());
+  branch.output_queue = gst_element_factory_make("queue", (name + "-output-queue").c_str());
+  if (branch.models.empty() && branch.has_inference) {
+    BranchModel primary;
+    primary.tool_key = "primary";
+    primary.inference = branch.inference;
+    branch.models.push_back(std::move(primary));
+  }
+  for (size_t i = 0; i < branch.models.size(); ++i) {
+    BranchModel& model = branch.models[i];
+    model.gie_id = static_cast<int>(++manager.gie_seq);
+    model.infer = gst_element_factory_make("nvinfer", (name + "-infer-" + std::to_string(i)).c_str());
+    if (i > 0) {
+      model.queue = gst_element_factory_make("queue", (name + "-model-queue-" + std::to_string(i)).c_str());
+      model.sink = gst_element_factory_make("fakesink", (name + "-model-sink-" + std::to_string(i)).c_str());
+      model.primary_class_name = branch.class_name;
+    }
+  }
+  branch.infer = branch.models.empty() ? nullptr : branch.models.front().infer;
   if (branch.tracker.enabled) {
     branch.tracker_el = gst_element_factory_make("nvtracker", (name + "-tracker").c_str());
   }
-  if (!branch.mux || !branch.infer || !branch.sink || (branch.tracker.enabled && !branch.tracker_el)) {
+  bool missing_model_element = false;
+  for (size_t i = 0; i < branch.models.size(); ++i) {
+    missing_model_element = missing_model_element || !branch.models[i].infer ||
+        (i > 0 && (!branch.models[i].queue || !branch.models[i].sink));
+  }
+  if (!branch.mux || !branch.infer || !branch.sink || !branch.model_tee ||
+      !branch.output_queue || missing_model_element || (branch.tracker.enabled && !branch.tracker_el)) {
     log_line("", "missing DeepStream elements for branch " + branch.deployment_id);
-    for (GstElement* e : {branch.mux, branch.infer, branch.tracker_el, branch.sink}) if (e) gst_object_unref(e);
+    for (auto& model : branch.models) {
+      for (GstElement* e : {model.infer, model.queue, model.sink}) if (e) gst_object_unref(e);
+    }
+    for (GstElement* e : {branch.mux, branch.tracker_el, branch.model_tee, branch.output_queue, branch.sink}) if (e) gst_object_unref(e);
     branch.mux = branch.infer = branch.tracker_el = branch.sink = nullptr;
     return false;
   }
@@ -2145,29 +2239,31 @@ bool build_inference_chain(Manager& manager, WorkflowBranch& branch, int batch_s
                "batched-push-timeout", branch.batched_push_timeout_us,
                nullptr);
 
-  std::string config = branch.inference.config_path;
-  if (config.empty()) {
+  for (auto& model : branch.models) {
+    std::string config = model.inference.config_path;
+    if (config.empty()) {
     // Engines are built ahead of time by the Agent and referenced here. If the
     // engine is missing, nvinfer would silently fall back to building one from
     // the model files — and it does that synchronously on this thread, which
     // means minutes with the main loop blocked and EVERY camera and Workflow
     // on this Edge frozen. Fail the one branch instead; the supervisor owns
     // engine preparation and will re-issue add_branch once it is ready.
-    std::ifstream engine(branch.inference.engine_path, std::ios::binary);
+    std::ifstream engine(model.inference.engine_path, std::ios::binary);
     if (!engine) {
       log_line("", "branch " + branch.deployment_id +
                        " has no prebuilt TensorRT engine — refusing to build one inline");
       return false;
     }
-    config = write_infer_config(branch, batch_size);
+    config = write_infer_config(branch, model, batch_size);
     if (config.empty()) {
       log_line("", "could not write nvinfer config for branch " + branch.deployment_id);
       return false;
     }
-    branch.generated_config = config;
+      model.generated_config = config;
+    }
+    g_object_set(model.infer, "config-file-path", config.c_str(),
+                 "batch-size", static_cast<guint>(batch_size), nullptr);
   }
-  g_object_set(branch.infer, "config-file-path", config.c_str(),
-               "batch-size", static_cast<guint>(batch_size), nullptr);
 
   if (branch.tracker_el) {
     std::string lib = branch.tracker.ll_lib;
@@ -2188,21 +2284,50 @@ bool build_inference_chain(Manager& manager, WorkflowBranch& branch, int batch_s
                  nullptr);
   }
   g_object_set(branch.sink, "sync", FALSE, "async", FALSE, nullptr);
+  g_object_set(branch.output_queue, "max-size-buffers", 2, "max-size-bytes", 0,
+               "max-size-time", static_cast<guint64>(0), "leaky", 2, nullptr);
+  for (size_t i = 1; i < branch.models.size(); ++i) {
+    auto& model = branch.models[i];
+    g_object_set(model.queue, "max-size-buffers", 1, "max-size-bytes", 0,
+                 "max-size-time", static_cast<guint64>(0), "leaky", 2, nullptr);
+    g_object_set(model.sink, "sync", FALSE, "async", FALSE, nullptr);
+  }
 
-  gst_bin_add_many(GST_BIN(manager.pipeline), branch.mux, branch.infer, branch.sink, nullptr);
+  gst_bin_add_many(GST_BIN(manager.pipeline), branch.mux, branch.model_tee,
+                   branch.output_queue, branch.sink, nullptr);
+  gst_bin_add(GST_BIN(manager.pipeline), branch.models.front().infer);
+  for (size_t i = 1; i < branch.models.size(); ++i) {
+    auto& model = branch.models[i];
+    gst_bin_add_many(GST_BIN(manager.pipeline), model.queue, model.infer, model.sink, nullptr);
+  }
   if (branch.tracker_el) gst_bin_add(GST_BIN(manager.pipeline), branch.tracker_el);
-  const gboolean linked =
-      branch.tracker_el
-          ? gst_element_link_many(branch.mux, branch.infer, branch.tracker_el, branch.sink, nullptr)
-          : gst_element_link_many(branch.mux, branch.infer, branch.sink, nullptr);
+  gboolean linked = gst_element_link(branch.mux, branch.models.front().infer);
+  GstElement* tail = branch.models.front().infer;
+  if (linked && branch.tracker_el) {
+    linked = gst_element_link(tail, branch.tracker_el);
+    tail = branch.tracker_el;
+  }
+  if (linked) linked = gst_element_link(tail, branch.model_tee);
+  if (linked) linked = gst_element_link_many(branch.model_tee, branch.output_queue, branch.sink, nullptr);
+  for (size_t i = 1; linked && i < branch.models.size(); ++i) {
+    auto& model = branch.models[i];
+    linked = gst_element_link_many(branch.model_tee, model.queue, model.infer, model.sink, nullptr);
+    if (linked) {
+      GstPad* gate = gst_element_get_static_pad(model.queue, "sink");
+      gst_pad_add_probe(gate, GST_PAD_PROBE_TYPE_BUFFER, secondary_gate_probe, &model, nullptr);
+      gst_object_unref(gate);
+    }
+  }
   if (!linked) {
     log_line("", "failed to link inference chain for branch " + branch.deployment_id);
     return false;
   }
 
-  GstPad* infer_src = gst_element_get_static_pad(branch.infer, "src");
-  gst_pad_add_probe(infer_src, GST_PAD_PROBE_TYPE_BUFFER, branch_infer_probe, &branch, nullptr);
-  gst_object_unref(infer_src);
+  for (auto& model : branch.models) {
+    GstPad* infer_src = gst_element_get_static_pad(model.infer, "src");
+    gst_pad_add_probe(infer_src, GST_PAD_PROBE_TYPE_BUFFER, model_infer_probe, &model, nullptr);
+    gst_object_unref(infer_src);
+  }
 
   // Zones are evaluated after the tracker so object_id is a stable track id
   // rather than a per-frame detection index — an entry must be attributable to
@@ -2212,8 +2337,15 @@ bool build_inference_chain(Manager& manager, WorkflowBranch& branch, int batch_s
   gst_pad_add_probe(zone_src, GST_PAD_PROBE_TYPE_BUFFER, branch_zone_probe, &branch, nullptr);
   gst_object_unref(zone_src);
 
-  for (GstElement* e : {branch.mux, branch.infer, branch.tracker_el, branch.sink}) {
+  for (GstElement* e : {branch.mux, branch.tracker_el, branch.model_tee,
+                        branch.output_queue, branch.sink}) {
     if (e) gst_element_sync_state_with_parent(e);
+  }
+  for (size_t i = 0; i < branch.models.size(); ++i) {
+    auto& model = branch.models[i];
+    for (GstElement* e : {model.queue, model.infer, model.sink}) {
+      if (e) gst_element_sync_state_with_parent(e);
+    }
   }
   log_line("", "inference chain ready for branch " + branch.deployment_id +
                    " (batch=" + std::to_string(batch_size) + ")");
@@ -2221,16 +2353,26 @@ bool build_inference_chain(Manager& manager, WorkflowBranch& branch, int batch_s
 }
 
 void teardown_inference_chain(Manager& manager, WorkflowBranch& branch) {
-  for (GstElement* e : {branch.mux, branch.infer, branch.tracker_el, branch.sink}) {
+  for (auto& model : branch.models) {
+    for (GstElement* e : {model.queue, model.infer, model.sink}) {
+      if (!e) continue;
+      gst_element_set_state(e, GST_STATE_NULL);
+      gst_bin_remove(GST_BIN(manager.pipeline), e);
+    }
+    model.queue = model.infer = model.sink = nullptr;
+    if (!model.generated_config.empty()) {
+      std::remove(model.generated_config.c_str());
+      model.generated_config.clear();
+    }
+  }
+  for (GstElement* e : {branch.mux, branch.tracker_el, branch.model_tee,
+                        branch.output_queue, branch.sink}) {
     if (!e) continue;
     gst_element_set_state(e, GST_STATE_NULL);
     gst_bin_remove(GST_BIN(manager.pipeline), e);
   }
-  branch.mux = branch.infer = branch.tracker_el = branch.sink = nullptr;
-  if (!branch.generated_config.empty()) {
-    std::remove(branch.generated_config.c_str());
-    branch.generated_config.clear();
-  }
+  branch.mux = branch.infer = branch.tracker_el = branch.model_tee =
+      branch.output_queue = branch.sink = nullptr;
 }
 
 // attach_branch_leg links one branch onto a camera's decoded NVMM tee,
@@ -2463,7 +2605,9 @@ gboolean stall_tick(gpointer user_data) {
 // this branch's leaky queue is dropping, and only this branch is affected.
 void emit_branch_stats(WorkflowBranch& branch, double elapsed) {
   if (!branch.has_inference) return;
-  const gint64 inferred = __atomic_load_n(&branch.inferred_buffers, __ATOMIC_RELAXED);
+  const gint64 inferred = branch.models.empty()
+      ? __atomic_load_n(&branch.inferred_buffers, __ATOMIC_RELAXED)
+      : __atomic_load_n(&branch.models.front().inferred_buffers, __ATOMIC_RELAXED);
   double infer_fps = 0;
   if (elapsed > 0) infer_fps = (inferred - branch.prev_inferred_buffers) / elapsed;
   branch.prev_inferred_buffers = inferred;
@@ -2531,7 +2675,8 @@ CameraSource* source_for_message(Manager& manager, GstMessage* message) {
 WorkflowBranch* branch_for_message(Manager& manager, GstMessage* message) {
   for (GstObject* obj = GST_MESSAGE_SRC(message); obj; obj = GST_OBJECT_PARENT(obj)) {
     for (auto& [deployment_id, branch] : manager.branches) {
-      for (GstElement* e : {branch.mux, branch.infer, branch.tracker_el, branch.sink}) {
+      for (GstElement* e : {branch.mux, branch.infer, branch.tracker_el, branch.model_tee,
+                            branch.output_queue, branch.sink}) {
         if (e && GST_OBJECT(e) == obj) return &branch;
       }
       for (auto& [camera_key, leg] : branch.legs) {
@@ -2542,6 +2687,37 @@ WorkflowBranch* branch_for_message(Manager& manager, GstMessage* message) {
     }
   }
   return nullptr;
+}
+
+BranchModel* secondary_for_message(Manager& manager, GstMessage* message,
+                                   WorkflowBranch** owner) {
+  for (GstObject* obj = GST_MESSAGE_SRC(message); obj; obj = GST_OBJECT_PARENT(obj)) {
+    for (auto& [deployment_id, branch] : manager.branches) {
+      for (size_t i = 1; i < branch.models.size(); ++i) {
+        auto& model = branch.models[i];
+        for (GstElement* e : {model.queue, model.infer, model.sink}) {
+          if (e && GST_OBJECT(e) == obj) {
+            *owner = &branch;
+            return &model;
+          }
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
+void fail_secondary(Manager& manager, WorkflowBranch& branch, BranchModel& model,
+                    const std::string& reason) {
+  log_line("", "secondary model " + model.tool_key + " in branch " +
+                   branch.deployment_id + " failed: " + reason);
+  if (branch.model_tee && model.queue) gst_element_unlink(branch.model_tee, model.queue);
+  for (GstElement* e : {model.queue, model.infer, model.sink}) {
+    if (!e) continue;
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_bin_remove(GST_BIN(manager.pipeline), e);
+  }
+  model.queue = model.infer = model.sink = nullptr;
 }
 
 // evidence_owner_for_message attributes an error (e.g. disk full, a muxer
@@ -2613,14 +2789,18 @@ gboolean bus_message(GstBus*, GstMessage* message, gpointer user_data) {
         // One camera's failure must never take down the process — contain it
         // to that source bin and let backoff bring it back.
         schedule_reconnect(manager, *source, text);
-      } else if (WorkflowBranch* branch = branch_for_message(manager, message)) {
+      } else {
+        WorkflowBranch* owner = nullptr;
+        if (BranchModel* secondary = secondary_for_message(manager, message, &owner)) {
+          fail_secondary(manager, *owner, *secondary, text);
+        } else if (WorkflowBranch* branch = branch_for_message(manager, message)) {
         // One Workflow's failure must never take down another's, or ingest.
-        fail_branch(manager, *branch, text);
-      } else if (CameraSource* evidence_source = evidence_owner_for_message(manager, message)) {
+          fail_branch(manager, *branch, text);
+        } else if (CameraSource* evidence_source = evidence_owner_for_message(manager, message)) {
         // Evidence is best-effort buffering — a disk error there must never
         // touch ingest, decode, or any Workflow branch on the camera.
-        fail_evidence(manager, *evidence_source, text);
-      } else {
+          fail_evidence(manager, *evidence_source, text);
+        } else {
         // Unattributable almost always means "from something we already tore
         // down": schedule_reconnect nulls source.bin before the dying
         // rtspsrc's own error reaches the bus, so the late message matches no
@@ -2628,7 +2808,8 @@ gboolean bus_message(GstBus*, GstMessage* message, gpointer user_data) {
         // process — every other camera included — for one camera's ordinary
         // reconnect. Recovery is already owned by the reconnect and stall
         // paths, so log it and keep running.
-        log_line("", "unattributed pipeline error (likely from a torn-down element): " + text);
+          log_line("", "unattributed pipeline error (likely from a torn-down element): " + text);
+        }
       }
       break;
     }
@@ -2788,13 +2969,7 @@ void handle_add_branch(Manager& manager, JsonObject* obj) {
   }
   branch.runtime_id = candidate_key;
 
-  // Inference is optional: a deployment with no model still gets its legs and
-  // its isolation, it just terminates them locally. That keeps logic-only and
-  // ingest-only deployments working, and keeps the socket-count tests free of
-  // any model dependency.
-  if (json_object_has_member(obj, "inference")) {
-    JsonObject* inf = json_object_get_object_member(obj, "inference");
-    BranchInference& cfg = branch.inference;
+  auto parse_inference = [](JsonObject* inf, BranchInference& cfg) {
     if (json_object_has_member(inf, "config_path")) cfg.config_path = json_object_get_string_member(inf, "config_path");
     if (json_object_has_member(inf, "engine_path")) cfg.engine_path = json_object_get_string_member(inf, "engine_path");
     if (json_object_has_member(inf, "parser_lib")) cfg.parser_lib = json_object_get_string_member(inf, "parser_lib");
@@ -2802,7 +2977,51 @@ void handle_add_branch(Manager& manager, JsonObject* obj) {
     if (json_object_has_member(inf, "iou")) cfg.iou = json_object_get_double_member(inf, "iou");
     if (json_object_has_member(inf, "max_objects")) cfg.max_objects = static_cast<int>(json_object_get_int_member(inf, "max_objects"));
     if (json_object_has_member(inf, "num_classes")) cfg.num_classes = static_cast<int>(json_object_get_int_member(inf, "num_classes"));
-    branch.has_inference = !cfg.config_path.empty() || !cfg.engine_path.empty();
+  };
+
+  if (json_object_has_member(obj, "models")) {
+    JsonArray* models = json_object_get_array_member(obj, "models");
+    for (guint i = 0; i < json_array_get_length(models); ++i) {
+      JsonObject* item = json_array_get_object_element(models, i);
+      if (!item || !json_object_has_member(item, "inference")) continue;
+      BranchModel model;
+      if (json_object_has_member(item, "tool_key")) model.tool_key = json_object_get_string_member(item, "tool_key");
+      if (json_object_has_member(item, "task")) model.task = json_object_get_string_member(item, "task");
+      if (json_object_has_member(item, "stage")) model.stage = json_object_get_string_member(item, "stage");
+      if (json_object_has_member(item, "operate_on")) model.operate_on = json_object_get_string_member(item, "operate_on");
+      if (json_object_has_member(item, "trigger_model")) model.trigger_model = json_object_get_string_member(item, "trigger_model");
+      if (json_object_has_member(item, "activation_ms")) model.activation_ms = static_cast<int>(json_object_get_int_member(item, "activation_ms"));
+      if (json_object_has_member(item, "trigger_classes")) {
+        JsonArray* classes = json_object_get_array_member(item, "trigger_classes");
+        for (guint c = 0; c < json_array_get_length(classes); ++c) {
+          model.trigger_classes.emplace_back(json_array_get_string_element(classes, c));
+        }
+      }
+      parse_inference(json_object_get_object_member(item, "inference"), model.inference);
+      if (!model.inference.config_path.empty() || !model.inference.engine_path.empty()) {
+        branch.models.push_back(std::move(model));
+      }
+    }
+    branch.has_inference = !branch.models.empty();
+    int primary_count = 0;
+    for (const auto& model : branch.models) if (model.stage == "primary") primary_count++;
+    if (branch.models.size() > 4 || (!branch.models.empty() &&
+        (primary_count != 1 || branch.models.front().stage != "primary"))) {
+      log_line("", "add_branch rejected: models must contain 1-4 ordered models with exactly one primary first");
+      manager.branches.erase(candidate_key);
+      return;
+    }
+  }
+
+  // Inference is optional: a deployment with no model still gets its legs and
+  // its isolation, it just terminates them locally. That keeps logic-only and
+  // ingest-only deployments working, and keeps the socket-count tests free of
+  // any model dependency.
+  if (json_object_has_member(obj, "inference")) {
+    JsonObject* inf = json_object_get_object_member(obj, "inference");
+    BranchInference& cfg = branch.inference;
+    parse_inference(inf, cfg);
+    if (branch.models.empty()) branch.has_inference = !cfg.config_path.empty() || !cfg.engine_path.empty();
   }
   if (json_object_has_member(obj, "tracker")) {
     JsonObject* trk = json_object_get_object_member(obj, "tracker");
