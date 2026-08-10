@@ -853,3 +853,53 @@ func TestWaitForBranchRejectsStaleAttachedStatus(t *testing.T) {
 		t.Fatalf("WaitForBranch rejected matching replacement: %v", err)
 	}
 }
+
+func TestPreviewStatusRoutesOnlyToOwningSession(t *testing.T) {
+	wanted := make(chan ingestStatusLine, 1)
+	other := make(chan ingestStatusLine, 1)
+	manager := &IngestManager{preview: map[string]chan ingestStatusLine{
+		"session-a": wanted,
+		"session-b": other,
+	}}
+	manager.applyStatus(ingestStatusLine{Type: "preview_offer", SessionID: "session-a", SDP: "v=0"})
+	select {
+	case got := <-wanted:
+		if got.SDP != "v=0" {
+			t.Fatalf("SDP = %q", got.SDP)
+		}
+	default:
+		t.Fatal("preview offer was not routed")
+	}
+	select {
+	case <-other:
+		t.Fatal("preview signal leaked into another session")
+	default:
+	}
+}
+
+func TestStartAndStopPreviewQueuesNativeControls(t *testing.T) {
+	manager := &IngestManager{
+		up: true, preview: map[string]chan ingestStatusLine{}, previewCameras: map[string]int{},
+		previewSessionCamera: map[string]string{}, controls: make(chan ingestControlOp, 2),
+		statuses: map[string]IngestCameraStatus{"cam-1": {CameraKey: "cam-1", State: "streaming", Codec: "h264"}},
+		loadConfig: func() *Config {
+			return &Config{FileConfig: FileConfig{Cameras: []CameraConfig{{Key: "cam-1", RtspURL: "rtsp://camera/stream"}}}}
+		},
+	}
+	ctx := context.Background()
+	if _, err := manager.StartPreview(ctx, "session-a", "cam-1"); err != nil {
+		t.Fatalf("StartPreview: %v", err)
+	}
+	start := <-manager.controls
+	if start.Op != "start_preview" || start.SessionID != "session-a" || start.CameraKey != "cam-1" {
+		t.Fatalf("unexpected start control: %+v", start)
+	}
+	manager.StopPreview(ctx, "session-a")
+	stop := <-manager.controls
+	if stop.Op != "stop_preview" || stop.SessionID != "session-a" {
+		t.Fatalf("unexpected stop control: %+v", stop)
+	}
+	if _, exists := manager.preview["session-a"]; exists {
+		t.Fatal("stopped preview remained registered")
+	}
+}

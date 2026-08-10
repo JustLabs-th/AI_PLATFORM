@@ -116,11 +116,112 @@ func NewLivePreviewHandler(
 	// raw chi route rather than huma-JSON — same rationale as
 	// media_handler.go's streamImage.
 	router.Get("/v1/projects/{project_key}/live-sessions/{id}/frame", h.getFrame)
+	router.Get("/v1/projects/{project_key}/live-sessions/{id}/signals", h.getBrowserSignals)
+	router.Post("/v1/projects/{project_key}/live-sessions/{id}/signals", h.postBrowserSignal)
 
 	// Edge-facing: per-device bearer token, raw chi.
 	router.Get("/v1/edge/live-sessions", h.pollLiveSessions)
 	router.Post("/v1/edge/live-sessions/{id}/state", h.postState)
 	router.Post("/v1/edge/live-sessions/{id}/frames", h.postFrame)
+	router.Get("/v1/edge/live-sessions/{id}/signals", h.getEdgeSignals)
+	router.Post("/v1/edge/live-sessions/{id}/signals", h.postEdgeSignal)
+}
+
+func decodeLiveSignal(w http.ResponseWriter, r *http.Request) (domain.LiveSignal, bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, 300<<10)
+	var signal domain.LiveSignal
+	if err := json.NewDecoder(r.Body).Decode(&signal); err != nil {
+		jsonError(w, "invalid signaling message", http.StatusBadRequest)
+		return domain.LiveSignal{}, false
+	}
+	return signal, true
+}
+
+func writeSignals(w http.ResponseWriter, signals []domain.LiveSignal, session *domain.LiveSession) {
+	status := ""
+	if session != nil {
+		status = session.Status
+	}
+	jsonOK(w, map[string]any{"data": map[string]any{"signals": signals, "status": status}})
+}
+
+func (h *LivePreviewHandler) browserProject(w http.ResponseWriter, r *http.Request) (*domain.Project, bool) {
+	claims := middleware.ClaimsFrom(r.Context())
+	if claims == nil {
+		jsonError(w, "unauthorized", http.StatusUnauthorized)
+		return nil, false
+	}
+	caller := projectuc.Caller{UserID: claims.UserID, IsAdmin: claims.IsAdmin}
+	p, err := h.projectUC.GetByKey(r.Context(), chi.URLParam(r, "project_key"), caller)
+	if err != nil {
+		jsonError(w, "project not found", http.StatusNotFound)
+		return nil, false
+	}
+	if err := h.projectUC.Authorize(r.Context(), p.ID, caller, domain.ProjectActionRead); err != nil {
+		jsonError(w, "access denied", http.StatusForbidden)
+		return nil, false
+	}
+	return p, true
+}
+
+func (h *LivePreviewHandler) getBrowserSignals(w http.ResponseWriter, r *http.Request) {
+	p, ok := h.browserProject(w, r)
+	if !ok {
+		return
+	}
+	after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
+	signals, session, err := h.uc.PollBrowserSignals(r.Context(), chi.URLParam(r, "id"), p.ID, after)
+	if err != nil {
+		jsonError(w, "live session error", livePreviewErrStatus(err))
+		return
+	}
+	writeSignals(w, signals, session)
+}
+
+func (h *LivePreviewHandler) postBrowserSignal(w http.ResponseWriter, r *http.Request) {
+	p, ok := h.browserProject(w, r)
+	if !ok {
+		return
+	}
+	signal, ok := decodeLiveSignal(w, r)
+	if !ok {
+		return
+	}
+	if err := h.uc.PushBrowserSignal(r.Context(), chi.URLParam(r, "id"), p.ID, signal); err != nil {
+		jsonError(w, "failed to relay signal", livePreviewErrStatus(err))
+		return
+	}
+	jsonOK(w, map[string]any{"data": map[string]bool{"accepted": true}})
+}
+
+func (h *LivePreviewHandler) getEdgeSignals(w http.ResponseWriter, r *http.Request) {
+	edge, ok := h.authenticateEdge(w, r)
+	if !ok {
+		return
+	}
+	after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
+	signals, session, err := h.uc.PollEdgeSignals(r.Context(), chi.URLParam(r, "id"), edge.ID, after)
+	if err != nil {
+		jsonError(w, "live session error", livePreviewErrStatus(err))
+		return
+	}
+	writeSignals(w, signals, session)
+}
+
+func (h *LivePreviewHandler) postEdgeSignal(w http.ResponseWriter, r *http.Request) {
+	edge, ok := h.authenticateEdge(w, r)
+	if !ok {
+		return
+	}
+	signal, ok := decodeLiveSignal(w, r)
+	if !ok {
+		return
+	}
+	if err := h.uc.PushEdgeSignal(r.Context(), chi.URLParam(r, "id"), edge.ID, signal); err != nil {
+		jsonError(w, "failed to relay signal", livePreviewErrStatus(err))
+		return
+	}
+	jsonOK(w, map[string]any{"data": map[string]bool{"accepted": true}})
 }
 
 func (h *LivePreviewHandler) createLiveSession(ctx context.Context, input *CreateLiveSessionInput) (*LiveSessionAcceptedOutput, error) {
@@ -401,6 +502,8 @@ func livePreviewErrStatus(err error) int {
 	case errors.Is(err, livepreviewuc.ErrFrameTooLarge):
 		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, livepreviewuc.ErrBadContentType):
+		return http.StatusBadRequest
+	case errors.Is(err, livepreviewuc.ErrBadSignal):
 		return http.StatusBadRequest
 	default:
 		return http.StatusInternalServerError

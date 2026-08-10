@@ -18,6 +18,7 @@ type fakeHub struct {
 	sessions map[string]*domain.LiveSession
 	frames   map[string]*domain.LiveFrame
 	byCamera map[string]string
+	signals  map[string]map[string][]domain.LiveSignal
 }
 
 func newFakeHub() *fakeHub {
@@ -25,6 +26,7 @@ func newFakeHub() *fakeHub {
 		sessions: map[string]*domain.LiveSession{},
 		frames:   map[string]*domain.LiveFrame{},
 		byCamera: map[string]string{},
+		signals:  map[string]map[string][]domain.LiveSignal{},
 	}
 }
 
@@ -114,6 +116,32 @@ func (f *fakeHub) SubscribeFrame(string) chan struct{}    { return make(chan str
 func (f *fakeHub) UnsubscribeFrame(string, chan struct{}) {}
 func (f *fakeHub) SubscribeEdge(string) chan struct{}     { return make(chan struct{}) }
 func (f *fakeHub) UnsubscribeEdge(string, chan struct{})  {}
+func (f *fakeHub) PushSignal(id, target string, signal domain.LiveSignal) (domain.LiveSignal, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.sessions[id]; !ok {
+		return domain.LiveSignal{}, errors.New("not found")
+	}
+	if f.signals[id] == nil {
+		f.signals[id] = map[string][]domain.LiveSignal{}
+	}
+	signal.Sequence = uint64(len(f.signals[id][target]) + 1)
+	f.signals[id][target] = append(f.signals[id][target], signal)
+	return signal, nil
+}
+func (f *fakeHub) GetSignalsAfter(id, target string, after uint64) ([]domain.LiveSignal, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []domain.LiveSignal
+	for _, signal := range f.signals[id][target] {
+		if signal.Sequence > after {
+			out = append(out, signal)
+		}
+	}
+	return out, nil
+}
+func (f *fakeHub) SubscribeSignal(string, string) chan struct{}    { return make(chan struct{}) }
+func (f *fakeHub) UnsubscribeSignal(string, string, chan struct{}) {}
 
 var testCamera = &domain.Camera{ID: "camera-1", EdgeID: "edge-1", CameraKey: "cam1", Enabled: true}
 
@@ -322,5 +350,28 @@ func TestSetEdgeState_RejectsWrongEdge(t *testing.T) {
 	err = uc.SetEdgeState(context.Background(), s.ID, "wrong-edge", domain.LiveSessionStatusActive, nil, nil)
 	if !errors.Is(err, ErrForbidden) {
 		t.Fatalf("expected ErrForbidden, got %v", err)
+	}
+}
+
+func TestWebRTCSignalsValidateOwnershipKindAndDirection(t *testing.T) {
+	now := time.Now()
+	h := newFakeHub()
+	uc := newTestUseCase(h, now)
+	session, err := uc.Create(context.Background(), testCamera, "project-1", "user-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := uc.PushEdgeSignal(context.Background(), session.ID, "wrong-edge", domain.LiveSignal{Kind: domain.LiveSignalOffer, SDP: "offer"}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("expected forbidden, got %v", err)
+	}
+	if err := uc.PushBrowserSignal(context.Background(), session.ID, "project-1", domain.LiveSignal{Kind: domain.LiveSignalOffer, SDP: "offer"}); !errors.Is(err, ErrBadSignal) {
+		t.Fatalf("expected bad browser signal, got %v", err)
+	}
+	if err := uc.PushEdgeSignal(context.Background(), session.ID, "edge-1", domain.LiveSignal{Kind: domain.LiveSignalOffer, SDP: "offer"}); err != nil {
+		t.Fatal(err)
+	}
+	signals, _, err := uc.PollBrowserSignals(context.Background(), session.ID, "project-1", 0)
+	if err != nil || len(signals) != 1 || signals[0].Kind != domain.LiveSignalOffer {
+		t.Fatalf("unexpected browser signals: %v err=%v", signals, err)
 	}
 }

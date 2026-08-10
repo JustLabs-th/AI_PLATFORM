@@ -606,21 +606,25 @@ sets `EDGE_TLS_INSECURE=true`. Rotate the gateway certificate to include
   rtph264pay → capsfilter → webrtcbin`. Verified 4 concurrent viewers on one camera with the
   upstream session count unmoved at 1.)
 - [x] Use H.264 passthrough when browser-compatible and Jetson hardware encoding otherwise.
-- [ ] Keep signaling/auth through Backend while media goes Edge to Frontend. (native control
-  protocol is in place; the Agent, Backend, and Frontend legs are not.)
-- [ ] Add client limits, idle timeout, leaky queues, and preview health. (leaky queues done;
-  limits and timeouts belong to the Agent/Backend legs.)
+- [x] Keep signaling/auth through Backend while media goes Edge to Frontend. (authenticated,
+  bounded long-poll relays SDP/ICE only; WebRTC media travels directly Edge to browser.)
+- [x] Add client limits, idle timeout, leaky queues, and preview health. (four sessions per Edge
+  by default, configurable with `LIVE_PREVIEW_MAX_SESSIONS_PER_EDGE`; two-minute idle and
+  15-minute hard expiry; native `preview_state` drives active/failed/closed session health.)
 
 Exit criteria: multiple viewers do not add upstream RTSP connections and LAN glass-to-glass latency remains within 100-300 ms under nominal load.
-**Half met.** The connection-count half is verified on-device by `tools/verify_webrtc_preview.sh`.
-Latency cannot be measured until a real browser is in the loop, so it stays open until the
-Frontend leg lands.
+**Implementation complete on 2026-08-10.** The connection-count half is verified on-device by
+`tools/verify_webrtc_preview.sh`. Agent, Backend signaling relay, and browser
+`RTCPeerConnection` are wired and host regression/build gates pass. The remaining Phase 5 gate
+is an on-device real-browser latency measurement; the 100-300 ms target is not claimed until
+that measurement passes.
 
-### Status: native complete, three subsystems remaining
+### Status: end-to-end implementation complete; device/browser latency gate remaining
 
-`ai-edge-ingest-manager` speaks the full signalling protocol and delivers decodable media. Still
-to do: the Agent's `live_preview.go` (still the last ffmpeg caller in the tree), the Backend's
-signalling relay, and the Frontend's `RTCPeerConnection` player.
+`ai-edge-ingest-manager` speaks the full signalling protocol and delivers decodable media. The
+Agent now bridges that protocol, Backend holds bounded per-session signaling queues with project/
+Edge ownership checks, and both camera preview surfaces use the browser's `RTCPeerConnection`.
+The legacy FFmpeg/JPEG path remains only as the feature-flag rollback implementation for v1.
 
 Control ops added (stdin): `start_preview`, `preview_answer`, `preview_ice`, `stop_preview`.
 Status lines added (stdout): `preview_offer`, `preview_ice`, `preview_state`.

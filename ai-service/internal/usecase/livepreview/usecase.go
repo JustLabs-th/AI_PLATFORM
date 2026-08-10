@@ -21,6 +21,7 @@ var (
 	ErrAlreadyActive  = errors.New("camera already has an active live session, or edge is at its session limit")
 	ErrFrameTooLarge  = errors.New("frame exceeds max allowed size")
 	ErrBadContentType = errors.New("frame must be image/jpeg")
+	ErrBadSignal      = errors.New("invalid WebRTC signaling message")
 )
 
 // hub is the minimal interface this usecase depends on (satisfied by
@@ -38,6 +39,94 @@ type hub interface {
 	UnsubscribeFrame(id string, ch chan struct{})
 	SubscribeEdge(edgeID string) chan struct{}
 	UnsubscribeEdge(edgeID string, ch chan struct{})
+	PushSignal(id, target string, signal domain.LiveSignal) (domain.LiveSignal, error)
+	GetSignalsAfter(id, target string, after uint64) ([]domain.LiveSignal, error)
+	SubscribeSignal(id, target string) chan struct{}
+	UnsubscribeSignal(id, target string, ch chan struct{})
+}
+
+func validateSignal(signal domain.LiveSignal, allowedKind string) error {
+	if signal.Kind != allowedKind && signal.Kind != domain.LiveSignalICE {
+		return ErrBadSignal
+	}
+	if signal.Kind == allowedKind && signal.SDP == "" {
+		return ErrBadSignal
+	}
+	if len(signal.SDP) > 256<<10 || len(signal.Candidate) > 16<<10 {
+		return ErrBadSignal
+	}
+	return nil
+}
+
+func (uc *UseCase) PushBrowserSignal(ctx context.Context, id, projectID string, signal domain.LiveSignal) error {
+	if _, err := uc.GetForBrowser(ctx, id, projectID); err != nil {
+		return err
+	}
+	if err := validateSignal(signal, domain.LiveSignalAnswer); err != nil {
+		return err
+	}
+	if _, err := uc.hub.PushSignal(id, domain.LiveSignalTargetEdge, signal); err != nil {
+		return err
+	}
+	uc.hub.TouchIdle(id, uc.now().Add(uc.cfg.IdleTimeout))
+	return nil
+}
+
+func (uc *UseCase) PushEdgeSignal(ctx context.Context, id, edgeID string, signal domain.LiveSignal) error {
+	if _, err := uc.getOwnedByEdge(id, edgeID); err != nil {
+		return err
+	}
+	if err := validateSignal(signal, domain.LiveSignalOffer); err != nil {
+		return err
+	}
+	_, err := uc.hub.PushSignal(id, domain.LiveSignalTargetBrowser, signal)
+	return err
+}
+
+func (uc *UseCase) pollSignals(ctx context.Context, id, target string, after uint64) ([]domain.LiveSignal, *domain.LiveSession, error) {
+	check := func() ([]domain.LiveSignal, *domain.LiveSession, bool, error) {
+		session, ok := uc.hub.GetSession(id)
+		if !ok {
+			return nil, nil, true, ErrNotFound
+		}
+		signals, err := uc.hub.GetSignalsAfter(id, target, after)
+		if err != nil {
+			return nil, session, true, err
+		}
+		if len(signals) > 0 || domain.LiveSessionStatusIsTerminal(session.Status) {
+			return signals, session, true, nil
+		}
+		return nil, session, false, nil
+	}
+	if signals, session, done, err := check(); done {
+		return signals, session, err
+	}
+	ch := uc.hub.SubscribeSignal(id, target)
+	defer uc.hub.UnsubscribeSignal(id, target, ch)
+	timer := time.NewTimer(uc.cfg.LongPollWait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	case <-ch:
+	}
+	signals, session, _, err := check()
+	return signals, session, err
+}
+
+func (uc *UseCase) PollBrowserSignals(ctx context.Context, id, projectID string, after uint64) ([]domain.LiveSignal, *domain.LiveSession, error) {
+	if _, err := uc.GetForBrowser(ctx, id, projectID); err != nil {
+		return nil, nil, err
+	}
+	uc.hub.TouchIdle(id, uc.now().Add(uc.cfg.IdleTimeout))
+	return uc.pollSignals(ctx, id, domain.LiveSignalTargetBrowser, after)
+}
+
+func (uc *UseCase) PollEdgeSignals(ctx context.Context, id, edgeID string, after uint64) ([]domain.LiveSignal, *domain.LiveSession, error) {
+	if _, err := uc.getOwnedByEdge(id, edgeID); err != nil {
+		return nil, nil, err
+	}
+	return uc.pollSignals(ctx, id, domain.LiveSignalTargetEdge, after)
 }
 
 type Config struct {

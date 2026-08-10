@@ -35,6 +35,19 @@ export interface LiveSessionState {
   error_message?: string;
 }
 
+export interface LiveSignal {
+  sequence?: number;
+  kind: 'offer' | 'answer' | 'ice';
+  sdp?: string;
+  candidate?: string;
+  mline?: number;
+}
+
+export interface LiveSignalsResult {
+  signals: LiveSignal[];
+  status: LiveSessionStatus;
+}
+
 export type LiveFrameResult =
   | { kind: 'frame'; blob: Blob; sequence: number }
   | { kind: 'no-frame'; sessionStatus?: LiveSessionStatus };
@@ -78,6 +91,10 @@ export const cameraCaptureApi = {
     request<LiveSessionState>(`${project(projectKey)}/live-sessions/${encodeURIComponent(id)}`),
   stopLiveSession: (projectKey: string, id: string) =>
     request<void>(`${project(projectKey)}/live-sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getLiveSignals: (projectKey: string, id: string, after: number, signal?: AbortSignal) =>
+    request<LiveSignalsResult>(`${project(projectKey)}/live-sessions/${encodeURIComponent(id)}/signals?after=${after}`, { signal }),
+  postLiveSignal: (projectKey: string, id: string, signal: LiveSignal) =>
+    request<{ accepted: boolean }>(`${project(projectKey)}/live-sessions/${encodeURIComponent(id)}/signals`, { method: 'POST', body: signal }),
 
   // The frame endpoint returns raw `image/jpeg` (or 204 with no body) with a
   // custom `X-Frame-Sequence` header — not the `{data: ...}` JSON envelope,

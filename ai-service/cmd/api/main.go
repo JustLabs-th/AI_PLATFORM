@@ -116,7 +116,7 @@ func main() {
 	// Edge-camera live preview (plan.md §7.1): entirely in-memory, no
 	// Postgres table — a backend restart ends every session and the
 	// frontend simply reconnects.
-	livePreviewHub := hub.NewLivePreviewHub(getEnvInt("LIVE_PREVIEW_MAX_SESSIONS_PER_EDGE", 1))
+	livePreviewHub := hub.NewLivePreviewHub(getEnvInt("LIVE_PREVIEW_MAX_SESSIONS_PER_EDGE", 4))
 	go livePreviewHub.RunSweeper(context.Background(), 10*time.Second)
 	livePreviewUC := livepreviewuc.New(livePreviewHub, livepreviewuc.Config{
 		IdleTimeout:    getEnvDuration("LIVE_PREVIEW_IDLE_SECONDS", 120*time.Second),

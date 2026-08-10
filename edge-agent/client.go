@@ -184,6 +184,21 @@ type liveFramePostResponse struct {
 	} `json:"data"`
 }
 
+type LiveSignalDTO struct {
+	Sequence  uint64 `json:"sequence,omitempty"`
+	Kind      string `json:"kind"`
+	SDP       string `json:"sdp,omitempty"`
+	Candidate string `json:"candidate,omitempty"`
+	MLine     int    `json:"mline,omitempty"`
+}
+
+type liveSignalsResponse struct {
+	Data struct {
+		Signals []LiveSignalDTO `json:"signals"`
+		Status  string          `json:"status"`
+	} `json:"data"`
+}
+
 // DeploymentDTO mirrors ai-service's domain.WorkflowDeployment fields the
 // Edge supervisor needs — status/revision to reconcile, config overrides to
 // merge into the version's node configs before running.
@@ -339,6 +354,39 @@ func (c *Client) PostLiveSessionState(cfg *Config, sessionID, status, errorCode,
 		body["error_message"] = errorMessage
 	}
 	return c.post(fmt.Sprintf("/v1/edge/live-sessions/%s/state", sessionID), cfg.APIToken, body, &struct{}{})
+}
+
+func (c *Client) PostLiveSignal(cfg *Config, sessionID string, signal LiveSignalDTO) error {
+	return c.post(fmt.Sprintf("/v1/edge/live-sessions/%s/signals", sessionID), cfg.APIToken, signal, &struct{}{})
+}
+
+func (c *Client) PollLiveSignals(ctx context.Context, cfg *Config, sessionID string, after uint64) ([]LiveSignalDTO, string, error) {
+	path := fmt.Sprintf("/v1/edge/live-sessions/%s/signals?after=%d", sessionID, after)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url(path), nil)
+	if err != nil {
+		return nil, "", err
+	}
+	if cfg.APIToken != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.APIToken)
+	}
+	resp, err := c.pollHTTP.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, "", nil
+		}
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		var errBody map[string]string
+		_ = json.NewDecoder(resp.Body).Decode(&errBody)
+		return nil, "", &HTTPError{StatusCode: resp.StatusCode, Message: errBody["error"]}
+	}
+	var out liveSignalsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, "", err
+	}
+	return out.Data.Signals, out.Data.Status, nil
 }
 
 // PostLiveSessionFrame uploads one JPEG frame for a live-preview session.

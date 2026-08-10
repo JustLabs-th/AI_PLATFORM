@@ -84,6 +84,10 @@ func runLiveSession(parentCtx context.Context, client *Client, session *LiveSess
 	// only a local backstop.
 	ctx, cancel := context.WithTimeout(parentCtx, 20*time.Minute)
 	defer cancel()
+	if cfg.SingleIngestV2 {
+		runWebRTCLiveSession(ctx, client, cfg, session)
+		return
+	}
 
 	if err := client.PostLiveSessionState(cfg, session.ID, "active", "", ""); err != nil {
 		log.Printf("[live-preview] session %s: failed to report active: %v", session.ID, err)
@@ -146,6 +150,127 @@ func runLiveSession(parentCtx context.Context, client *Client, session *LiveSess
 	if ctx.Err() == nil {
 		reportLiveFailure(client, cfg, session.ID, "camera_unreachable", "camera stream ended unexpectedly")
 	}
+}
+
+type liveSignalPollResult struct {
+	signals []LiveSignalDTO
+	status  string
+	err     error
+}
+
+func runWebRTCLiveSession(ctx context.Context, client *Client, cfg *Config, session *LiveSessionDTO) {
+	if gIngestManager == nil {
+		reportLiveFailure(client, cfg, session.ID, "webrtc_failed", "shared ingest runtime is unavailable")
+		return
+	}
+	nativeSignals, err := gIngestManager.StartPreview(ctx, session.ID, session.CameraKey)
+	if err != nil {
+		reportLiveFailure(client, cfg, session.ID, "camera_unreachable", err.Error())
+		return
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		gIngestManager.StopPreview(stopCtx, session.ID)
+	}()
+
+	polls := make(chan liveSignalPollResult, 1)
+	go func() {
+		var after uint64
+		for ctx.Err() == nil {
+			signals, status, err := client.PollLiveSignals(ctx, cfg, session.ID, after)
+			if len(signals) > 0 {
+				after = signals[len(signals)-1].Sequence
+			}
+			select {
+			case polls <- liveSignalPollResult{signals: signals, status: status, err: err}:
+			case <-ctx.Done():
+				return
+			}
+			if status == "failed" || status == "stopped" || status == "expired" {
+				return
+			}
+			if err != nil && !sleepCtx(ctx, time.Second) {
+				return
+			}
+		}
+	}()
+
+	reportedActive := false
+	consecutivePollFailures := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case result := <-polls:
+			if result.err != nil {
+				consecutivePollFailures++
+				if consecutivePollFailures >= 5 {
+					reportLiveFailure(client, cfg, session.ID, "webrtc_failed", "signaling relay is unavailable")
+					return
+				}
+				continue
+			}
+			consecutivePollFailures = 0
+			if result.status == "failed" || result.status == "stopped" || result.status == "expired" {
+				return
+			}
+			for _, signal := range result.signals {
+				switch signal.Kind {
+				case "answer":
+					if err := gIngestManager.SendPreviewAnswer(ctx, session.ID, signal.SDP); err != nil {
+						reportLiveFailure(client, cfg, session.ID, "webrtc_failed", "could not apply browser answer")
+						return
+					}
+				case "ice":
+					if err := gIngestManager.SendPreviewICE(ctx, session.ID, signal.Candidate, signal.MLine); err != nil {
+						return
+					}
+				}
+			}
+		case signal, ok := <-nativeSignals:
+			if !ok {
+				reportLiveFailure(client, cfg, session.ID, "webrtc_failed", "shared ingest preview ended unexpectedly")
+				return
+			}
+			switch signal.Type {
+			case "preview_offer":
+				err = postLiveSignalWithRetry(ctx, client, cfg, session.ID, LiveSignalDTO{Kind: "offer", SDP: signal.SDP})
+			case "preview_ice":
+				err = postLiveSignalWithRetry(ctx, client, cfg, session.ID, LiveSignalDTO{Kind: "ice", Candidate: signal.Candidate, MLine: signal.MLine})
+			case "preview_state":
+				switch signal.State {
+				case "streaming":
+					if !reportedActive {
+						err = client.PostLiveSessionState(cfg, session.ID, "active", "", "")
+						reportedActive = err == nil
+					}
+				case "failed":
+					reportLiveFailure(client, cfg, session.ID, "webrtc_failed", signal.Reason)
+					return
+				case "closed":
+					return
+				}
+			}
+			if err != nil {
+				reportLiveFailure(client, cfg, session.ID, "webrtc_failed", "could not relay native signaling message")
+				return
+			}
+		}
+	}
+}
+
+func postLiveSignalWithRetry(ctx context.Context, client *Client, cfg *Config, sessionID string, signal LiveSignalDTO) error {
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err = client.PostLiveSignal(cfg, sessionID, signal); err == nil {
+			return nil
+		}
+		if attempt < 2 && !sleepCtx(ctx, time.Duration(attempt+1)*250*time.Millisecond) {
+			return ctx.Err()
+		}
+	}
+	return err
 }
 
 // pushLatestFrame sends data on ch, dropping any previously-buffered unsent

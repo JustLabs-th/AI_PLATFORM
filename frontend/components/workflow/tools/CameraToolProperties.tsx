@@ -66,7 +66,7 @@ export const CameraToolProperties: React.FC<ToolPropertyEditorProps> = ({
     return match?.id || '';
   }, [mode, safeConfig.camera_key, camerasList]);
 
-  const { previewState, previewError, frameUrl, startLive, stopLive } = useCameraLivePreview(projectKey);
+  const { previewState, previewError, mediaStream, startLive, stopLive } = useCameraLivePreview(projectKey);
 
   useEffect(() => {
     if (liveCameraId) void startLive(liveCameraId);
@@ -423,9 +423,9 @@ export const CameraToolProperties: React.FC<ToolPropertyEditorProps> = ({
                       // Let a real frame establish the canvas's intrinsic aspect
                       // ratio. It stays at its natural size when space permits and
                       // scales down uniformly on narrower responsive layouts.
-                      width: frameUrl ? 'fit-content' : '100%',
+                      width: mediaStream ? 'fit-content' : '100%',
                       maxWidth: '100%',
-                      aspectRatio: frameUrl ? 'auto' : '16/9',
+                      aspectRatio: mediaStream ? 'auto' : '16/9',
                       bgcolor: '#0f172a',
                       borderRadius: 1,
                       overflow: 'hidden',
@@ -439,11 +439,15 @@ export const CameraToolProperties: React.FC<ToolPropertyEditorProps> = ({
                         decorative dot grid when no frame is available yet
                         (loading, offline, or direct_rtsp mode with nothing
                         to preview) so the canvas is never a blank box. */}
-                    {frameUrl ? (
+                    {mediaStream ? (
                       <Box
-                        component="img"
-                        src={frameUrl}
-                        alt="Live camera frame"
+                        component="video"
+                        ref={(element: HTMLVideoElement | null) => {
+                          if (element && element.srcObject !== mediaStream) element.srcObject = mediaStream;
+                        }}
+                        autoPlay
+                        playsInline
+                        muted
                         sx={{
                           display: 'block',
                           width: 'auto',
@@ -462,7 +466,7 @@ export const CameraToolProperties: React.FC<ToolPropertyEditorProps> = ({
                         }}
                       />
                     )}
-                    {!frameUrl && mode === 'edge_camera' && liveCameraId && previewState !== 'error' && (
+                    {!mediaStream && mode === 'edge_camera' && liveCameraId && previewState !== 'error' && (
                       <Box
                         sx={{
                           position: 'absolute',

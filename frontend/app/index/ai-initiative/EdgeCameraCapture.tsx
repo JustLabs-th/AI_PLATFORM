@@ -27,8 +27,13 @@ export default function EdgeCameraCapture({
   const [captureError, setCaptureError] = useState('');
   const [loadError, setLoadError] = useState('');
   const cancelled = useRef(false);
+	const videoRef = useRef<HTMLVideoElement | null>(null);
 
-  const { previewState, previewError, frameUrl, startLive: startLiveFor, stopLive } = useCameraLivePreview(projectKey);
+  const { previewState, previewError, mediaStream, startLive: startLiveFor, stopLive } = useCameraLivePreview(projectKey);
+
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.srcObject = mediaStream;
+  }, [mediaStream]);
 
   useEffect(() => {
     cancelled.current = false;
@@ -114,11 +119,12 @@ export default function EdgeCameraCapture({
       {previewState === 'error' && previewError && <Alert severity="warning">{previewError}</Alert>}
 
       <Box sx={{ flex: 1, minHeight: 0, bgcolor: '#000', borderRadius: 1.5, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', position: 'relative' }}>
-        {previewState === 'connecting' && !frameUrl && <CircularProgress sx={{ color: '#fff' }} />}
-        {frameUrl && (
-          <Box component="img" src={frameUrl} alt="Live camera preview" sx={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
+        {previewState === 'connecting' && !mediaStream && <CircularProgress sx={{ color: '#fff' }} />}
+        {mediaStream && (
+          <Box component="video" ref={videoRef} autoPlay playsInline muted
+            sx={{ width: '100%', height: '100%', objectFit: 'contain' }} />
         )}
-        {!frameUrl && previewState !== 'connecting' && (
+        {!mediaStream && previewState !== 'connecting' && (
           <Typography color="rgba(255,255,255,.55)">
             {previewState === 'stopped' ? 'Live preview stopped' :
               previewState === 'error' ? 'Live preview unavailable' :

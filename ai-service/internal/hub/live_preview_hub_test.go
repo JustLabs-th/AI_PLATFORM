@@ -256,3 +256,39 @@ func TestConcurrentProducerConsumer(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+func TestSignalsAreSequencedAndIsolatedByDirection(t *testing.T) {
+	h := NewLivePreviewHub(1)
+	if _, err := h.CreateSession(newTestSession("s1", "p1", "e1", "cam-1", time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := h.PushSignal("s1", domain.LiveSignalTargetEdge, domain.LiveSignal{Kind: domain.LiveSignalAnswer, SDP: "answer"})
+	if err != nil || answer.Sequence != 1 {
+		t.Fatalf("push edge signal: sequence=%d err=%v", answer.Sequence, err)
+	}
+	offer, err := h.PushSignal("s1", domain.LiveSignalTargetBrowser, domain.LiveSignal{Kind: domain.LiveSignalOffer, SDP: "offer"})
+	if err != nil || offer.Sequence != 1 {
+		t.Fatalf("push browser signal: sequence=%d err=%v", offer.Sequence, err)
+	}
+	edge, _ := h.GetSignalsAfter("s1", domain.LiveSignalTargetEdge, 0)
+	browser, _ := h.GetSignalsAfter("s1", domain.LiveSignalTargetBrowser, 0)
+	if len(edge) != 1 || edge[0].Kind != domain.LiveSignalAnswer || len(browser) != 1 || browser[0].Kind != domain.LiveSignalOffer {
+		t.Fatalf("signals crossed directions: edge=%v browser=%v", edge, browser)
+	}
+}
+
+func TestSignalsAreBounded(t *testing.T) {
+	h := NewLivePreviewHub(1)
+	if _, err := h.CreateSession(newTestSession("s1", "p1", "e1", "cam-1", time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < maxLiveSignalsPerDirection+10; i++ {
+		if _, err := h.PushSignal("s1", domain.LiveSignalTargetBrowser, domain.LiveSignal{Kind: domain.LiveSignalICE}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signals, err := h.GetSignalsAfter("s1", domain.LiveSignalTargetBrowser, 0)
+	if err != nil || len(signals) != maxLiveSignalsPerDirection || signals[0].Sequence != 11 {
+		t.Fatalf("unexpected bounded queue: len=%d first=%d err=%v", len(signals), signals[0].Sequence, err)
+	}
+}

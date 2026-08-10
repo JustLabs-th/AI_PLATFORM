@@ -116,6 +116,36 @@ func diffIngestCameras(applied, desired map[string]ingestCameraBinding) (adds []
 	return adds, removes
 }
 
+func (m *IngestManager) addPreviewCameras(cfg *Config, desired map[string]ingestCameraBinding) {
+	m.mu.Lock()
+	refs := make(map[string]int, len(m.previewCameras))
+	for key, count := range m.previewCameras {
+		refs[key] = count
+	}
+	m.mu.Unlock()
+	used := map[int]bool{}
+	for _, binding := range desired {
+		used[binding.SourceID] = true
+	}
+	nextID := 0
+	for _, camera := range cfg.Cameras {
+		if refs[camera.Key] <= 0 {
+			continue
+		}
+		if _, exists := desired[camera.Key]; exists {
+			continue
+		}
+		for used[nextID] {
+			nextID++
+		}
+		desired[camera.Key] = ingestCameraBinding{
+			CameraKey: camera.Key, URI: camera.RtspURL, LatencyMS: 200, SourceID: nextID,
+		}
+		used[nextID] = true
+		nextID++
+	}
+}
+
 // ingestInferenceSpec is one deployment's model, as the native side expects
 // it. Either config_path (a ready-made nvinfer config) or engine_path plus the
 // thresholds the manager generates a config from.
@@ -175,6 +205,10 @@ type ingestControlOp struct {
 	Sources      []DeepStreamSource   `json:"sources,omitempty"`
 	ZoneConfig   *ingestZoneConfig    `json:"zone_config,omitempty"`
 	BranchToken  string               `json:"branch_token,omitempty"`
+	SessionID    string               `json:"session_id,omitempty"`
+	SDP          string               `json:"sdp,omitempty"`
+	Candidate    string               `json:"candidate,omitempty"`
+	MLine        int                  `json:"mline,omitempty"`
 	// Evidence recording for this camera, on add_camera only. Empty
 	// EvidenceDir means this camera does not buffer evidence.
 	EvidenceDir      string `json:"evidence_dir,omitempty"`
@@ -366,6 +400,10 @@ type ingestStatusLine struct {
 	// it, because it is transport between the two processes and must not reach
 	// ai-service or user Python.
 	SnapshotPath string `json:"snapshot_path"`
+	SessionID    string `json:"session_id"`
+	SDP          string `json:"sdp"`
+	Candidate    string `json:"candidate"`
+	MLine        int    `json:"mline"`
 }
 
 func parseIngestStatusLine(line []byte) (ingestStatusLine, bool) {
@@ -374,7 +412,8 @@ func parseIngestStatusLine(line []byte) (ingestStatusLine, bool) {
 		return ingestStatusLine{}, false
 	}
 	switch status.Type {
-	case "ready", "ingest_state", "ingest_stats", "branch_state", "branch_stats", "event":
+	case "ready", "ingest_state", "ingest_stats", "branch_state", "branch_stats", "event",
+		"preview_offer", "preview_ice", "preview_state":
 		return status, true
 	}
 	return ingestStatusLine{}, false
@@ -395,9 +434,13 @@ type IngestManager struct {
 	// one native process per deployment, so its stdout was already scoped;
 	// here one process serves the whole Edge and the deployment_id on each
 	// event is what identifies the owner.
-	sinks    map[string]*deepStreamEventSink
-	restarts int
-	up       bool
+	sinks                map[string]*deepStreamEventSink
+	preview              map[string]chan ingestStatusLine
+	previewCameras       map[string]int
+	previewSessionCamera map[string]string
+	controls             chan ingestControlOp
+	restarts             int
+	up                   bool
 }
 
 // RegisterEventSink attaches a deployment's envelope identity and Python logic
@@ -418,6 +461,116 @@ func (m *IngestManager) UnregisterEventSink(deploymentID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.sinks, deploymentID)
+}
+
+func (m *IngestManager) StartPreview(ctx context.Context, sessionID, cameraKey string) (<-chan ingestStatusLine, error) {
+	if sessionID == "" || cameraKey == "" {
+		return nil, fmt.Errorf("preview session_id and camera_key are required")
+	}
+	if lookupCameraURL(m.loadConfig(), cameraKey) == "" {
+		return nil, fmt.Errorf("camera %s is not configured on this Edge", cameraKey)
+	}
+	ch := make(chan ingestStatusLine, 128)
+	m.mu.Lock()
+	if !m.up {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("single-ingest runtime is unavailable")
+	}
+	if m.preview == nil {
+		m.preview = map[string]chan ingestStatusLine{}
+	}
+	if _, exists := m.preview[sessionID]; exists {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("preview session %s already exists", sessionID)
+	}
+	m.preview[sessionID] = ch
+	m.previewCameras[cameraKey]++
+	m.previewSessionCamera[sessionID] = cameraKey
+	m.mu.Unlock()
+	ready := time.NewTimer(15 * time.Second)
+	defer ready.Stop()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		m.mu.Lock()
+		status, ok := m.statuses[cameraKey]
+		m.mu.Unlock()
+		if ok && status.State == "streaming" && status.Codec != "" {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			m.releasePreview(sessionID, cameraKey)
+			return nil, ctx.Err()
+		case <-ready.C:
+			m.releasePreview(sessionID, cameraKey)
+			return nil, fmt.Errorf("camera %s did not become ready for preview", cameraKey)
+		case <-tick.C:
+		}
+	}
+	if err := m.sendControl(ctx, ingestControlOp{Op: "start_preview", SessionID: sessionID, CameraKey: cameraKey}); err != nil {
+		m.releasePreview(sessionID, cameraKey)
+		return nil, err
+	}
+	return ch, nil
+}
+
+func (m *IngestManager) SendPreviewAnswer(ctx context.Context, sessionID, sdp string) error {
+	return m.sendControl(ctx, ingestControlOp{Op: "preview_answer", SessionID: sessionID, SDP: sdp})
+}
+
+func (m *IngestManager) SendPreviewICE(ctx context.Context, sessionID, candidate string, mline int) error {
+	return m.sendControl(ctx, ingestControlOp{Op: "preview_ice", SessionID: sessionID, Candidate: candidate, MLine: mline})
+}
+
+func (m *IngestManager) StopPreview(ctx context.Context, sessionID string) {
+	m.mu.Lock()
+	cameraKey := m.previewSessionCamera[sessionID]
+	m.mu.Unlock()
+	_ = m.sendControl(ctx, ingestControlOp{Op: "stop_preview", SessionID: sessionID})
+	m.releasePreview(sessionID, cameraKey)
+}
+
+func (m *IngestManager) sendControl(ctx context.Context, op ingestControlOp) error {
+	m.mu.Lock()
+	up := m.up
+	m.mu.Unlock()
+	if !up {
+		return fmt.Errorf("single-ingest runtime is unavailable")
+	}
+	select {
+	case m.controls <- op:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *IngestManager) releasePreview(sessionID, cameraKey string) {
+	m.mu.Lock()
+	delete(m.preview, sessionID)
+	delete(m.previewSessionCamera, sessionID)
+	if cameraKey != "" && m.previewCameras[cameraKey] > 0 {
+		m.previewCameras[cameraKey]--
+		if m.previewCameras[cameraKey] == 0 {
+			delete(m.previewCameras, cameraKey)
+		}
+	}
+	m.mu.Unlock()
+}
+
+func (m *IngestManager) routePreview(line ingestStatusLine) {
+	m.mu.Lock()
+	ch := m.preview[line.SessionID]
+	m.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- line:
+	default:
+		log.Printf("[live-preview] signaling queue full for session=%s", line.SessionID)
+	}
 }
 
 func (m *IngestManager) ExpectedBranchToken(deploymentID string) (string, error) {
@@ -513,8 +666,12 @@ func NewIngestManager(binary string) *IngestManager {
 			}
 			return stdin, stdout, cmd.Wait, nil
 		},
-		statuses: map[string]IngestCameraStatus{},
-		branches: map[string]IngestBranchStatus{},
+		statuses:             map[string]IngestCameraStatus{},
+		branches:             map[string]IngestBranchStatus{},
+		preview:              map[string]chan ingestStatusLine{},
+		previewCameras:       map[string]int{},
+		previewSessionCamera: map[string]string{},
+		controls:             make(chan ingestControlOp, 256),
 	}
 }
 
@@ -600,6 +757,7 @@ func (m *IngestManager) runOnce(ctx context.Context) error {
 			return nil
 		}
 		desired, unbound := desiredIngestCameras(cfg, topology)
+		m.addPreviewCameras(cfg, desired)
 		m.noteUnbound(unbound)
 		adds, removes := diffIngestCameras(applied, desired)
 		// Cameras must exist before branch legs can attach to their tees.
@@ -629,7 +787,7 @@ func (m *IngestManager) runOnce(ctx context.Context) error {
 			}
 			appliedBranches[op.DeploymentID] = ingestBranchSpec{
 				Cameras: op.Cameras, Inference: op.Inference, Tracker: op.Tracker, Mux: op.Mux,
-				Sources: op.Sources, ZoneConfig: op.ZoneConfig,
+				Sources: op.Sources, ZoneConfig: op.ZoneConfig, BranchToken: op.BranchToken,
 			}
 		}
 		if len(adds)+len(removes)+len(branchAdds)+len(branchRemoves) > 0 {
@@ -656,6 +814,12 @@ func (m *IngestManager) runOnce(ctx context.Context) error {
 				<-readerDone
 				return fmt.Errorf("control write failed: %w", err)
 			}
+		case op := <-m.controls:
+			if err := encoder.Encode(op); err != nil {
+				cancel()
+				<-readerDone
+				return fmt.Errorf("preview control write failed: %w", err)
+			}
 		}
 	}
 }
@@ -665,6 +829,10 @@ func (m *IngestManager) applyStatus(line ingestStatusLine) {
 	// display, and routeEvent takes the lock itself.
 	if line.Type == "event" {
 		m.routeEvent(line)
+		return
+	}
+	if line.Type == "preview_offer" || line.Type == "preview_ice" || line.Type == "preview_state" {
+		m.routePreview(line)
 		return
 	}
 	m.mu.Lock()
