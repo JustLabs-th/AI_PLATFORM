@@ -87,7 +87,7 @@ func NewLivePreviewHandler(
 		Path:          "/v1/projects/{project_key}/cameras/{camera_id}/live-sessions",
 		Summary:       "Start an Edge-camera live preview session",
 		Tags:          []string{"LivePreview"},
-		Description:   `Starts a low-resolution (~5 FPS) live preview relayed through ai-service from the camera's owning Edge. Entirely in-memory — no frame is ever persisted. Poll GET .../live-sessions/{id} for status and GET .../live-sessions/{id}/frame?after={sequence} for frames. Only one active session per camera; a second request for the same camera fails until the first ends.`,
+		Description:   `Starts a WebRTC live preview from the camera's owning Edge. Signaling is relayed through ai-service while media flows directly between Edge and browser. Multiple viewers may share one camera ingest, bounded by the Edge session limit.`,
 		Middlewares:   huma.Middlewares{requireAuth},
 		DefaultStatus: http.StatusCreated,
 	}, h.createLiveSession)

@@ -25,6 +25,19 @@ func TestSegmentWindowIncludesPrecedingKeyframeSegment(t *testing.T) {
 	}
 }
 
+func TestFinalizedSegmentWindowExcludesActiveTail(t *testing.T) {
+	dir := t.TempDir()
+	for _, sec := range []int64{100, 130, 160} {
+		if err := os.WriteFile(filepath.Join(dir, strconv.FormatInt(sec, 10)+".ts"), []byte("segment"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := finalizedSegmentWindow(dir, time.Unix(90, 0), time.Unix(170, 0))
+	if len(files) != 2 || filepath.Base(files[0]) != "100.ts" || filepath.Base(files[1]) != "130.ts" {
+		t.Fatalf("expected only closed segments, got %v", files)
+	}
+}
+
 // evidenceDirName must be collision-safe: safePath alone strips a camera_key
 // down to its alphanumeric/dash/underscore characters, so two different keys
 // that differ only in punctuation ("cam-1!!!" vs "cam-1@@@") would otherwise
@@ -65,6 +78,31 @@ func TestClaimSnapshotCreatesIndependentEventFiles(t *testing.T) {
 	}
 	if !validEvidenceImage(second) {
 		t.Fatal("removing one event claim invalidated another event's snapshot")
+	}
+}
+
+func TestPendingEvidenceSurvivesManagerRestart(t *testing.T) {
+	root := t.TempDir()
+	first := NewEvidenceManager(&Config{EvidenceDir: root}, nil)
+	recordPath, err := first.persistPendingEvidence("event-1", "snapshot", "snapshot.jpg", []byte("jpeg-data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := NewEvidenceManager(&Config{EvidenceDir: root}, nil)
+	encoded, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record pendingEvidenceUpload
+	if err := json.Unmarshal(encoded, &record); err != nil {
+		t.Fatal(err)
+	}
+	if record.EventID != "event-1" || record.Kind != "snapshot" {
+		t.Fatalf("unexpected persisted record: %+v", record)
+	}
+	data, err := os.ReadFile(filepath.Join(second.pendingDir(), record.DataFile))
+	if err != nil || string(data) != "jpeg-data" {
+		t.Fatalf("persisted evidence was not recoverable: %q, %v", data, err)
 	}
 }
 

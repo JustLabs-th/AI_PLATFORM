@@ -12,12 +12,8 @@ import (
 	"time"
 )
 
-// liveSessionSem bounds concurrent live-preview sessions on this device.
-// Suggested 1 on Jetson initially (plan.md §7.1) — a device streaming live
-// preview is also expected to keep serving heartbeat/capture/event traffic,
-// so we don't want an unbounded number of persistent FFmpeg processes.
-const maxConcurrentLiveSessions = 1
-
+// The semaphore created in RunLivePreviewPoll bounds concurrent preview
+// sessions using LIVE_PREVIEW_MAX_SESSIONS_PER_EDGE (default 4).
 // maxLiveFrameBytes bounds the in-memory buffer while scanning ffmpeg's
 // MJPEG stdout for a JPEG frame boundary — guards against a corrupt stream
 // that never produces an EOI marker consuming unbounded memory.
@@ -28,7 +24,8 @@ const maxLiveFrameBytes = 4 << 20
 // session, uploading frames as they're produced. Cancellable via ctx so
 // shutdown kills any in-flight FFmpeg process.
 func RunLivePreviewPoll(ctx context.Context, client *Client) {
-	sem := make(chan struct{}, maxConcurrentLiveSessions)
+	limit := gConfig.Load().LivePreviewMaxSessions
+	sem := make(chan struct{}, limit)
 
 	for {
 		select {
@@ -65,7 +62,7 @@ func RunLivePreviewPoll(ctx context.Context, client *Client) {
 				runLiveSession(ctx, client, s)
 			}(session)
 		default:
-			log.Printf("[live-preview] rejecting session %s: at max concurrent sessions (%d)", session.ID, maxConcurrentLiveSessions)
+			log.Printf("[live-preview] rejecting session %s: at max concurrent sessions (%d)", session.ID, limit)
 			reportLiveFailure(client, gConfig.Load(), session.ID, "ffmpeg_failed", "edge is already streaming the maximum number of sessions")
 		}
 	}

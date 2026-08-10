@@ -41,14 +41,15 @@ type Config struct {
 	// EvidenceMaxFiles bounds the native (v2) rolling evidence buffer: this
 	// many 1-second segments are kept per camera before the oldest is
 	// dropped. 90 matches v1 EvidenceManager's fixed 90-second prune window.
-	EvidenceMaxFiles    int
-	DeepStreamBinary    string
-	IngestManagerBinary string
-	TensorRTBuilder     string
-	EngineBuilderPython string
-	RuntimeFingerprint  string
-	SingleIngestV2      bool
-	ConfigFile          string
+	EvidenceMaxFiles       int
+	DeepStreamBinary       string
+	IngestManagerBinary    string
+	TensorRTBuilder        string
+	EngineBuilderPython    string
+	RuntimeFingerprint     string
+	SingleIngestV2         bool
+	LivePreviewMaxSessions int
+	ConfigFile             string
 
 	// Credentials for the local status/config UI. They gate registration, the
 	// API token, camera bindings and capture, so they are read from the
@@ -137,11 +138,15 @@ func loadConfig() *Config {
 		EngineBuilderPython:     getEnv("ENGINE_BUILDER_PYTHON", "/opt/ai-edge-engine-builder/bin/python3"),
 		RuntimeFingerprint:      getEnv("DEEPSTREAM_RUNTIME_FINGERPRINT", ""),
 		SingleIngestV2:          getEnvBool("SINGLE_INGEST_V2", false),
+		LivePreviewMaxSessions:  getEnvInt("LIVE_PREVIEW_MAX_SESSIONS_PER_EDGE", 4),
 		RegistrationSecret:      os.Getenv("REGISTRATION_SECRET"),
 		WebUsername:             getEnv("WEB_USERNAME", "edge"),
 		WebPassword:             os.Getenv("WEB_PASSWORD"),
 		HeartbeatDuration:       time.Duration(fc.HeartbeatInterval) * time.Second,
 		DeploymentMemoryLimitMB: getEnvInt("DEPLOYMENT_MEMORY_LIMIT_MB", 1024),
+	}
+	if cfg.LivePreviewMaxSessions < 1 {
+		cfg.LivePreviewMaxSessions = 1
 	}
 
 	// Load token: env first, then token file

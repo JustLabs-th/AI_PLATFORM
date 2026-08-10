@@ -42,6 +42,15 @@ type EvidenceManager struct {
 	jobs        chan EvidenceJob
 	mu          sync.RWMutex
 	segmentDirs map[string]string
+	uploadMu    sync.Mutex
+}
+
+type pendingEvidenceUpload struct {
+	EventID   string    `json:"event_id"`
+	Kind      string    `json:"kind"`
+	Filename  string    `json:"filename"`
+	DataFile  string    `json:"data_file"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 func NewEvidenceManager(cfg *Config, client *Client) *EvidenceManager {
@@ -49,6 +58,7 @@ func NewEvidenceManager(cfg *Config, client *Client) *EvidenceManager {
 }
 
 func (m *EvidenceManager) Run(ctx context.Context) {
+	go m.pendingUploadLoop(ctx)
 	for _, camera := range m.cfg.Cameras {
 		if camera.Key == "" || camera.RtspURL == "" {
 			continue
@@ -226,7 +236,7 @@ func (m *EvidenceManager) process(ctx context.Context, job EvidenceJob) {
 			log.Printf("[evidence] camera not buffered: %s", job.CameraKey)
 			return
 		}
-		files := segmentWindow(dir, job.OccurredAt.Add(-time.Duration(job.Request.VideoBeforeSec+2)*time.Second), job.OccurredAt.Add(time.Duration(job.Request.VideoAfterSec+2)*time.Second))
+		files := finalizedSegmentWindow(dir, job.OccurredAt.Add(-time.Duration(job.Request.VideoBeforeSec+2)*time.Second), job.OccurredAt.Add(time.Duration(job.Request.VideoAfterSec+2)*time.Second))
 		if len(files) == 0 {
 			log.Printf("[evidence] no buffered video event=%s", job.EventID)
 			return
@@ -315,6 +325,40 @@ func segmentWindow(dir string, from, to time.Time) []string {
 	return out
 }
 
+// finalizedSegmentWindow excludes the newest segment in the rolling buffer.
+// splitmuxsink creates the next path before it has finished writing the current
+// fragment, so the newest .ts is the only path that can still change while an
+// evidence worker reads it. Feeding that partial file to tsdemux intermittently
+// produced "Internal data stream error" on live traffic. The evidence job is
+// already delayed beyond VideoAfterSec, so at least one newer fragment normally
+// exists and excluding the active tail does not shorten the requested clip.
+func finalizedSegmentWindow(dir string, from, to time.Time) []string {
+	files := segmentWindow(dir, from, to)
+	entries, _ := os.ReadDir(dir)
+	newest := ""
+	var newestEpoch int64 = math.MinInt64
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".ts" {
+			continue
+		}
+		epoch, err := strconv.ParseInt(strings.TrimSuffix(entry.Name(), ".ts"), 10, 64)
+		if err == nil && epoch > newestEpoch {
+			newestEpoch = epoch
+			newest = filepath.Join(dir, entry.Name())
+		}
+	}
+	if newest == "" {
+		return files
+	}
+	finalized := files[:0]
+	for _, file := range files {
+		if file != newest {
+			finalized = append(finalized, file)
+		}
+	}
+	return finalized
+}
+
 // assembleClip turns the selected rolling segments into one MP4.
 //
 // The segments are MPEG-TS carrying the camera's own encoded frames, so
@@ -331,48 +375,39 @@ func segmentWindow(dir string, from, to time.Time) []string {
 // ingest process preserves the isolation rule — a malformed segment can only
 // fail this one job.
 func assembleClip(ctx context.Context, segments []string, work string) (string, error) {
-	combined := filepath.Join(work, "combined.ts")
-	out, err := os.OpenFile(combined, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
-	if err != nil {
-		return "", err
-	}
-	for _, segment := range segments {
-		data, readErr := os.ReadFile(segment)
-		if readErr != nil {
-			// A segment can be pruned out from under us between selection and
-			// read; the rest of the window is still worth assembling.
-			log.Printf("[evidence] skipping unreadable segment %s: %v", filepath.Base(segment), readErr)
+	clip := filepath.Join(work, "clip.mp4")
+	var lastErr error
+	// A splitmuxsink fragment is an independent transport stream with its own
+	// PAT/PMT and EOS. Byte-concatenating those files makes tsdemux stop at the
+	// first program boundary. Demux each closed fragment separately and join
+	// the elementary streams with concat, which also adjusts timestamps.
+	// Try both codecs because the rolling directory intentionally carries no
+	// codec metadata and both H.264 and H.265 cameras are supported.
+	for _, parser := range []string{"h264parse", "h265parse"} {
+		args := []string{"-q", "concat", "name=c", "!", parser, "!", "qtmux", "faststart=true", "!", "filesink", "location=" + clip}
+		readable := 0
+		for _, segment := range segments {
+			if info, err := os.Stat(segment); err != nil || info.Size() == 0 {
+				continue
+			}
+			args = append(args, "filesrc", "location="+segment, "!", "tsdemux", "!", parser, "!", "c.")
+			readable++
+		}
+		if readable == 0 {
+			return "", fmt.Errorf("no readable segments in the requested window")
+		}
+		_ = os.Remove(clip)
+		cmd := exec.CommandContext(ctx, "gst-launch-1.0", args...)
+		if output, runErr := cmd.CombinedOutput(); runErr != nil {
+			lastErr = fmt.Errorf("%s remux failed: %w: %s", parser, runErr, strings.TrimSpace(string(output)))
 			continue
 		}
-		if _, writeErr := out.Write(data); writeErr != nil {
-			out.Close()
-			return "", writeErr
+		if info, statErr := os.Stat(clip); statErr == nil && info.Size() > 0 {
+			return clip, nil
 		}
+		lastErr = fmt.Errorf("%s remux produced no output", parser)
 	}
-	if err := out.Close(); err != nil {
-		return "", err
-	}
-	if info, statErr := os.Stat(combined); statErr != nil || info.Size() == 0 {
-		return "", fmt.Errorf("no readable segments in the requested window")
-	}
-
-	clip := filepath.Join(work, "clip.mp4")
-	// faststart puts the MP4 index at the front so the browser can play the
-	// clip without downloading all of it first.
-	cmd := exec.CommandContext(ctx, "gst-launch-1.0", "-q",
-		"filesrc", "location="+combined,
-		"!", "tsdemux",
-		"!", "parsebin",
-		"!", "qtmux", "faststart=true",
-		"!", "filesink", "location="+clip,
-	)
-	if output, runErr := cmd.CombinedOutput(); runErr != nil {
-		return "", fmt.Errorf("remux failed: %w: %s", runErr, strings.TrimSpace(string(output)))
-	}
-	if info, statErr := os.Stat(clip); statErr != nil || info.Size() == 0 {
-		return "", fmt.Errorf("remux produced no output")
-	}
-	return clip, nil
+	return "", lastErr
 }
 
 // cropEvidenceImage cuts the detected object out of the snapshot using the
@@ -448,8 +483,13 @@ func (m *EvidenceManager) uploadRetry(ctx context.Context, eventID, kind, path s
 	if err != nil || len(data) == 0 {
 		return
 	}
+	recordPath, err := m.persistPendingEvidence(eventID, kind, filepath.Base(path), data)
+	if err != nil {
+		log.Printf("[evidence] could not persist upload event=%s kind=%s: %v", eventID, kind, err)
+		return
+	}
 	for attempt := 0; attempt < 12; attempt++ {
-		if err = m.client.UploadEventEvidence(m.cfg, eventID, kind, filepath.Base(path), data); err == nil {
+		if err = m.sendPendingEvidence(recordPath); err == nil {
 			log.Printf("[evidence] uploaded event=%s kind=%s", eventID, kind)
 			return
 		}
@@ -457,7 +497,95 @@ func (m *EvidenceManager) uploadRetry(ctx context.Context, eventID, kind, path s
 			return
 		}
 	}
-	log.Printf("[evidence] upload failed event=%s kind=%s: %v", eventID, kind, err)
+	log.Printf("[evidence] upload deferred event=%s kind=%s: %v", eventID, kind, err)
+}
+
+func (m *EvidenceManager) pendingUploadLoop(ctx context.Context) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		m.dispatchPendingEvidence(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (m *EvidenceManager) pendingDir() string {
+	return filepath.Join(m.cfg.EvidenceDir, "pending")
+}
+
+func (m *EvidenceManager) persistPendingEvidence(eventID, kind, filename string, data []byte) (string, error) {
+	m.uploadMu.Lock()
+	defer m.uploadMu.Unlock()
+	dir := m.pendingDir()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	base := safePath(eventID) + "-" + safePath(kind)
+	dataName := base + ".evidence"
+	recordPath := filepath.Join(dir, base+".json")
+	if err := writeFileAtomic(filepath.Join(dir, dataName), data, 0600); err != nil {
+		return "", err
+	}
+	record := pendingEvidenceUpload{EventID: eventID, Kind: kind, Filename: filename, DataFile: dataName, CreatedAt: time.Now().UTC()}
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		return "", err
+	}
+	if err := writeFileAtomic(recordPath, encoded, 0600); err != nil {
+		return "", err
+	}
+	return recordPath, nil
+}
+
+func (m *EvidenceManager) sendPendingEvidence(recordPath string) error {
+	m.uploadMu.Lock()
+	defer m.uploadMu.Unlock()
+	encoded, err := os.ReadFile(recordPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var record pendingEvidenceUpload
+	if err := json.Unmarshal(encoded, &record); err != nil {
+		return err
+	}
+	dataPath := filepath.Join(filepath.Dir(recordPath), filepath.Base(record.DataFile))
+	data, err := os.ReadFile(dataPath)
+	if err != nil {
+		return err
+	}
+	if err := m.client.UploadEventEvidence(m.cfg, record.EventID, record.Kind, record.Filename, data); err != nil {
+		return err
+	}
+	_ = os.Remove(recordPath)
+	_ = os.Remove(dataPath)
+	return nil
+}
+
+func (m *EvidenceManager) dispatchPendingEvidence(ctx context.Context) {
+	entries, err := os.ReadDir(m.pendingDir())
+	if err != nil && !os.IsNotExist(err) {
+		log.Printf("[evidence] pending spool unavailable: %v", err)
+		return
+	}
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return
+		}
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+			continue
+		}
+		path := filepath.Join(m.pendingDir(), entry.Name())
+		if err := m.sendPendingEvidence(path); err != nil {
+			return // Backend is likely unavailable; retry the bounded spool later.
+		}
+	}
 }
 
 func safePath(v string) string {

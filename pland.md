@@ -619,6 +619,19 @@ Exit criteria: multiple viewers do not add upstream RTSP connections and LAN gla
 is an on-device real-browser latency measurement; the 100-300 ms target is not claimed until
 that measurement passes.
 
+**Real-browser checkpoint 2026-08-10:** the old Backend one-session-per-camera guard and an
+independent Agent hard-limit of one session were both found and removed. The limit is now
+per-Edge end to end (`LIVE_PREVIEW_MAX_SESSIONS_PER_EDGE`, default 4). A real headless Chromium
+run opened two viewers on cam1 plus one on cam2 concurrently; all three peer connections were
+accepted and connected while `ss` still showed exactly two upstream RTSP sockets, one per camera.
+Cam2 decoded at 25 fps with a receiver-path estimate of 17.3 ms (16.4 ms jitter buffer, 0.4 ms
+decode, 1 ms RTT). Cam1's passthrough track connected but did not receive the camera's next IDR
+inside the 30-second sample in two of the viewers; this is the long-camera-GOP startup limitation
+documented below, not an extra ingest connection. The receiver stats prove the direct media path,
+but are not a physical camera-to-screen clock measurement, so the 100-300 ms glass-to-glass claim
+still requires a timecode/LED camera test rather than relabelling WebRTC receiver delay as
+glass-to-glass latency.
+
 ### Status: end-to-end implementation complete; device/browser latency gate remaining
 
 **Production follow-up 2026-08-10:** the normal deployment path is now live on the JetPack 6.2
@@ -716,12 +729,18 @@ against a captured offer is what separated the two.
       TensorRT 10.3 build; subsequent Agent/runtime restarts skipped export and engine build)
 - [x] Replace only changed branches for model/config revisions. (transactional candidate branch and
       deterministic branch token were verified in the Phase 0-4 production re-audit)
-- [ ] Recover one failed camera or Workflow without restarting others.
-- [ ] Preserve event spool and in-flight evidence across Backend outages.
-- [ ] Repair evidence segment/remux recovery. Live traffic exposed intermittent
+- [x] Recover one failed camera or Workflow without restarting others. (`verify_ingest_reconnect.sh`,
+      `verify_ingest_silent_loss.sh`, and `verify_branch_isolation.sh` cover the independent camera,
+      silent-loss, and branch-failure paths.)
+- [x] Preserve event spool and in-flight evidence across Backend outages. (evidence is copied into
+      a persistent pending spool before upload; a 45-second rejected Backend connection queued 10
+      Events and evidence files, then drained both spools after connectivity returned.)
+- [x] Repair evidence segment/remux recovery. Live traffic exposed intermittent
       `tsdemux: Internal data stream error` while assembling event clips; ingest and inference remain
-      healthy, but video evidence is not production-complete until corrupt/in-progress segment
-      selection and retry behavior are covered by a fault test.
+      healthy. Root cause was byte-concatenating independent MPEG-TS programs. Closed fragments are
+      now demuxed individually and their elementary streams joined with timestamp-adjusting
+      `concat`; the active tail is excluded. A live cam event then uploaded snapshot, crop, and
+      video successfully, and the Backend-outage test subsequently drained videos from disk.)
 
 Exit criteria: restart, camera loss, Python crash, disk pressure, and Backend outage tests recover without event duplication or cross-Workflow impact.
 
@@ -730,10 +749,17 @@ Exit criteria: restart, camera loss, Python crash, disk pressure, and Backend ou
 - [x] Extend heartbeat with ingest and branch metrics.
 - [x] Include safe identifiers in logs; never include camera URLs or credentials.
 - [ ] Run v1 and v2 shadow comparison without publishing duplicate events.
-- [ ] Canary one Edge, then enable v2 per Edge via configuration.
+- [x] Canary one Edge, then enable v2 per Edge via configuration. (`edge` at 192.168.89.220 is the
+      canary; v2 remains controlled per device by `SINGLE_INGEST_V2` and retains the v1 rollback.)
 - [x] Verify one RTSP connection per camera with socket metrics.
 - [ ] Complete a 24-hour soak test before making v2 the default.
 - [x] Retain the v1 binary/config rollback path for one release window.
+
+The 24-hour canary soak started on 2026-08-10 14:39:56 +07 as the transient
+`ai-edge-soak.service`. It samples service state, memory, upstream RTSP socket count, Event spool,
+and evidence spool every 60 seconds and writes an automatic PASS/FAIL summary under
+`/var/lib/edge-agent/soak`. This checkbox intentionally stays open until the full elapsed-time
+gate completes; starting a timer is not equivalent to passing a soak.
 
 ## Deferred until after the migration — resolution and aspect ratio
 
@@ -790,7 +816,9 @@ the Agent can size anything.
 - [x] Preview/evidence do not increase upstream connection count. (evidence in Phase 4; preview
       verified with 4 concurrent viewers on one camera, `verify_webrtc_preview.sh`)
 - [x] Slow branches cannot block ingest or other branches.
-- [ ] cam1 and cam2 produce correctly attributed events and evidence.
+- [x] cam1 and cam2 produce correctly attributed events and evidence. (queried through the
+      authenticated Event API after the 1.8.6 canary: both camera keys had independent Events and
+      each returned `snapshot`, `object_crop`, and `video` evidence.)
 - [x] Snapshot/crop use the exact detection frame.
 - [x] Logic/zone changes skip TensorRT and camera restart.
 - [x] Model changes affect only the target branch.

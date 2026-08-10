@@ -18,7 +18,7 @@ var (
 	ErrNotFound       = errors.New("live session not found")
 	ErrForbidden      = errors.New("live session does not belong to caller")
 	ErrCameraDisabled = errors.New("camera is disabled")
-	ErrAlreadyActive  = errors.New("camera already has an active live session, or edge is at its session limit")
+	ErrAlreadyActive  = errors.New("edge is at its live session limit")
 	ErrFrameTooLarge  = errors.New("frame exceeds max allowed size")
 	ErrBadContentType = errors.New("frame must be image/jpeg")
 	ErrBadSignal      = errors.New("invalid WebRTC signaling message")

@@ -9,9 +9,9 @@ import (
 )
 
 var (
-	ErrLiveSessionNotFound     = errors.New("live session not found")
-	ErrLiveSessionTerminal     = errors.New("live session already ended")
-	ErrLiveCameraAlreadyActive = errors.New("camera already has an active live session")
+	ErrLiveSessionNotFound = errors.New("live session not found")
+	ErrLiveSessionTerminal = errors.New("live session already ended")
+	ErrLiveSessionLimit    = errors.New("edge has reached its live session limit")
 )
 
 type liveEntry struct {
@@ -38,7 +38,6 @@ const maxLiveSignalsPerDirection = 256
 type LivePreviewHub struct {
 	mu                 sync.Mutex
 	sessions           map[string]*liveEntry
-	activeByCamera     map[string]string // cameraID -> sessionID, only while non-terminal
 	edgeSubs           map[string]map[chan struct{}]struct{}
 	maxSessionsPerEdge int
 	edgeSessionCount   map[string]int
@@ -50,31 +49,22 @@ func NewLivePreviewHub(maxSessionsPerEdge int) *LivePreviewHub {
 	}
 	return &LivePreviewHub{
 		sessions:           make(map[string]*liveEntry),
-		activeByCamera:     make(map[string]string),
 		edgeSubs:           make(map[string]map[chan struct{}]struct{}),
 		maxSessionsPerEdge: maxSessionsPerEdge,
 		edgeSessionCount:   make(map[string]int),
 	}
 }
 
-// CreateSession registers a new pending session for cameraID, enforcing one
-// active (non-terminal) session per camera and a per-Edge concurrency cap.
+// CreateSession registers a new pending session and enforces the per-Edge
+// concurrency cap. Multiple sessions for one camera are intentional: the Edge
+// fans them out from one shared ingest pipeline, so additional viewers never
+// create additional upstream RTSP connections.
 func (h *LivePreviewHub) CreateSession(s domain.LiveSession) (*domain.LiveSession, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if existingID, ok := h.activeByCamera[s.CameraID]; ok {
-		if e, ok := h.sessions[existingID]; ok {
-			e.mu.Lock()
-			terminal := domain.LiveSessionStatusIsTerminal(e.session.Status)
-			e.mu.Unlock()
-			if !terminal {
-				return nil, ErrLiveCameraAlreadyActive
-			}
-		}
-	}
 	if h.edgeSessionCount[s.EdgeID] >= h.maxSessionsPerEdge {
-		return nil, ErrLiveCameraAlreadyActive
+		return nil, ErrLiveSessionLimit
 	}
 
 	entry := &liveEntry{
@@ -82,7 +72,6 @@ func (h *LivePreviewHub) CreateSession(s domain.LiveSession) (*domain.LiveSessio
 		edgeSignalSubs: make(map[chan struct{}]struct{}), browserSignalSubs: make(map[chan struct{}]struct{}),
 	}
 	h.sessions[s.ID] = entry
-	h.activeByCamera[s.CameraID] = s.ID
 	h.edgeSessionCount[s.EdgeID]++
 
 	h.notifyEdgeLocked(s.EdgeID)
@@ -442,9 +431,6 @@ func (h *LivePreviewHub) notifyEdgeLocked(edgeID string) {
 
 func (h *LivePreviewHub) releaseSlots(sessionID, cameraID, edgeID string) {
 	h.mu.Lock()
-	if h.activeByCamera[cameraID] == sessionID {
-		delete(h.activeByCamera, cameraID)
-	}
 	if h.edgeSessionCount[edgeID] > 0 {
 		h.edgeSessionCount[edgeID]--
 	}

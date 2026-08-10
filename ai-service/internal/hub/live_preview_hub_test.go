@@ -23,16 +23,15 @@ func newTestSession(id, projectID, edgeID, cameraID string, now time.Time) domai
 	}
 }
 
-func TestCreateSession_RejectsSecondActiveForSameCamera(t *testing.T) {
+func TestCreateSession_AllowsMultipleViewersForSameCamera(t *testing.T) {
 	h := NewLivePreviewHub(4)
 	now := time.Now()
 
 	if _, err := h.CreateSession(newTestSession("s1", "p1", "e1", "cam-1", now)); err != nil {
 		t.Fatal(err)
 	}
-	_, err := h.CreateSession(newTestSession("s2", "p1", "e1", "cam-1", now))
-	if err != ErrLiveCameraAlreadyActive {
-		t.Fatalf("expected ErrLiveCameraAlreadyActive, got %v", err)
+	if _, err := h.CreateSession(newTestSession("s2", "p1", "e1", "cam-1", now)); err != nil {
+		t.Fatalf("expected a second viewer to share the camera ingest, got %v", err)
 	}
 }
 
@@ -60,7 +59,7 @@ func TestCreateSession_RejectsOverPerEdgeLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := h.CreateSession(newTestSession("s2", "p1", "e1", "cam-2", now))
-	if err != ErrLiveCameraAlreadyActive {
+	if err != ErrLiveSessionLimit {
 		t.Fatalf("expected per-edge limit rejection, got %v", err)
 	}
 }
