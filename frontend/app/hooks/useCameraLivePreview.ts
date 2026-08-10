@@ -93,7 +93,7 @@ export function useCameraLivePreview(projectKey: string) {
         }
         return;
       }
-      for (const signal of result.signals) {
+      for (const signal of result.signals ?? []) {
         after = Math.max(after, signal.sequence ?? after);
         if (signal.kind === 'offer' && signal.sdp) {
           await peer.setRemoteDescription({ type: 'offer', sdp: signal.sdp });

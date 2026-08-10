@@ -44,7 +44,7 @@ export interface LiveSignal {
 }
 
 export interface LiveSignalsResult {
-  signals: LiveSignal[];
+  signals: LiveSignal[] | null;
   status: LiveSessionStatus;
 }
 

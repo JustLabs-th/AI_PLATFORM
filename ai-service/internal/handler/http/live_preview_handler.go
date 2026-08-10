@@ -138,6 +138,9 @@ func decodeLiveSignal(w http.ResponseWriter, r *http.Request) (domain.LiveSignal
 }
 
 func writeSignals(w http.ResponseWriter, signals []domain.LiveSignal, session *domain.LiveSession) {
+	if signals == nil {
+		signals = make([]domain.LiveSignal, 0)
+	}
 	status := ""
 	if session != nil {
 		status = session.Status
