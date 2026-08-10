@@ -48,14 +48,14 @@ type TrainingJob struct {
 	ProjectID   string     `db:"project_id"   json:"project_id"`
 	DatasetID   *string    `db:"dataset_id"   json:"dataset_id,omitempty"`
 	WorkerID    *string    `db:"worker_id"    json:"worker_id,omitempty"`
-	JobType     string     `db:"job_type"     json:"job_type"`   // train_detect | export_onnx | train_verify
-	Status      string     `db:"status"       json:"status"`     // queued | running | completed | failed
-	Progress    int             `db:"progress"     json:"progress"`
-	ProgressMsg *string         `db:"progress_msg" json:"progress_msg,omitempty"`
-	Metrics     RawJSON         `db:"metrics"      json:"metrics,omitempty"`
-	Payload     *[]byte         `db:"payload"      json:"payload,omitempty"`
-	Result      *[]byte         `db:"result"       json:"result,omitempty"`
-	Error       *string         `db:"error"        json:"error,omitempty"`
+	JobType     string     `db:"job_type"     json:"job_type"` // train_detect | export_onnx | train_verify
+	Status      string     `db:"status"       json:"status"`   // queued | running | completed | failed
+	Progress    int        `db:"progress"     json:"progress"`
+	ProgressMsg *string    `db:"progress_msg" json:"progress_msg,omitempty"`
+	Metrics     RawJSON    `db:"metrics"      json:"metrics,omitempty"`
+	Payload     *[]byte    `db:"payload"      json:"payload,omitempty"`
+	Result      *[]byte    `db:"result"       json:"result,omitempty"`
+	Error       *string    `db:"error"        json:"error,omitempty"`
 	CreatedBy   *string    `db:"created_by"   json:"created_by,omitempty"`
 	CreatedAt   time.Time  `db:"created_at"   json:"created_at"`
 	UpdatedAt   time.Time  `db:"updated_at"   json:"updated_at"`
@@ -64,17 +64,19 @@ type TrainingJob struct {
 }
 
 type ModelVersion struct {
-	ID            string    `db:"id"             json:"id"`
-	JobID         *string   `db:"job_id"         json:"job_id,omitempty"`
-	ProjectID     string    `db:"project_id"     json:"project_id"`
-	VersionNum    int       `db:"version_num"    json:"version_num"`
-	Name          *string   `db:"name"           json:"name,omitempty"`
-	StorageKey    *string   `db:"storage_key"    json:"storage_key,omitempty"`
-	StorageBucket *string   `db:"storage_bucket" json:"storage_bucket,omitempty"`
-	OnnxKey       *string   `db:"onnx_key"       json:"onnx_key,omitempty"`
-	Metrics       *[]byte   `db:"metrics"        json:"metrics,omitempty"`
-	IsPretrained  bool      `db:"is_pretrained"  json:"is_pretrained"`
-	CreatedAt     time.Time `db:"created_at"     json:"created_at"`
+	ID             string    `db:"id"             json:"id"`
+	JobID          *string   `db:"job_id"         json:"job_id,omitempty"`
+	ProjectID      string    `db:"project_id"     json:"project_id"`
+	VersionNum     int       `db:"version_num"    json:"version_num"`
+	Name           *string   `db:"name"           json:"name,omitempty"`
+	StorageKey     *string   `db:"storage_key"    json:"storage_key,omitempty"`
+	StorageBucket  *string   `db:"storage_bucket" json:"storage_bucket,omitempty"`
+	OnnxKey        *string   `db:"onnx_key"       json:"onnx_key,omitempty"`
+	Metrics        *[]byte   `db:"metrics"        json:"metrics,omitempty"`
+	IsPretrained   bool      `db:"is_pretrained"  json:"is_pretrained"`
+	TaskType       string    `db:"task_type"       json:"task_type"`
+	OutputMetadata RawJSON   `db:"output_metadata" json:"output_metadata"`
+	CreatedAt      time.Time `db:"created_at"     json:"created_at"`
 }
 
 type PretrainedModel struct {
@@ -104,11 +106,11 @@ type JobMetricsEntry struct {
 }
 
 const (
-	JobStatusQueued      = "queued"
-	JobStatusRunning     = "running"
-	JobStatusCancelling  = "cancelling"
-	JobStatusCompleted   = "completed"
-	JobStatusFailed      = "failed"
+	JobStatusQueued     = "queued"
+	JobStatusRunning    = "running"
+	JobStatusCancelling = "cancelling"
+	JobStatusCompleted  = "completed"
+	JobStatusFailed     = "failed"
 
 	WorkerStatusIdle    = "idle"
 	WorkerStatusBusy    = "busy"

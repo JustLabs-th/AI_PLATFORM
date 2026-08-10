@@ -217,12 +217,14 @@ type DeploymentDTO struct {
 // ModelDownloadInfo mirrors ai-service's domain.ModelDownloadInfo — a
 // presigned download URL for one specific model version.
 type ModelDownloadInfo struct {
-	ModelVersionID string `json:"model_version_id"`
-	VersionNum     int    `json:"version_num"`
-	DownloadURL    string `json:"download_url"`
-	OnnxURL        string `json:"onnx_url"`
-	ExpiresAt      string `json:"expires_at"`
-	DeviceType     string `json:"device_type"`
+	ModelVersionID string          `json:"model_version_id"`
+	VersionNum     int             `json:"version_num"`
+	DownloadURL    string          `json:"download_url"`
+	OnnxURL        string          `json:"onnx_url"`
+	ExpiresAt      string          `json:"expires_at"`
+	TaskType       string          `json:"task_type"`
+	OutputMetadata json.RawMessage `json:"output_metadata"`
+	DeviceType     string          `json:"device_type"`
 }
 
 type modelDownloadResponse struct {

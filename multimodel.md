@@ -1,0 +1,86 @@
+# Multi-model Edge Workflow plan
+
+## Design rule
+
+- Put models in one Workflow only when they have a dependency, cascade, fusion, or shared state.
+- Put independent model jobs in separate Workflows. Single Ingest still shares one camera session
+  between those Workflows.
+
+## Target use case
+
+Detect a two-level stacked pallet continuously. Only while that condition is active, run a
+full-frame person-pose model and let Workflow Python decide whether a person is manually lifting
+or moving the pallet. Pose must not run on a pallet crop because the person's body can extend
+outside that box.
+
+```text
+pallet-stack detector (continuous)
+              |
+              +-- stacked pallet found --> activate person pose for a bounded window
+                                                |
+                                                +--> Python condition --> EventLog + evidence
+```
+
+## Execution contract
+
+- One Workflow owns one isolated multi-model branch and may contain 1-4 models.
+- Exactly one `primary` detect model runs continuously and owns tracking/zones.
+- A `secondary` model declares `trigger_model`, `trigger_classes`, `operate_on`, and an
+  `activation_ms` window. The first supported secondary task is `pose` on `full_frame`.
+- Frames are decoded once per camera. Models create no additional RTSP sessions or decoders.
+- Each model has its own content-addressed TensorRT engine and GIE identity. Updating one artifact
+  replaces only the owning Workflow branch; sibling Workflows remain live.
+- Python receives stable metadata keyed by model tool key. Returning `None` publishes nothing;
+  returning `EventLog` preserves the existing Event/evidence path.
+- A one-model Workflow is represented as one implicit primary detect model and remains backward
+  compatible.
+
+Example secondary Model-node configuration:
+
+```json
+{
+  "stage": "secondary",
+  "task": "pose",
+  "operate_on": "full_frame",
+  "trigger_model": "pallet-detector",
+  "trigger_classes": ["stacked_pallet"],
+  "activation_ms": 5000
+}
+```
+
+## Phase 0 - Contracts and safety
+
+- [x] Allow 1-4 Model nodes and require exactly one primary model.
+- [x] Validate detect-to-pose dependencies and full-frame pose semantics.
+- [x] Compile every model into a secret-free manifest and preserve the cascade in desired topology.
+- [x] Prepare/cache a TensorRT engine independently for every Model node.
+- [x] Include artifact task/output metadata and reject a detect/pose mismatch before deployment.
+
+## Phase 1 - Native multi-inference chain
+
+- [ ] Extend the control protocol with ordered model specs and unique GIE IDs.
+- [ ] Run primary detect + tracker continuously from the existing branch mux.
+- [ ] Add a secondary full-frame pose path without another decode or RTSP connection.
+- [ ] Activate/deactivate secondary inference from the primary trigger with hysteresis/windowing.
+- [ ] Isolate secondary failure so primary inference and sibling Workflows remain live.
+
+## Phase 2 - Pose metadata and Python
+
+- [ ] Parse Ultralytics pose tensors into normalized keypoints with confidence.
+- [ ] Correlate primary detections and secondary pose results by camera/frame timestamp.
+- [ ] Expose `event.models[tool_key]` autocomplete/types to Workflow Python.
+- [ ] Supply a production pallet/manual-move Python example with cooldown and evidence.
+
+## Phase 3 - Product UX and rollout
+
+- [ ] Configure stage/task/trigger in Model node UI with model compatibility filtering.
+- [ ] Show per-model engine, FPS, activation duty cycle, errors, and memory in deploy logs/heartbeat.
+- [ ] Verify deterministic cascade, one RTSP/camera, model-only replacement, and failure isolation.
+- [ ] Canary on Jetson 8 GB and measure primary-only versus activated-pose resource usage.
+
+## Non-goals for the first release
+
+- Arbitrary DAG scheduling between models.
+- Cross-camera pose correlation.
+- Running pose on every frame while its primary condition is inactive.
+- Silently accepting a model whose exported task/output tensor does not match its node contract.

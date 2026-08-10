@@ -24,6 +24,7 @@ type EdgeWorkflowBranch struct {
 	Deployment DeepStreamDeployment `json:"deployment"`
 	Sources    []DeepStreamSource   `json:"sources"`
 	Inference  DeepStreamInference  `json:"inference"`
+	Models     []DeepStreamModel    `json:"models,omitempty"`
 	Tracker    DeepStreamTracker    `json:"tracker"`
 	Event      DeepStreamEvent      `json:"event"`
 }
@@ -96,7 +97,7 @@ func buildEdgeIngestTopology(manifests []DeepStreamManifest) (EdgeIngestTopology
 			return EdgeIngestTopology{}, fmt.Errorf("single-ingest deployment %q is duplicated", deploymentID)
 		}
 		deploymentSet[deploymentID] = struct{}{}
-		branch := EdgeWorkflowBranch{Deployment: manifest.Deployment, Sources: append([]DeepStreamSource(nil), manifest.Sources...), Inference: manifest.Inference, Tracker: manifest.Tracker, Event: manifest.Event}
+		branch := EdgeWorkflowBranch{Deployment: manifest.Deployment, Sources: append([]DeepStreamSource(nil), manifest.Sources...), Inference: manifest.Inference, Models: append([]DeepStreamModel(nil), manifest.Models...), Tracker: manifest.Tracker, Event: manifest.Event}
 		for _, source := range branch.Sources {
 			if source.CameraKey == "" {
 				return EdgeIngestTopology{}, fmt.Errorf("single-ingest deployment %q has an empty camera_key", deploymentID)

@@ -36,22 +36,24 @@ func prepareDeepStreamLaunch(ctx context.Context, cfg *Config, deployment Deploy
 	if run == nil {
 		run = commandUltralyticsRunner(cfg.EngineBuilderPython)
 	}
-	spec := UltralyticsEngineSpec{
-		ModelPath: manifest.Inference.ModelPath, EnginePath: manifest.Inference.EnginePath,
-		Precision: manifest.Inference.Precision, InputWidth: 640,
-		InputHeight: 640, BatchSize: len(manifest.Sources), RuntimeFingerprint: cfg.RuntimeFingerprint,
+	for i := range manifest.Models {
+		model := &manifest.Models[i]
+		spec := UltralyticsEngineSpec{ModelPath: model.ModelPath, EnginePath: model.EnginePath,
+			Precision: model.Precision, InputWidth: 640, InputHeight: 640,
+			BatchSize: len(manifest.Sources), RuntimeFingerprint: cfg.RuntimeFingerprint}
+		sharedPath, err := sharedUltralyticsEnginePath(cfg, spec)
+		if err != nil {
+			return deepStreamLaunchPlan{}, fmt.Errorf("model %s: %w", model.ToolKey, err)
+		}
+		spec.EnginePath = sharedPath
+		model.EnginePath = sharedPath
+		if _, err := ensureUltralyticsEngine(ctx, spec, run); err != nil {
+			return deepStreamLaunchPlan{}, fmt.Errorf("model %s: %w", model.ToolKey, err)
+		}
+		if model.Stage == "primary" {
+			manifest.Inference = model.DeepStreamInference
+		}
 	}
-	sharedPath, err := sharedUltralyticsEnginePath(cfg, spec)
-	if err != nil {
-		return deepStreamLaunchPlan{}, err
-	}
-	spec.EnginePath = sharedPath
-	manifest.Inference.EnginePath = sharedPath
-	built, err := ensureUltralyticsEngine(ctx, spec, run)
-	if err != nil {
-		return deepStreamLaunchPlan{}, err
-	}
-	_ = built
 
 	cameraURLs := make(map[string]string, len(cfg.Cameras))
 	for _, camera := range cfg.Cameras {

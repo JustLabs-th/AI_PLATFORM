@@ -197,12 +197,18 @@ func (r *postgresModelRepo) ClaimNextJobs(ctx context.Context, workerID string, 
 // ── Model Versions ────────────────────────────────────────────────────────────
 
 func (r *postgresModelRepo) CreateModelVersion(ctx context.Context, mv *domain.ModelVersion) error {
-	q := `INSERT INTO model_versions (job_id, project_id, version_num, name, storage_key, storage_bucket, metrics, is_pretrained)
-	      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+	if mv.TaskType == "" {
+		mv.TaskType = "detect"
+	}
+	if len(mv.OutputMetadata) == 0 {
+		mv.OutputMetadata = domain.RawJSON(`{}`)
+	}
+	q := `INSERT INTO model_versions (job_id, project_id, version_num, name, storage_key, storage_bucket, metrics, is_pretrained, task_type, output_metadata)
+	      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 	      RETURNING id, created_at`
 	return r.db.QueryRowContext(ctx, q,
 		mv.JobID, mv.ProjectID, mv.VersionNum, mv.Name,
-		mv.StorageKey, mv.StorageBucket, mv.Metrics, mv.IsPretrained).
+		mv.StorageKey, mv.StorageBucket, mv.Metrics, mv.IsPretrained, mv.TaskType, mv.OutputMetadata).
 		Scan(&mv.ID, &mv.CreatedAt)
 }
 
@@ -248,21 +254,21 @@ func (r *postgresModelRepo) ListJobMetrics(ctx context.Context, jobID string) ([
 // ── Pretrained Model Library ──────────────────────────────────────────────────
 
 type pretrainedRow struct {
-	ID            string  `db:"id"`
-	Name          string  `db:"name"`
-	Description   string  `db:"description"`
-	Category      string  `db:"category"`
-	LabelsJSON    []byte  `db:"labels"`
-	Architecture  string  `db:"architecture"`
-	Map50         float64 `db:"map50"`
-	Map5095       float64 `db:"map5095"`
-	Precision     float64 `db:"precision_val"`
-	Recall        float64 `db:"recall_val"`
-	TrainedOn     string  `db:"trained_on"`
-	ImgSize       int     `db:"img_size"`
-	StorageKey    string  `db:"storage_key"`
-	StorageBucket string  `db:"storage_bucket"`
-	IsActive      bool    `db:"is_active"`
+	ID            string    `db:"id"`
+	Name          string    `db:"name"`
+	Description   string    `db:"description"`
+	Category      string    `db:"category"`
+	LabelsJSON    []byte    `db:"labels"`
+	Architecture  string    `db:"architecture"`
+	Map50         float64   `db:"map50"`
+	Map5095       float64   `db:"map5095"`
+	Precision     float64   `db:"precision_val"`
+	Recall        float64   `db:"recall_val"`
+	TrainedOn     string    `db:"trained_on"`
+	ImgSize       int       `db:"img_size"`
+	StorageKey    string    `db:"storage_key"`
+	StorageBucket string    `db:"storage_bucket"`
+	IsActive      bool      `db:"is_active"`
 	CreatedAt     time.Time `db:"created_at"`
 }
 

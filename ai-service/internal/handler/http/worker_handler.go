@@ -717,6 +717,22 @@ func (h *WorkerHandler) importModel(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = strings.TrimSuffix(fh.Filename, filepath.Ext(fh.Filename))
 	}
+	taskType := strings.TrimSpace(r.FormValue("task_type"))
+	if taskType == "" {
+		taskType = "detect"
+	}
+	if taskType != "detect" && taskType != "pose" {
+		http.Error(w, `{"error":"task_type must be detect or pose"}`, http.StatusBadRequest)
+		return
+	}
+	outputMetadata := []byte(strings.TrimSpace(r.FormValue("output_metadata")))
+	if len(outputMetadata) == 0 {
+		outputMetadata = []byte(`{}`)
+	}
+	if !json.Valid(outputMetadata) {
+		http.Error(w, `{"error":"output_metadata must be valid JSON"}`, http.StatusBadRequest)
+		return
+	}
 
 	ctx := r.Context()
 
@@ -744,10 +760,12 @@ func (h *WorkerHandler) importModel(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mv, err := h.modelUC.ImportPretrainedModel(ctx, modeluc.ImportModelParams{
-		ProjectID:  p.ID,
-		Name:       name,
-		StorageKey: storageKey,
-		Bucket:     h.bucket,
+		ProjectID:      p.ID,
+		Name:           name,
+		StorageKey:     storageKey,
+		Bucket:         h.bucket,
+		TaskType:       taskType,
+		OutputMetadata: outputMetadata,
 	})
 	if err != nil {
 		log.Printf("[worker_handler] ImportPretrainedModel err: %v\n", err)

@@ -185,6 +185,20 @@ func TestListModelNodeKeys_EmptyForNoModelNodes(t *testing.T) {
 	}
 }
 
+func TestListModelNodeSpecsDefaultsDetectAndPreservesPose(t *testing.T) {
+	def := []byte(`{"nodes":[
+		{"type":"tool","data":{"toolType":"model","tool_key":"detector","config":{}}},
+		{"type":"tool","data":{"toolType":"model","tool_key":"pose","config":{"task":"pose"}}}
+	]}`)
+	specs, err := listModelNodeSpecs(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(specs) != 2 || specs[0].Task != "detect" || specs[1].Task != "pose" {
+		t.Fatalf("unexpected specs: %#v", specs)
+	}
+}
+
 func TestInjectModelKeysIfUnset_SetsResolvedPath(t *testing.T) {
 	def := modelNodeDefinition(`{"confidence": 0.5}`)
 	merged, err := injectModelKeysIfUnset(def, map[string]string{"model_1": "/runtime/deployments/dep-1/model/model_1/model_v1.pt"})

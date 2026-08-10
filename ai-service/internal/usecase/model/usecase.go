@@ -197,10 +197,12 @@ func (uc *UseCase) CompleteJobWithVersion(ctx context.Context, p CompleteJobPara
 
 // ImportModelParams carries data for importing a pre-trained model.
 type ImportModelParams struct {
-	ProjectID  string
-	Name       string
-	StorageKey string
-	Bucket     string
+	ProjectID      string
+	Name           string
+	StorageKey     string
+	Bucket         string
+	TaskType       string
+	OutputMetadata []byte
 }
 
 // ── Pre-trained model library ─────────────────────────────────────────────────
@@ -255,6 +257,7 @@ func (uc *UseCase) UsePretrainedModel(ctx context.Context, modelID, projectID st
 		StorageKey:    skPtr,
 		StorageBucket: bucketPtr,
 		IsPretrained:  true,
+		TaskType:      "detect",
 	}
 	if err := uc.repo.CreateModelVersion(ctx, mv); err != nil {
 		return nil, err
@@ -273,12 +276,14 @@ func (uc *UseCase) ImportPretrainedModel(ctx context.Context, p ImportModelParam
 	sk := p.StorageKey
 
 	mv := &domain.ModelVersion{
-		ProjectID:     p.ProjectID,
-		VersionNum:    versionNum,
-		Name:          &name,
-		StorageKey:    &sk,
-		StorageBucket: &bucket,
-		IsPretrained:  true,
+		ProjectID:      p.ProjectID,
+		VersionNum:     versionNum,
+		Name:           &name,
+		StorageKey:     &sk,
+		StorageBucket:  &bucket,
+		IsPretrained:   true,
+		TaskType:       p.TaskType,
+		OutputMetadata: domain.RawJSON(p.OutputMetadata),
 	}
 	if err := uc.repo.CreateModelVersion(ctx, mv); err != nil {
 		return nil, err

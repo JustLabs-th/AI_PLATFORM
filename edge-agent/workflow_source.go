@@ -157,12 +157,29 @@ func mergeConfigOverrides(definitionJSON, overridesJSON []byte) ([]byte, error) 
 // model downloaded, and by injectModelKeysIfUnset after downloading to know
 // where each resolved path goes.
 func listModelNodeKeys(definitionJSON []byte) ([]string, error) {
+	specs, err := listModelNodeSpecs(definitionJSON)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(specs))
+	for _, spec := range specs {
+		keys = append(keys, spec.NodeKey)
+	}
+	return keys, nil
+}
+
+type modelNodeSpec struct {
+	NodeKey string
+	Task    string
+}
+
+func listModelNodeSpecs(definitionJSON []byte) ([]modelNodeSpec, error) {
 	var generic map[string]any
 	if err := json.Unmarshal(definitionJSON, &generic); err != nil {
 		return nil, fmt.Errorf("parse workflow definition: %w", err)
 	}
 	nodes, _ := generic["nodes"].([]any)
-	var keys []string
+	var specs []modelNodeSpec
 	for _, n := range nodes {
 		node, ok := n.(map[string]any)
 		if !ok {
@@ -173,10 +190,15 @@ func listModelNodeKeys(definitionJSON []byte) ([]string, error) {
 			continue
 		}
 		if key := nodeToolKey(data); key != "" {
-			keys = append(keys, key)
+			config, _ := data["config"].(map[string]any)
+			task, _ := config["task"].(string)
+			if task == "" {
+				task = "detect"
+			}
+			specs = append(specs, modelNodeSpec{NodeKey: key, Task: task})
 		}
 	}
-	return keys, nil
+	return specs, nil
 }
 
 // modelNodeType returns a node's specific tool type, preferring

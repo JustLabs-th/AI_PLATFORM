@@ -7,6 +7,7 @@ func TestBuildEdgeIngestTopologyDeduplicatesSharedCameras(t *testing.T) {
 		Deployment: DeepStreamDeployment{DeploymentID: "workflow-a"},
 		Sources:    []DeepStreamSource{{SourceID: 0, CameraKey: "cam2"}, {SourceID: 1, CameraKey: "cam1"}},
 		Inference:  DeepStreamInference{ToolKey: "model-a", EnginePath: "a.engine"},
+		Models:     []DeepStreamModel{{DeepStreamInference: DeepStreamInference{ToolKey: "model-a", EnginePath: "a.engine"}, Stage: "primary", Task: "detect"}, {DeepStreamInference: DeepStreamInference{ToolKey: "pose-a", EnginePath: "pose.engine"}, Stage: "secondary", Task: "pose"}},
 	}
 	second := DeepStreamManifest{
 		Deployment: DeepStreamDeployment{DeploymentID: "workflow-b"},
@@ -29,6 +30,9 @@ func TestBuildEdgeIngestTopologyDeduplicatesSharedCameras(t *testing.T) {
 	}
 	if topology.Branches[0].Sources[1].SourceID != 1 {
 		t.Fatal("Workflow-local source IDs must be preserved")
+	}
+	if len(topology.Branches[0].Models) != 2 || topology.Branches[0].Models[1].ToolKey != "pose-a" {
+		t.Fatalf("multi-model cascade was lost from topology: %#v", topology.Branches[0].Models)
 	}
 }
 

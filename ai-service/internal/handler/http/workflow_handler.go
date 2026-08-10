@@ -523,6 +523,8 @@ func validateWorkflowGraph(defJSON []byte) ValidationResult {
 func validateDeepStreamGraph(def graphDef) []ValidationError {
 	errors := []ValidationError{}
 	cameraCount, modelCount, eventCount := 0, 0, 0
+	modelKeys := map[string]bool{}
+	primaryCount := 0
 	for _, n := range def.Nodes {
 		nodeType := graphNodeType(n.Type, n.Data.ToolType)
 		switch nodeType {
@@ -534,9 +536,36 @@ func validateDeepStreamGraph(def graphDef) []ValidationError {
 			}
 		case "model":
 			modelCount++
-			tracking, _ := n.Data.Config["track"].(bool)
-			if !tracking {
-				errors = append(errors, ValidationError{NodeID: ptr(n.ID), Field: "data.config.track", Code: "required", Message: "DeepStream zone-entry detection requires tracking"})
+			modelKeys[n.Data.ToolKey] = true
+			stage, _ := n.Data.Config["stage"].(string)
+			if stage == "" {
+				stage = "primary"
+			}
+			task, _ := n.Data.Config["task"].(string)
+			if task == "" {
+				task = "detect"
+			}
+			if stage != "primary" && stage != "secondary" {
+				errors = append(errors, ValidationError{NodeID: ptr(n.ID), Field: "data.config.stage", Code: "unsupported", Message: "model stage must be primary or secondary"})
+			}
+			if task != "detect" && task != "pose" {
+				errors = append(errors, ValidationError{NodeID: ptr(n.ID), Field: "data.config.task", Code: "unsupported", Message: "DeepStream multi-model currently supports detect and pose tasks"})
+			}
+			if stage == "primary" {
+				primaryCount++
+				tracking, _ := n.Data.Config["track"].(bool)
+				if !tracking {
+					errors = append(errors, ValidationError{NodeID: ptr(n.ID), Field: "data.config.track", Code: "required", Message: "DeepStream primary zone-entry detection requires tracking"})
+				}
+				if task != "detect" {
+					errors = append(errors, ValidationError{NodeID: ptr(n.ID), Field: "data.config.task", Code: "unsupported_primary_task", Message: "the primary model must be a detect model"})
+				}
+			} else if task == "pose" {
+				// Pose runs on the full frame during an activation window; cropping
+				// to the pallet would exclude the person this use case needs.
+				if mode, _ := n.Data.Config["operate_on"].(string); mode != "full_frame" {
+					errors = append(errors, ValidationError{NodeID: ptr(n.ID), Field: "data.config.operate_on", Code: "required", Message: "secondary pose currently requires operate_on=full_frame"})
+				}
 			}
 		case "event":
 			eventCount++
@@ -545,8 +574,29 @@ func validateDeepStreamGraph(def graphDef) []ValidationError {
 	if cameraCount == 0 {
 		errors = append(errors, ValidationError{Field: "nodes", Code: "missing_camera", Message: "DeepStream workflow requires at least one camera node"})
 	}
-	if modelCount != 1 {
-		errors = append(errors, ValidationError{Field: "nodes", Code: "invalid_model_count", Message: "DeepStream workflow requires exactly one shared model node"})
+	if modelCount < 1 || modelCount > 4 {
+		errors = append(errors, ValidationError{Field: "nodes", Code: "invalid_model_count", Message: "DeepStream workflow requires between one and four model nodes"})
+	} else if primaryCount != 1 {
+		errors = append(errors, ValidationError{Field: "nodes", Code: "invalid_primary_model_count", Message: "DeepStream workflow requires exactly one primary model"})
+	}
+	if modelCount > 1 {
+		for _, n := range def.Nodes {
+			if graphNodeType(n.Type, n.Data.ToolType) != "model" {
+				continue
+			}
+			stage, _ := n.Data.Config["stage"].(string)
+			if stage != "secondary" {
+				continue
+			}
+			trigger, _ := n.Data.Config["trigger_model"].(string)
+			if trigger == "" || !modelKeys[trigger] {
+				errors = append(errors, ValidationError{NodeID: ptr(n.ID), Field: "data.config.trigger_model", Code: "invalid_reference", Message: "secondary model must reference an existing trigger_model tool key"})
+			}
+			classes, _ := n.Data.Config["trigger_classes"].([]any)
+			if len(classes) == 0 {
+				errors = append(errors, ValidationError{NodeID: ptr(n.ID), Field: "data.config.trigger_classes", Code: "required", Message: "secondary model requires at least one trigger class"})
+			}
+		}
 	}
 	if eventCount != 1 {
 		errors = append(errors, ValidationError{Field: "nodes", Code: "invalid_event_count", Message: "DeepStream workflow requires exactly one event node"})
@@ -2052,6 +2102,8 @@ func (h *WorkflowHandler) edgeGetDeploymentModel(w http.ResponseWriter, r *http.
 		OnnxURL:        onnxURL,
 		ExpiresAt:      time.Now().Add(24 * time.Hour).Format(time.RFC3339),
 		DeviceType:     edge.DeviceType,
+		TaskType:       mv.TaskType,
+		OutputMetadata: mv.OutputMetadata,
 	}
 	jsonOK(w, map[string]any{"data": info})
 }

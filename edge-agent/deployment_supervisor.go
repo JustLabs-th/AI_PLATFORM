@@ -452,17 +452,22 @@ func (s *DeploymentSupervisor) startDeployment(parentCtx context.Context, client
 	// config (empty = this project's latest trained version, resolved
 	// server-side; a UUID = a pinned version) — download and inject each
 	// one independently rather than the deployment sharing a single model.
-	modelNodeKeys, err := listModelNodeKeys(version.DefinitionJSON)
+	modelNodeSpecs, err := listModelNodeSpecs(version.DefinitionJSON)
 	if err != nil {
 		fail("invalid_definition", err.Error())
 		return
 	}
 	modelPaths := map[string]string{}
-	for _, nodeKey := range modelNodeKeys {
+	for _, nodeSpec := range modelNodeSpecs {
+		nodeKey := nodeSpec.NodeKey
 		report("deploying", "downloading model for "+nodeKey, "", nil)
 		modelInfo, err := client.GetDeploymentModel(cfg, d.ID, nodeKey)
 		if err != nil {
 			fail("model_download_failed", err.Error())
+			return
+		}
+		if err := validateModelArtifactContract(nodeSpec.Task, modelInfo); err != nil {
+			fail("model_artifact_contract_mismatch", fmt.Sprintf("model %s: %v", nodeKey, err))
 			return
 		}
 		modelFormat := "pytorch"

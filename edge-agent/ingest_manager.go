@@ -159,6 +159,17 @@ type ingestInferenceSpec struct {
 	NumClasses int     `json:"num_classes,omitempty"`
 }
 
+type ingestModelSpec struct {
+	ToolKey        string              `json:"tool_key"`
+	Task           string              `json:"task"`
+	Stage          string              `json:"stage"`
+	OperateOn      string              `json:"operate_on,omitempty"`
+	TriggerModel   string              `json:"trigger_model,omitempty"`
+	TriggerClasses []string            `json:"trigger_classes,omitempty"`
+	ActivationMS   int                 `json:"activation_ms,omitempty"`
+	Inference      ingestInferenceSpec `json:"inference"`
+}
+
 // ingestTrackerSpec configures nvtracker itself. Note what is NOT here:
 // DeepStreamTracker.MinTrackFrames and StaleTrackFrames are zone-logic
 // parameters (how many consecutive frames confirm a zone state), not tracker
@@ -200,6 +211,7 @@ type ingestControlOp struct {
 	DeploymentID string               `json:"deployment_id,omitempty"`
 	Cameras      []string             `json:"cameras,omitempty"`
 	Inference    *ingestInferenceSpec `json:"inference,omitempty"`
+	Models       []ingestModelSpec    `json:"models,omitempty"`
 	Tracker      *ingestTrackerSpec   `json:"tracker,omitempty"`
 	Mux          *ingestMuxSpec       `json:"mux,omitempty"`
 	Sources      []DeepStreamSource   `json:"sources,omitempty"`
@@ -222,6 +234,7 @@ type ingestControlOp struct {
 type ingestBranchSpec struct {
 	Cameras     []string
 	Inference   *ingestInferenceSpec
+	Models      []ingestModelSpec
 	Tracker     *ingestTrackerSpec
 	Mux         *ingestMuxSpec
 	Sources     []DeepStreamSource
@@ -273,6 +286,28 @@ func branchInferenceSpec(branch EdgeWorkflowBranch) *ingestInferenceSpec {
 	}
 }
 
+func branchModelSpecs(branch EdgeWorkflowBranch) []ingestModelSpec {
+	models := branch.Models
+	if len(models) == 0 && branch.Inference.ToolKey != "" {
+		models = []DeepStreamModel{{DeepStreamInference: branch.Inference, Task: "detect", Stage: "primary"}}
+	}
+	result := make([]ingestModelSpec, 0, len(models))
+	for _, model := range models {
+		engine := strings.TrimSpace(model.EnginePath)
+		if engine == "" {
+			return nil
+		}
+		if info, err := os.Stat(engine); err != nil || info.IsDir() || info.Size() == 0 {
+			log.Printf("[single-ingest] deployment=%s model=%s engine not ready (%s)", branch.Deployment.DeploymentID, model.ToolKey, engine)
+			return nil
+		}
+		result = append(result, ingestModelSpec{ToolKey: model.ToolKey, Task: model.Task, Stage: model.Stage,
+			OperateOn: model.OperateOn, TriggerModel: model.TriggerModel, TriggerClasses: append([]string(nil), model.TriggerClasses...), ActivationMS: model.ActivationMS,
+			Inference: ingestInferenceSpec{EnginePath: engine, Confidence: model.Confidence, IoU: model.IoU, MaxObjects: model.MaxObjects}})
+	}
+	return result
+}
+
 // desiredIngestBranches maps each active deployment to the branch spec the
 // native process should run: the sorted camera keys it consumes (restricted to
 // cameras actually bound on this Edge) plus its model and tracker settings.
@@ -297,7 +332,8 @@ func desiredIngestBranches(topology EdgeIngestTopology, bound map[string]ingestC
 		if len(branch.Event.Classes) > 0 && strings.TrimSpace(branch.Event.Classes[0]) != "" {
 			className = branch.Event.Classes[0]
 		}
-		spec := ingestBranchSpec{Cameras: keys, Sources: sources, Inference: branchInferenceSpec(branch),
+		modelSpecs := branchModelSpecs(branch)
+		spec := ingestBranchSpec{Cameras: keys, Sources: sources, Inference: branchInferenceSpec(branch), Models: modelSpecs,
 			ZoneConfig: &ingestZoneConfig{MinTrackFrames: branch.Tracker.MinTrackFrames,
 				StaleTrackFrames: branch.Tracker.StaleTrackFrames, ClassName: className}}
 		if spec.Inference != nil {
@@ -324,6 +360,7 @@ func diffIngestBranches(applied, desired map[string]ingestBranchSpec) (adds []in
 			DeploymentID: deploymentID,
 			Cameras:      spec.Cameras,
 			Inference:    spec.Inference,
+			Models:       spec.Models,
 			Tracker:      spec.Tracker,
 			Mux:          spec.Mux,
 			Sources:      spec.Sources,
@@ -786,7 +823,7 @@ func (m *IngestManager) runOnce(ctx context.Context) error {
 				return fmt.Errorf("write add_branch: %w", err)
 			}
 			appliedBranches[op.DeploymentID] = ingestBranchSpec{
-				Cameras: op.Cameras, Inference: op.Inference, Tracker: op.Tracker, Mux: op.Mux,
+				Cameras: op.Cameras, Inference: op.Inference, Models: op.Models, Tracker: op.Tracker, Mux: op.Mux,
 				Sources: op.Sources, ZoneConfig: op.ZoneConfig, BranchToken: op.BranchToken,
 			}
 		}

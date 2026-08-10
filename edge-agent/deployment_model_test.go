@@ -1,12 +1,36 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestValidateModelArtifactContract(t *testing.T) {
+	tests := []struct {
+		name     string
+		declared string
+		info     *ModelDownloadInfo
+		wantErr  bool
+	}{
+		{name: "legacy detect", declared: "detect", info: &ModelDownloadInfo{}},
+		{name: "task mismatch", declared: "pose", info: &ModelDownloadInfo{TaskType: "detect"}, wantErr: true},
+		{name: "pose missing metadata", declared: "pose", info: &ModelDownloadInfo{TaskType: "pose", OutputMetadata: json.RawMessage(`{}`)}, wantErr: true},
+		{name: "pose valid", declared: "pose", info: &ModelDownloadInfo{TaskType: "pose", OutputMetadata: json.RawMessage(`{"keypoint_count":17}`)}},
+		{name: "pose names mismatch", declared: "pose", info: &ModelDownloadInfo{TaskType: "pose", OutputMetadata: json.RawMessage(`{"keypoint_count":2,"keypoint_names":["nose"]}`)}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateModelArtifactContract(tt.declared, tt.info)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
 
 func TestSyncDeploymentModelFormatDownloadsONNXForDeepStream(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

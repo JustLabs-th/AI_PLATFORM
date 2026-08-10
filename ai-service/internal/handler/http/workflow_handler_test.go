@@ -260,6 +260,44 @@ func TestValidateWorkflowGraph_DeepStreamRequiresZonesAndTracking(t *testing.T) 
 	}
 }
 
+func TestValidateWorkflowGraph_DeepStreamAcceptsDetectToPoseCascade(t *testing.T) {
+	definition := []byte(`{
+		"schema_version":1,"main_node_id":"main1","runtime":{"backend":"deepstream"},
+		"nodes":[
+			{"id":"main1","type":"python_main","data":{"blocks":[{"id":"b1","order":1,"enabled":true,"code":"pass"}]}},
+			{"id":"cam1","type":"camera","data":{"tool_key":"camera-1","config":{"zones":[{"polygon":[[0,0],[1,0],[1,1]]}]}}},
+			{"id":"detector","type":"model","data":{"tool_key":"pallet-detector","config":{"stage":"primary","task":"detect","track":true}}},
+			{"id":"pose","type":"model","data":{"tool_key":"person-pose","config":{"stage":"secondary","task":"pose","operate_on":"full_frame","trigger_model":"pallet-detector","trigger_classes":["stacked_pallet"]}}},
+			{"id":"event1","type":"event","data":{"tool_key":"event-1","config":{"event_type":"safety.manual_pallet_move","schema_version":1,"output_schema":{"type":"object","properties":{}},"persistence_mode":"full_payload","retention_days":30}}}
+		],"edges":[]}`)
+	result := validateWorkflowGraph(definition)
+	if !result.Valid {
+		encoded, _ := json.Marshal(result.Errors)
+		t.Fatalf("expected detect-to-pose cascade to validate, got: %s", encoded)
+	}
+}
+
+func TestValidateWorkflowGraph_DeepStreamRejectsUnboundSecondary(t *testing.T) {
+	definition := []byte(`{
+		"schema_version":1,"runtime":{"backend":"deepstream"},"nodes":[
+			{"id":"cam1","type":"camera","data":{"tool_key":"camera-1","config":{"zones":[{"polygon":[[0,0],[1,0],[1,1]]}]}}},
+			{"id":"detector","type":"model","data":{"tool_key":"pallet-detector","config":{"track":true}}},
+			{"id":"pose","type":"model","data":{"tool_key":"person-pose","config":{"stage":"secondary","task":"pose","operate_on":"full_frame","trigger_model":"missing","trigger_classes":[]}}},
+			{"id":"event1","type":"event","data":{"tool_key":"event-1","config":{"event_type":"safety.test","schema_version":1,"output_schema":{"type":"object","properties":{}},"persistence_mode":"full_payload","retention_days":30}}}
+		],"edges":[]}`)
+	result := validateWorkflowGraph(definition)
+	if result.Valid {
+		t.Fatal("expected an unbound secondary model to fail validation")
+	}
+	codes := map[string]bool{}
+	for _, validationError := range result.Errors {
+		codes[validationError.Code] = true
+	}
+	if !codes["invalid_reference"] || !codes["required"] {
+		t.Fatalf("expected trigger reference and class errors, got: %#v", result.Errors)
+	}
+}
+
 func TestModelKeyForNode_ResolvesRealFrontendNodeShape(t *testing.T) {
 	definition := []byte(`{
 		"schema_version": 1,

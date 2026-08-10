@@ -55,3 +55,36 @@ func TestPrepareDeepStreamLaunchRequiresRuntimeFingerprint(t *testing.T) {
 		t.Fatal("expected invalid manifest or missing fingerprint to fail")
 	}
 }
+
+func TestPrepareDeepStreamLaunchBuildsEveryModelEngine(t *testing.T) {
+	temp := t.TempDir()
+	definition := []byte(`{"nodes":[
+		{"id":"cam","type":"camera","data":{"tool_key":"camera-1","config":{"camera_key":"cam-a","zones":[{"id":"z","polygon":[[0,0],[1,0],[1,1]]}]}}},
+		{"id":"primary","type":"model","data":{"tool_key":"pallet","config":{"track":true}}},
+		{"id":"secondary","type":"model","data":{"tool_key":"pose","config":{"stage":"secondary","task":"pose","operate_on":"full_frame","trigger_model":"pallet","trigger_classes":["stacked_pallet"]}}},
+		{"id":"event","type":"event","data":{"tool_key":"event-1","config":{"event_type":"safety.test"}}}
+	]}`)
+	paths := map[string]string{"pallet": filepath.Join(temp, "pallet.pt"), "pose": filepath.Join(temp, "pose.pt")}
+	for _, path := range paths {
+		if err := os.WriteFile(path, []byte(path), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &Config{FileConfig: FileConfig{Cameras: []CameraConfig{{Key: "cam-a", RtspURL: "rtsp://camera"}}}, RuntimeDir: temp, RuntimeFingerprint: "runtime"}
+	built := map[string]bool{}
+	plan, err := prepareDeepStreamLaunch(context.Background(), cfg, DeploymentDTO{ID: "dep"}, definition, paths, func(_ context.Context, spec UltralyticsEngineSpec) error {
+		built[filepath.Base(spec.ModelPath)] = true
+		return os.WriteFile(spec.EnginePath, []byte("engine"), 0600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !built["pallet.pt"] || !built["pose.pt"] || len(plan.Manifest.Models) != 2 {
+		t.Fatalf("not every model was prepared: built=%v models=%+v", built, plan.Manifest.Models)
+	}
+	for _, model := range plan.Manifest.Models {
+		if _, err := os.Stat(model.EnginePath); err != nil {
+			t.Fatalf("model %s engine missing: %v", model.ToolKey, err)
+		}
+	}
+}

@@ -59,6 +59,30 @@ func TestCompileDeepStreamManifestSupportsMultipleCameras(t *testing.T) {
 	}
 }
 
+func TestCompileDeepStreamManifestSupportsDetectToPoseCascade(t *testing.T) {
+	definition := []byte(`{"schema_version":1,"nodes":[
+		{"id":"camera","type":"camera","data":{"tool_key":"camera-1","config":{"camera_key":"cam1","zones":[{"id":"z1","polygon":[[0,0],[1,0],[1,1]]}]}}},
+		{"id":"pallet","type":"model","data":{"tool_key":"pallet-detector","config":{"stage":"primary","task":"detect","track":true}}},
+		{"id":"pose","type":"model","data":{"tool_key":"person-pose","config":{"stage":"secondary","task":"pose","operate_on":"full_frame","trigger_model":"pallet-detector","trigger_classes":["stacked_pallet"],"activation_ms":7000}}},
+		{"id":"event","type":"event","data":{"tool_key":"event-1","config":{"event_type":"safety.manual_pallet_move"}}}
+	]}`)
+	manifest, err := compileDeepStreamManifest(definition, DeploymentDTO{}, map[string]string{
+		"pallet-detector": "/models/pallet.pt", "person-pose": "/models/pose.pt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Models) != 2 {
+		t.Fatalf("expected two models, got %+v", manifest.Models)
+	}
+	if manifest.Inference.ToolKey != "pallet-detector" || manifest.Models[1].Task != "pose" || manifest.Models[1].Stage != "secondary" {
+		t.Fatalf("unexpected cascade contract: %+v", manifest)
+	}
+	if manifest.Models[1].OperateOn != "full_frame" || manifest.Models[1].TriggerModel != "pallet-detector" || manifest.Models[1].ActivationMS != 7000 {
+		t.Fatalf("secondary trigger contract was lost: %+v", manifest.Models[1])
+	}
+}
+
 func TestCompileDeepStreamManifestRejectsONNXAndTrackingDisabled(t *testing.T) {
 	d := DeploymentDTO{ID: "deployment-1"}
 	if _, err := compileDeepStreamManifest(deepStreamDefinition(), d, map[string]string{"model-1": "/models/model-v1.onnx"}); err == nil || !strings.Contains(err.Error(), "PyTorch") {

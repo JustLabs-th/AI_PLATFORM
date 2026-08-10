@@ -80,10 +80,12 @@ type CameraStatus struct {
 
 // ModelDownloadInfo — ข้อมูลที่ส่งให้ edge เพื่อโหลด model
 type ModelDownloadInfo struct {
-	ModelVersionID string `json:"model_version_id"`
-	VersionNum     int    `json:"version_num"`
-	DownloadURL    string `json:"download_url"` // presigned URL จาก MinIO
-	OnnxURL        string `json:"onnx_url"`     // presigned URL สำหรับ .onnx (mobile ใช้)
-	ExpiresAt      string `json:"expires_at"`
-	DeviceType     string `json:"device_type"` // บอก edge ว่าเป็น format ไหน
+	ModelVersionID string  `json:"model_version_id"`
+	VersionNum     int     `json:"version_num"`
+	DownloadURL    string  `json:"download_url"` // presigned URL จาก MinIO
+	OnnxURL        string  `json:"onnx_url"`     // presigned URL สำหรับ .onnx (mobile ใช้)
+	ExpiresAt      string  `json:"expires_at"`
+	TaskType       string  `json:"task_type"`
+	OutputMetadata RawJSON `json:"output_metadata"`
+	DeviceType     string  `json:"device_type"` // บอก edge ว่าเป็น format ไหน
 }

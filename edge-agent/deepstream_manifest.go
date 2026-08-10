@@ -18,6 +18,7 @@ type DeepStreamManifest struct {
 	Deployment    DeepStreamDeployment `json:"deployment"`
 	Sources       []DeepStreamSource   `json:"sources"`
 	Inference     DeepStreamInference  `json:"inference"`
+	Models        []DeepStreamModel    `json:"models,omitempty"`
 	Tracker       DeepStreamTracker    `json:"tracker"`
 	Event         DeepStreamEvent      `json:"event"`
 	WebRTC        DeepStreamWebRTC     `json:"webrtc"`
@@ -46,6 +47,16 @@ type DeepStreamInference struct {
 	Confidence float64 `json:"confidence"`
 	IoU        float64 `json:"iou"`
 	MaxObjects int     `json:"max_objects"`
+}
+
+type DeepStreamModel struct {
+	DeepStreamInference
+	Task           string   `json:"task"`
+	Stage          string   `json:"stage"`
+	OperateOn      string   `json:"operate_on,omitempty"`
+	TriggerModel   string   `json:"trigger_model,omitempty"`
+	TriggerClasses []string `json:"trigger_classes,omitempty"`
+	ActivationMS   int      `json:"activation_ms,omitempty"`
 }
 
 type DeepStreamTracker struct {
@@ -85,7 +96,8 @@ func compileDeepStreamManifest(definitionJSON []byte, deployment DeploymentDTO, 
 	}
 	nodes, _ := raw["nodes"].([]any)
 	var cameraNodes []map[string]any
-	var modelNode, eventNode map[string]any
+	var modelNodes []map[string]any
+	var eventNode map[string]any
 	for _, item := range nodes {
 		node, _ := item.(map[string]any)
 		data, _ := node["data"].(map[string]any)
@@ -93,10 +105,7 @@ func compileDeepStreamManifest(definitionJSON []byte, deployment DeploymentDTO, 
 		case "camera":
 			cameraNodes = append(cameraNodes, node)
 		case "model":
-			if modelNode != nil {
-				return DeepStreamManifest{}, fmt.Errorf("DeepStream workflow requires exactly one model node")
-			}
-			modelNode = node
+			modelNodes = append(modelNodes, node)
 		case "event":
 			if eventNode != nil {
 				return DeepStreamManifest{}, fmt.Errorf("DeepStream workflow requires exactly one event node")
@@ -104,11 +113,10 @@ func compileDeepStreamManifest(definitionJSON []byte, deployment DeploymentDTO, 
 			eventNode = node
 		}
 	}
-	if len(cameraNodes) == 0 || modelNode == nil || eventNode == nil {
+	if len(cameraNodes) == 0 || len(modelNodes) == 0 || eventNode == nil {
 		return DeepStreamManifest{}, fmt.Errorf("DeepStream workflow requires at least one camera, one model, and one event node")
 	}
 
-	modelData, modelCfg := nodeDataConfig(modelNode)
 	eventData, eventCfg := nodeDataConfig(eventNode)
 	sources := make([]DeepStreamSource, 0, len(cameraNodes))
 	seenCameraKeys := make(map[string]bool, len(cameraNodes))
@@ -128,13 +136,45 @@ func compileDeepStreamManifest(definitionJSON []byte, deployment DeploymentDTO, 
 		}
 		sources = append(sources, DeepStreamSource{SourceID: sourceID, ToolKey: nodeToolKey(cameraData), CameraKey: cameraKey, LatencyMS: intValue(cameraCfg["latency_ms"], 200), Zones: zones})
 	}
-	modelToolKey := nodeToolKey(modelData)
-	modelPath := modelPaths[modelToolKey]
-	if strings.ToLower(filepath.Ext(modelPath)) != ".pt" {
-		return DeepStreamManifest{}, fmt.Errorf("DeepStream model %q requires resolved PyTorch weights", modelToolKey)
+	models := make([]DeepStreamModel, 0, len(modelNodes))
+	var primary DeepStreamInference
+	primaryCount := 0
+	primaryMinTrackFrames := 3
+	for _, modelNode := range modelNodes {
+		modelData, modelCfg := nodeDataConfig(modelNode)
+		toolKey := nodeToolKey(modelData)
+		modelPath := modelPaths[toolKey]
+		if strings.ToLower(filepath.Ext(modelPath)) != ".pt" {
+			return DeepStreamManifest{}, fmt.Errorf("DeepStream model %q requires resolved PyTorch weights", toolKey)
+		}
+		stage := stringValue(modelCfg["stage"])
+		if stage == "" {
+			stage = "primary"
+		}
+		task := stringValue(modelCfg["task"])
+		if task == "" {
+			task = "detect"
+		}
+		if stage == "primary" {
+			primaryCount++
+			primaryMinTrackFrames = maxInt(3, intValue(modelCfg["min_track_frames"], 3))
+			if !boolValue(modelCfg["track"]) {
+				return DeepStreamManifest{}, fmt.Errorf("DeepStream primary model %q requires tracking enabled", toolKey)
+			}
+		}
+		inference := DeepStreamInference{ToolKey: toolKey, ModelPath: modelPath,
+			EnginePath: strings.TrimSuffix(modelPath, filepath.Ext(modelPath)) + fmt.Sprintf(".batch%d.fp16.engine", len(sources)),
+			Precision:  "fp16", Confidence: floatValue(modelCfg["confidence"], .5), IoU: floatValue(modelCfg["iou"], .45), MaxObjects: intValue(modelCfg["max_det"], 300)}
+		model := DeepStreamModel{DeepStreamInference: inference, Task: task, Stage: stage,
+			OperateOn: stringValue(modelCfg["operate_on"]), TriggerModel: stringValue(modelCfg["trigger_model"]),
+			TriggerClasses: stringSliceValue(modelCfg["trigger_classes"]), ActivationMS: intValue(modelCfg["activation_ms"], 5000)}
+		models = append(models, model)
+		if stage == "primary" {
+			primary = inference
+		}
 	}
-	if !boolValue(modelCfg["track"]) {
-		return DeepStreamManifest{}, fmt.Errorf("DeepStream vehicle zone-entry requires tracking enabled")
+	if primaryCount != 1 {
+		return DeepStreamManifest{}, fmt.Errorf("DeepStream workflow requires exactly one primary model")
 	}
 
 	eventType := stringValue(eventCfg["event_type"])
@@ -146,13 +186,13 @@ func compileDeepStreamManifest(definitionJSON []byte, deployment DeploymentDTO, 
 		persistence = "full_payload"
 	}
 
-	enginePath := strings.TrimSuffix(modelPath, filepath.Ext(modelPath)) + fmt.Sprintf(".batch%d.fp16.engine", len(sources))
 	return DeepStreamManifest{
 		SchemaVersion: deepStreamManifestVersion,
 		Deployment:    DeepStreamDeployment{ProjectID: deployment.ProjectID, WorkflowVersionID: deployment.WorkflowVersionID, DeploymentID: deployment.ID, EdgeID: deployment.EdgeID},
 		Sources:       sources,
-		Inference:     DeepStreamInference{ToolKey: modelToolKey, ModelPath: modelPath, EnginePath: enginePath, Precision: "fp16", Confidence: floatValue(modelCfg["confidence"], .5), IoU: floatValue(modelCfg["iou"], .45), MaxObjects: intValue(modelCfg["max_det"], 300)},
-		Tracker:       DeepStreamTracker{Enabled: true, MinTrackFrames: maxInt(3, intValue(modelCfg["min_track_frames"], 3)), StaleTrackFrames: 90},
+		Inference:     primary,
+		Models:        models,
+		Tracker:       DeepStreamTracker{Enabled: true, MinTrackFrames: primaryMinTrackFrames, StaleTrackFrames: 90},
 		Event:         DeepStreamEvent{NodeID: stringValue(eventNode["id"]), ToolKey: nodeToolKey(eventData), EventType: eventType, SchemaVersion: intValue(eventCfg["schema_version"], 1), PersistenceMode: persistence, Classes: []string{"motortruck"}},
 		WebRTC:        DeepStreamWebRTC{Enabled: true, Codec: "h264", Width: 1280, Height: 720, FPS: 15, BitrateKbps: 2000},
 	}, nil
@@ -203,7 +243,17 @@ func parseDeepStreamZones(value any) ([]DeepStreamZone, error) {
 }
 
 func stringValue(v any) string { s, _ := v.(string); return s }
-func boolValue(v any) bool     { b, _ := v.(bool); return b }
+func stringSliceValue(v any) []string {
+	items, _ := v.([]any)
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if value, ok := item.(string); ok && strings.TrimSpace(value) != "" {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+func boolValue(v any) bool { b, _ := v.(bool); return b }
 func floatValue(v any, fallback float64) float64 {
 	if n, ok := v.(float64); ok {
 		return n

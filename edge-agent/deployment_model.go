@@ -1,10 +1,51 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 )
+
+type poseOutputMetadata struct {
+	KeypointCount int      `json:"keypoint_count"`
+	KeypointNames []string `json:"keypoint_names"`
+}
+
+// validateModelArtifactContract fails before download/export when a Workflow
+// node and its selected artifact describe different inference outputs.
+func validateModelArtifactContract(declaredTask string, info *ModelDownloadInfo) error {
+	if info == nil {
+		return fmt.Errorf("model artifact metadata is missing")
+	}
+	if declaredTask == "" {
+		declaredTask = "detect"
+	}
+	artifactTask := info.TaskType
+	if artifactTask == "" {
+		artifactTask = "detect"
+	}
+	if artifactTask != declaredTask {
+		return fmt.Errorf("workflow declares task %q but artifact provides %q", declaredTask, artifactTask)
+	}
+	if declaredTask != "pose" {
+		return nil
+	}
+	var metadata poseOutputMetadata
+	if len(info.OutputMetadata) == 0 || string(info.OutputMetadata) == "null" {
+		return fmt.Errorf("pose artifact requires output_metadata.keypoint_count")
+	}
+	if err := json.Unmarshal(info.OutputMetadata, &metadata); err != nil {
+		return fmt.Errorf("invalid pose output_metadata: %w", err)
+	}
+	if metadata.KeypointCount <= 0 {
+		return fmt.Errorf("pose artifact requires output_metadata.keypoint_count greater than zero")
+	}
+	if len(metadata.KeypointNames) > 0 && len(metadata.KeypointNames) != metadata.KeypointCount {
+		return fmt.Errorf("pose output_metadata has %d keypoint_names, expected %d", len(metadata.KeypointNames), metadata.KeypointCount)
+	}
+	return nil
+}
 
 // syncDeploymentModel downloads the model version resolved for one Model
 // node into its own per-deployment-per-node directory
