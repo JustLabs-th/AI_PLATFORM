@@ -44,6 +44,30 @@ func TestEvidenceDirNameIsCollisionSafe(t *testing.T) {
 	}
 }
 
+func TestClaimSnapshotCreatesIndependentEventFiles(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "shared.jpg")
+	writeTestJPEG(t, source, 64, 64)
+	manager := NewEvidenceManager(&Config{EvidenceDir: root}, nil)
+	first, err := manager.claimSnapshot("event-1", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := manager.claimSnapshot("event-2", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatal("events shared one claimed snapshot path")
+	}
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	if !validEvidenceImage(second) {
+		t.Fatal("removing one event claim invalidated another event's snapshot")
+	}
+}
+
 func writeTestJPEG(t *testing.T, path string, width, height int) {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, width, height))

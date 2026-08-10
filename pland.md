@@ -118,19 +118,19 @@ Go supervisor and the native binary now scrub proxy variables from the ingest pr
 > remove the dependency). There is no WAN route and the corporate proxy at `192.168.75.10:8080`
 > answers `407`, so `apt` cannot install anything until credentials are configured — and any
 > proxy configuration must set `no_proxy` for the camera subnet. The backend at `192.168.89.15`
-> serves a self-signed certificate (`CN=192.168.89.12`, no `subjectAltName`). This does **not**
-> block the Edge: `client.go` sets `InsecureSkipVerify: true` unconditionally, and a live probe
-> from the device reached `https://192.168.89.15/api/ai/v1/edge/register` (401 from the Go API
-> with a deliberately wrong secret, i.e. the route exists and TLS was not the obstacle).
+> serves a self-signed certificate (`CN=192.168.89.12`, no `subjectAltName`). A historical probe
+> reached `https://192.168.89.15/api/ai/v1/edge/register` only because the old client disabled
+> verification globally. With the production-safe client below, this certificate blocks the Edge
+> and browsers.
 > It does block browsers, and installing the certificate as a trusted CA is not a workaround —
 > verification then fails with `IP address mismatch` because there is no SAN and CN is no longer
 > consulted. The gateway must reissue with `subjectAltName=IP:192.168.89.15`. Plain HTTP is not
 > an alternative today: port 80 is open but 301-redirects every path to HTTPS, and 8080/8000/3000
 > are closed.
-> Related risk worth scheduling: because `InsecureSkipVerify` has no opt-out, the Edge sends its
-> per-device token over an unauthenticated channel, so anything on the LAN can impersonate the
-> backend and harvest it. Once the certificate carries a SAN, verification should become the
-> default with an explicit dev-only escape hatch.
+> **Closed in the Phase 0-4 production re-audit (2026-08-10):** TLS verification is now the
+> default, `EDGE_TLS_CA_FILE` supports a private CA, TLS 1.2 is the minimum, and only the explicit
+> dev switch `EDGE_TLS_INSECURE=true` disables verification. An invalid CA fails requests closed
+> without panicking the Agent. The gateway still needs a certificate whose SAN contains its IP.
 
 ## Phase 2 - Shared decode and Workflow branches
 
@@ -478,8 +478,8 @@ reports "building TensorRT engine" only on a miss.
   epoch second, the same convention v1 used, so segment selection does not care which runtime
   wrote them. Quota is `evidence_max_files`, default 90 = v1's 90-second window.)
 - [x] Assemble before/after video without re-encoding. (MPEG-TS is designed to be sliced and
-  rejoined at packet boundaries, so the segments byte-concatenate; `h264parse ! qtmux` then
-  repackages into MP4 without touching an encoded frame.)
+  rejoined at packet boundaries, so the segments byte-concatenate; `parsebin ! qtmux` selects
+  the H.264/H.265 parser and repackages into MP4 without touching an encoded frame.)
 - [x] Capture snapshot and object crop from the exact detection frame/timestamp.
 - [x] Validate bbox bounds, image dimensions, camera identity, and upload lifecycle.
 
@@ -555,14 +555,142 @@ Evidence failures are isolated: a bus error from the evidence leg is attributed 
 camera and tears down only that leg, verified by making the buffer directory unwritable and
 confirming the camera kept streaming at full frame rate.
 
+### Phase 0-4 production re-audit — 2026-08-10
+
+The pre-Phase-5 review found and closed several integration gaps that unit-level phase checks had
+not exercised together:
+
+- `SINGLE_INGEST_V2` no longer launches the legacy per-deployment DeepStream process after adding
+  a shared branch. The Agent owns only that deployment's Python metadata filter/event sink and
+  waits for the shared native branch to report ready. Python process exit is monitored directly,
+  so a quiet workflow cannot remain falsely Running after its logic process dies.
+- Branch control carries remapped Edge-global source IDs, per-camera zones, and debounce/class
+  configuration. Event attribution trusts a validated `camera_key` and falls back to source ID,
+  avoiding Workflow-local versus Edge-global ID mismatches.
+- Native branch updates are transactional: a uniquely named candidate is built beside the live
+  branch and only a successful candidate replaces the old map node. Failed preparation leaves the
+  old topology alive until the supervisor handles the failed deployment.
+- Branch state includes a deterministic native-contract token. The supervisor rejects stale
+  `attached` state from a previous model/topology; Python-only changes retain the same token and
+  therefore still avoid inference rebuilds.
+- Exact-frame snapshots are claimed to a unique per-event file before deferred video assembly.
+  Snapshot/crop upload no longer depends on video availability, and claim files are cleaned when
+  the queue cannot accept a job, preventing same-frame events from deleting one another's image.
+- Evidence MP4 remux accepts H.264 and H.265 through `parsebin`; native stderr reaches the journal
+  instead of being discarded.
+
+Host verification: `go test ./...`, `go vet ./...`, and `git diff --check` pass. Native compilation
+and media integration run on the JetPack target because the Windows host does not provide the
+NVIDIA/GStreamer headers; the completed target result follows.
+
+**On-device gate passed 2026-08-10 (`edge@192.168.89.220`).** The native targets compiled clean on
+L4T R36.4.4 / DeepStream 7.1 / TensorRT 10.3. The single-ingest suite proved two cameras remain
+two RTSP sessions across duplicate Workflow attachment, decode stays one-per-camera, removal is
+isolated, and no URI leaks. A targeted failed-replacement test proved the old branch remains until
+explicit removal. Deterministic zone replay passed for H.264 at two mux resolutions and H.265
+(41 entry events per case). Real-camera evidence passed connection count, no-decode recording,
+quota, failure isolation, clean teardown and playable remux; exact-frame replay passed 62/62
+events across two mux sizes at full 1920x1080 source resolution. The updated Agent and ingest
+manager are installed with timestamped rollback binaries; after two heartbeat intervals the
+service remained active at about 63 MB with no legacy per-deployment runtime or FFmpeg retry.
+
+The backend certificate still has no SAN (`CN=192.168.89.12` while the Edge connects to
+192.168.89.15), so `/etc/systemd/system/edge-agent.service.d/20-single-ingest-v2.conf` temporarily
+sets `EDGE_TLS_INSECURE=true`. Rotate the gateway certificate to include
+`subjectAltName=IP:192.168.89.15`, then remove that override to complete the TLS production gate.
+
 ## Phase 5 - Shared WebRTC preview
 
-- Replace per-viewer FFmpeg RTSP readers with a branch from the encoded tee.
-- Use H.264 passthrough when browser-compatible and Jetson hardware encoding otherwise.
-- Keep signaling/auth through Backend while media goes Edge to Frontend.
-- Add client limits, idle timeout, leaky queues, and preview health.
+- [x] Replace per-viewer FFmpeg RTSP readers with a branch from the encoded tee. (native side:
+  one `webrtcbin` per viewer, hung off the camera's existing tee — `queue → h264parse →
+  rtph264pay → capsfilter → webrtcbin`. Verified 4 concurrent viewers on one camera with the
+  upstream session count unmoved at 1.)
+- [x] Use H.264 passthrough when browser-compatible and Jetson hardware encoding otherwise.
+- [ ] Keep signaling/auth through Backend while media goes Edge to Frontend. (native control
+  protocol is in place; the Agent, Backend, and Frontend legs are not.)
+- [ ] Add client limits, idle timeout, leaky queues, and preview health. (leaky queues done;
+  limits and timeouts belong to the Agent/Backend legs.)
 
 Exit criteria: multiple viewers do not add upstream RTSP connections and LAN glass-to-glass latency remains within 100-300 ms under nominal load.
+**Half met.** The connection-count half is verified on-device by `tools/verify_webrtc_preview.sh`.
+Latency cannot be measured until a real browser is in the loop, so it stays open until the
+Frontend leg lands.
+
+### Status: native complete, three subsystems remaining
+
+`ai-edge-ingest-manager` speaks the full signalling protocol and delivers decodable media. Still
+to do: the Agent's `live_preview.go` (still the last ffmpeg caller in the tree), the Backend's
+signalling relay, and the Frontend's `RTCPeerConnection` player.
+
+Control ops added (stdin): `start_preview`, `preview_answer`, `preview_ice`, `stop_preview`.
+Status lines added (stdout): `preview_offer`, `preview_ice`, `preview_state`.
+The Agent relays these verbatim between the Backend and the native process; media never touches
+either. SDP goes through `redact_uris()` on the way out like everything else — it should never
+contain a URI, but the invariant is that nothing this process writes can.
+
+### `webrtcbin` needs a package that is not `libnice10`
+
+The device had `libnice10` installed and `ldd` showed `libgstwebrtc.so` linked against it, so the
+ICE stack looked present. It was not: `webrtcbin` returns **NULL from every request-pad call** with
+`libnice elements are not available`, because it needs the `nicesrc`/`nicesink` *elements*, which
+ship in the separate `gstreamer1.0-nice` package. Nothing about the failure names the missing
+package, and a NULL pad reads as an ordinary linking problem.
+
+Installed on the Jetson as `gstreamer1.0-nice_0.1.18-2_arm64.deb` (side-loaded — the device has no
+WAN and `/var/lib/apt/lists/` is empty). All four of its dependencies were already satisfied. The
+CMake check for `gstreamer-webrtc-1.0` is deliberately `REQUIRED` and carries a comment about this,
+because a build that quietly produces a preview-less binary is much worse to diagnose.
+
+### A request pad without caps cannot produce an offer
+
+`webrtcbin`'s `sink_%u` pad must be requested **with** the RTP caps attached. Request it bare and
+`create-offer` completes but replies with no offer at all — no error, no warning, just an empty
+promise. The caps are what become the offer's codec line, so they have to be known before
+negotiation rather than arriving later from upstream.
+
+The offer this produces carries `packetization-mode=1`, inline `sprop-parameter-sets`, and
+`nack pli`, which is what a browser needs to start decoding mid-stream.
+
+### One `webrtcbin` per viewer, one encoder per camera
+
+These pull in opposite directions and the split matters:
+
+- **Per viewer**: the peer connection itself. Each viewer needs its own RTP sequence/SSRC space and
+  its own DTLS/SRTP session, and a stalled viewer must not perturb anyone else's stream. Parsing
+  and packetising cost a few percent of a core at 1080p30 and no GPU at all.
+- **Per camera**: the H.265 transcode. NVENC sessions are a small fixed hardware resource, so a
+  camera browsers cannot decode gets **one** shared `nvvideoconvert → nvv4l2h264enc → tee`, and
+  every viewer taps that. Verified: two viewers on an H.265 camera, one encoder leg.
+
+Preview transcode is capped at 1280x720 — a browser panel gains nothing from encoding 4K, and the
+NVENC bandwidth is better spent on inference and evidence.
+
+H.264 cameras never build any of this. Their viewers attach to the encoded tee directly: no decode,
+no encode, no GPU.
+
+### Time-to-first-frame differs by path
+
+On passthrough, an RTSP camera will not honour a downstream keyframe request, so a joining viewer
+waits for the camera's own GOP (typically 1-4s). `config-interval=-1` at least guarantees SPS/PPS
+accompany that IDR. On the transcode path we own the GOP, so `idrinterval` is set to ~1s and the
+wait is bounded. Worth knowing before someone reports preview as "slow to start" on one camera and
+not another.
+
+### Hardware is released when the audience leaves
+
+An H.265 preview is a decode consumer in its own right, which `release_decode_if_idle` did not
+know: the last Workflow leaving a camera would have torn decode out from under everyone watching.
+It now treats previews as decode holders, and the last viewer to leave hands back both the encoder
+and — if no Workflow wants it either — the decoder.
+
+### A promise you wait on inside its own callback loses its reply
+
+Cost an hour, and worth recording because it produced a perfectly plausible wrong conclusion. The
+test viewer called `promise.wait()` inside that promise's own change callback. The promise is
+already settled there, so the call looks harmless — but the reply comes back empty, `create-answer`
+yields `None`, and the viewer reports **zero frames**. That is indistinguishable from a broken Edge,
+and the Edge was fine: it had produced a valid offer and 84 ICE candidates. Isolating the answerer
+against a captured offer is what separated the two.
 
 ## Phase 6 - Deployment reconciliation and recovery
 
@@ -636,7 +764,8 @@ the Agent can size anything.
 
 - [ ] Exactly one upstream RTSP session per camera.
 - [ ] Multiple Workflows and different models can share one camera.
-- [ ] Preview/evidence do not increase upstream connection count.
+- [x] Preview/evidence do not increase upstream connection count. (evidence in Phase 4; preview
+      verified with 4 concurrent viewers on one camera, `verify_webrtc_preview.sh`)
 - [ ] Slow branches cannot block ingest or other branches.
 - [ ] cam1 and cam2 produce correctly attributed events and evidence.
 - [ ] Snapshot/crop use the exact detection frame.

@@ -10,6 +10,19 @@ Target baseline: JetPack 5.1.2, DeepStream 6.3, TensorRT 8.5.x. The single-inges
 v2 work targets JetPack 6.2 (L4T R36.4.x, GStreamer 1.20) with DeepStream 7.1 and
 TensorRT 10.3; both platforms build warning-free from this tree.
 
+## Runtime dependency: `gstreamer1.0-nice`
+
+The WebRTC preview needs the `nicesrc`/`nicesink` elements, which ship in
+`gstreamer1.0-nice` — a **different package from `libnice10`**. With only
+`libnice10` installed, `webrtcbin` loads, links against libnice, inspects
+normally, and then returns NULL from every request-pad call with
+`libnice elements are not available`. Nothing in that failure names the package.
+
+```sh
+sudo apt-get install gstreamer1.0-nice   # or side-load the .deb on an offline device
+gst-inspect-1.0 nicesrc                  # must print a factory, not nothing
+```
+
 Build on the target Jetson after DeepStream development files are installed:
 
 ```sh
@@ -39,6 +52,7 @@ C1=10.0.0.5 tools/verify_zones.sh                   # zones load and evaluate
 tools/verify_zone_events.sh                         # entries fire, H.264 and H.265
 C1=10.0.0.5 tools/verify_evidence.sh                # rolling segments, quota, isolation
 tools/verify_exact_frame_snapshots.sh               # snapshot IS the detection frame
+tools/verify_webrtc_preview.sh                      # many viewers, still one RTSP session
 ```
 
 `BUILD=...` points any of them at another build directory.
@@ -56,5 +70,14 @@ that produces no EOS at all. Run both sets — the synthetic suite is the
 deterministic, repeatable check; the real-camera suite is the one that catches
 hardware behaviour.
 
-Still uncovered: H.265 sources (the test server encodes H.264 only, and no
-real H.265 camera has been available).
+`verify_webrtc_preview.sh` deserves a note on what it does *not* accept as
+proof. ICE can complete and DTLS can hand shake while zero video is delivered —
+that is what a broken preview actually looks like — so the viewer
+(`tools/webrtc_test_viewer.py`, a stand-in for the browser) decodes the stream
+and the assertion is on frame count, never on connection state. It covers both
+codec paths: H.264 passthrough off the encoded tee, and H.265 through the shared
+transcode, where it also asserts that two viewers consume only one NVENC session.
+
+Still uncovered: real H.265 *cameras* (the checks use a replayed H.265 clip; no
+real H.265 camera has been available), and glass-to-glass latency, which needs a
+real browser and so stays open until the Frontend leg lands.

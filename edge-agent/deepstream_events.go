@@ -70,12 +70,27 @@ func (s *deepStreamEventSink) cameraKeyFor(sourceID int) (string, bool) {
 	return "", false
 }
 
+func (s *deepStreamEventSink) cameraKeyForDetection(detection deepStreamDetection) (string, bool) {
+	var payload struct {
+		CameraKey string `json:"camera_key"`
+	}
+	if json.Unmarshal(detection.Payload, &payload) == nil && payload.CameraKey != "" {
+		for _, source := range s.manifest.Sources {
+			if source.CameraKey == payload.CameraKey {
+				return payload.CameraKey, true
+			}
+		}
+		return "", false
+	}
+	return s.cameraKeyFor(detection.SourceID)
+}
+
 func (s *deepStreamEventSink) handle(detection deepStreamDetection) error {
 	if len(detection.Payload) == 0 || !json.Valid(detection.Payload) {
 		log.Printf("[deepstream] discarded invalid event contract")
 		return nil
 	}
-	cameraKey, ok := s.cameraKeyFor(detection.SourceID)
+	cameraKey, ok := s.cameraKeyForDetection(detection)
 	if !ok {
 		log.Printf("[deepstream] discarded event for unknown source %d", detection.SourceID)
 		return nil

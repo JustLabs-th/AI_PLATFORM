@@ -18,6 +18,7 @@ type pythonMetadataFilter struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	stdout *bufio.Scanner
+	done   <-chan error
 	mu     sync.Mutex
 }
 
@@ -117,11 +118,16 @@ func startPythonMetadataFilter(ctx context.Context, pythonExecutable, workDir, h
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start Python metadata logic: %w", err)
 	}
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+		close(done)
+	}()
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 64<<10), maxDeepStreamEventLineBytes)
 	if !scanner.Scan() {
 		_ = stdin.Close()
-		_ = cmd.Wait()
+		<-done
 		return nil, fmt.Errorf("Python metadata logic failed during startup")
 	}
 	var ready struct {
@@ -129,10 +135,10 @@ func startPythonMetadataFilter(ctx context.Context, pythonExecutable, workDir, h
 	}
 	if json.Unmarshal(scanner.Bytes(), &ready) != nil || !ready.Ready {
 		_ = stdin.Close()
-		_ = cmd.Wait()
+		<-done
 		return nil, fmt.Errorf("Python metadata logic did not complete startup")
 	}
-	return &pythonMetadataFilter{cmd: cmd, stdin: stdin, stdout: scanner}, nil
+	return &pythonMetadataFilter{cmd: cmd, stdin: stdin, stdout: scanner, done: done}, nil
 }
 
 type EvidenceRequest struct {
@@ -183,5 +189,5 @@ func (f *pythonMetadataFilter) apply(event json.RawMessage, defaultEventType str
 
 func (f *pythonMetadataFilter) close() {
 	_ = f.stdin.Close()
-	_ = f.cmd.Wait()
+	<-f.done
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -148,6 +150,12 @@ type ingestMuxSpec struct {
 	BatchedPushTimeoutUS int `json:"batched_push_timeout_us,omitempty"`
 }
 
+type ingestZoneConfig struct {
+	MinTrackFrames   int    `json:"min_track_frames"`
+	StaleTrackFrames int    `json:"stale_track_frames"`
+	ClassName        string `json:"class_name"`
+}
+
 type ingestControlOp struct {
 	Op        string `json:"op"`
 	CameraKey string `json:"camera_key,omitempty"`
@@ -164,6 +172,9 @@ type ingestControlOp struct {
 	Inference    *ingestInferenceSpec `json:"inference,omitempty"`
 	Tracker      *ingestTrackerSpec   `json:"tracker,omitempty"`
 	Mux          *ingestMuxSpec       `json:"mux,omitempty"`
+	Sources      []DeepStreamSource   `json:"sources,omitempty"`
+	ZoneConfig   *ingestZoneConfig    `json:"zone_config,omitempty"`
+	BranchToken  string               `json:"branch_token,omitempty"`
 	// Evidence recording for this camera, on add_camera only. Empty
 	// EvidenceDir means this camera does not buffer evidence.
 	EvidenceDir      string `json:"evidence_dir,omitempty"`
@@ -175,10 +186,13 @@ type ingestControlOp struct {
 // same cameras, so comparing camera keys alone would silently leave the old
 // model running on the Edge.
 type ingestBranchSpec struct {
-	Cameras   []string
-	Inference *ingestInferenceSpec
-	Tracker   *ingestTrackerSpec
-	Mux       *ingestMuxSpec
+	Cameras     []string
+	Inference   *ingestInferenceSpec
+	Tracker     *ingestTrackerSpec
+	Mux         *ingestMuxSpec
+	Sources     []DeepStreamSource
+	ZoneConfig  *ingestZoneConfig
+	BranchToken string
 }
 
 func equalSpecPtr[T comparable](a, b *T) bool {
@@ -189,17 +203,14 @@ func equalSpecPtr[T comparable](a, b *T) bool {
 }
 
 func (s ingestBranchSpec) equal(other ingestBranchSpec) bool {
-	if len(s.Cameras) != len(other.Cameras) {
-		return false
-	}
-	for i := range s.Cameras {
-		if s.Cameras[i] != other.Cameras[i] {
-			return false
-		}
-	}
-	return equalSpecPtr(s.Inference, other.Inference) &&
-		equalSpecPtr(s.Tracker, other.Tracker) &&
-		equalSpecPtr(s.Mux, other.Mux)
+	return reflect.DeepEqual(s, other)
+}
+
+func branchToken(spec ingestBranchSpec) string {
+	spec.BranchToken = ""
+	raw, _ := json.Marshal(spec)
+	sum := sha256.Sum256(raw)
+	return fmt.Sprintf("%x", sum[:8])
 }
 
 // branchInferenceSpec converts a branch's manifest inference block into the
@@ -235,20 +246,31 @@ func desiredIngestBranches(topology EdgeIngestTopology, bound map[string]ingestC
 	desired := make(map[string]ingestBranchSpec, len(topology.Branches))
 	for _, branch := range topology.Branches {
 		var keys []string
+		var sources []DeepStreamSource
 		for _, source := range branch.Sources {
-			if _, ok := bound[source.CameraKey]; ok {
+			if binding, ok := bound[source.CameraKey]; ok {
 				keys = append(keys, source.CameraKey)
+				source.SourceID = binding.SourceID
+				sources = append(sources, source)
 			}
 		}
 		if len(keys) == 0 {
 			continue
 		}
 		sort.Strings(keys)
-		spec := ingestBranchSpec{Cameras: keys, Inference: branchInferenceSpec(branch)}
+		sort.Slice(sources, func(i, j int) bool { return sources[i].SourceID < sources[j].SourceID })
+		className := "motortruck"
+		if len(branch.Event.Classes) > 0 && strings.TrimSpace(branch.Event.Classes[0]) != "" {
+			className = branch.Event.Classes[0]
+		}
+		spec := ingestBranchSpec{Cameras: keys, Sources: sources, Inference: branchInferenceSpec(branch),
+			ZoneConfig: &ingestZoneConfig{MinTrackFrames: branch.Tracker.MinTrackFrames,
+				StaleTrackFrames: branch.Tracker.StaleTrackFrames, ClassName: className}}
 		if spec.Inference != nil {
 			// nvtracker only makes sense behind inference.
 			spec.Tracker = &ingestTrackerSpec{Enabled: branch.Tracker.Enabled}
 		}
+		spec.BranchToken = branchToken(spec)
 		desired[branch.Deployment.DeploymentID] = spec
 	}
 	return desired
@@ -270,6 +292,9 @@ func diffIngestBranches(applied, desired map[string]ingestBranchSpec) (adds []in
 			Inference:    spec.Inference,
 			Tracker:      spec.Tracker,
 			Mux:          spec.Mux,
+			Sources:      spec.Sources,
+			ZoneConfig:   spec.ZoneConfig,
+			BranchToken:  spec.BranchToken,
 		})
 	}
 	for deploymentID := range applied {
@@ -288,6 +313,7 @@ type IngestBranchStatus struct {
 	DeploymentID string   `json:"deployment_id"`
 	State        string   `json:"state"`
 	Cameras      []string `json:"cameras"`
+	BranchToken  string   `json:"branch_token,omitempty"`
 	// InferFPS is this Workflow's own inference rate. Compared against the
 	// camera's FPS it separates "this Workflow cannot keep up" from an ingest
 	// problem — the branch's leaky queue drops frames for that branch alone.
@@ -329,6 +355,7 @@ type ingestStatusLine struct {
 	LastError      string   `json:"last_error"`
 	Reason         string   `json:"reason"`
 	DeploymentID   string   `json:"deployment_id"`
+	BranchToken    string   `json:"branch_token"`
 	Cameras        []string `json:"cameras"`
 	InferFPS       float64  `json:"infer_fps"`
 	// Present only on type:"event" lines — the detection payload, forwarded
@@ -393,6 +420,54 @@ func (m *IngestManager) UnregisterEventSink(deploymentID string) {
 	delete(m.sinks, deploymentID)
 }
 
+func (m *IngestManager) ExpectedBranchToken(deploymentID string) (string, error) {
+	cfg := m.loadConfig()
+	topology, _, err := m.snapshot()
+	if err != nil {
+		return "", fmt.Errorf("read single-ingest topology: %w", err)
+	}
+	if cfg == nil {
+		return "", fmt.Errorf("single-ingest config is unavailable")
+	}
+	bound, _ := desiredIngestCameras(cfg, topology)
+	spec, ok := desiredIngestBranches(topology, bound)[deploymentID]
+	if !ok || spec.BranchToken == "" {
+		return "", fmt.Errorf("single-ingest branch %s is not in desired topology", deploymentID)
+	}
+	return spec.BranchToken, nil
+}
+
+func (m *IngestManager) WaitForBranch(ctx context.Context, deploymentID, expectedToken string, timeout time.Duration) error {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		m.mu.Lock()
+		branch, ok := m.branches[deploymentID]
+		up := m.up
+		m.mu.Unlock()
+		if ok && (expectedToken == "" || branch.BranchToken == expectedToken) {
+			switch branch.State {
+			case "attached", "running":
+				return nil
+			case "failed", "replacement_failed":
+				return fmt.Errorf("single-ingest branch failed to attach")
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			if !up {
+				return fmt.Errorf("single-ingest runtime is unavailable")
+			}
+			return fmt.Errorf("timed out waiting for single-ingest branch")
+		case <-ticker.C:
+		}
+	}
+}
+
 // routeEvent hands one detection to its deployment's sink. An event for a
 // deployment with no sink is dropped rather than spooled: without the
 // manifest there is no envelope identity to give it, and a mis-attributed
@@ -432,7 +507,7 @@ func NewIngestManager(binary string) *IngestManager {
 			}
 			// stderr is the native side's redacted log channel; inherit it so
 			// journald captures it alongside the agent's own logs.
-			cmd.Stderr = nil
+			cmd.Stderr = os.Stderr
 			if err := cmd.Start(); err != nil {
 				return nil, nil, nil, err
 			}
@@ -554,6 +629,7 @@ func (m *IngestManager) runOnce(ctx context.Context) error {
 			}
 			appliedBranches[op.DeploymentID] = ingestBranchSpec{
 				Cameras: op.Cameras, Inference: op.Inference, Tracker: op.Tracker, Mux: op.Mux,
+				Sources: op.Sources, ZoneConfig: op.ZoneConfig,
 			}
 		}
 		if len(adds)+len(removes)+len(branchAdds)+len(branchRemoves) > 0 {
@@ -601,6 +677,7 @@ func (m *IngestManager) applyStatus(line ingestStatusLine) {
 			// failure, branch_stats carries the throughput.
 			branch := m.branches[line.DeploymentID]
 			branch.DeploymentID = line.DeploymentID
+			branch.BranchToken = line.BranchToken
 			branch.State = line.State
 			branch.Cameras = line.Cameras
 			m.branches[line.DeploymentID] = branch

@@ -183,11 +183,11 @@ header h1{font-size:16px;font-weight:700;letter-spacing:.3px}
 .badge.online{background:#007A5A;color:#fff}
 .badge.offline{background:#CC4117;color:#fff}
 .badge.unknown{background:#696969;color:#fff}
-main{max-width:720px;margin:0 auto;padding:20px 16px;display:flex;flex-direction:column;gap:16px}
+main{width:100%;max-width:960px;margin:0 auto;padding:24px 20px 40px;display:flex;flex-direction:column;gap:18px}
 .card{background:#fff;border:1px solid #E6E6E6;border-radius:14px;overflow:hidden}
 .card-header{padding:14px 18px;border-bottom:1px solid #F0F0EE;display:flex;justify-content:space-between;align-items:center}
 .card-header h2{font-size:13px;font-weight:700}
-.card-body{padding:18px}
+.card-body{padding:20px}
 .stat-row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-bottom:4px}
 .stat{background:#F7F7F5;border-radius:10px;padding:12px 14px}
 .stat-label{font-size:10px;font-weight:700;color:#696969;text-transform:uppercase;letter-spacing:.6px;margin-bottom:4px}
@@ -206,13 +206,23 @@ main{max-width:720px;margin:0 auto;padding:20px 16px;display:flex;flex-direction
 .cam-status.disconnected,.cam-status.unknown{color:#CC4117}
 button.remove{background:none;border:none;cursor:pointer;color:#CC4117;font-size:16px;padding:2px 6px;border-radius:6px;line-height:1}
 button.remove:hover{background:#FDF0EC}
-.form-group{margin-bottom:14px}
+.form-group{margin-bottom:16px;min-width:0}
 .form-group:last-child{margin-bottom:0}
 label{display:block;font-size:11px;font-weight:700;color:#696969;text-transform:uppercase;letter-spacing:.5px;margin-bottom:5px}
-input,select{width:100%;height:38px;padding:0 12px;border:1px solid #E6E6E6;border-radius:8px;font-size:13px;color:#1A1A1A;background:#fff;outline:none;transition:border .15s}
+input,select{width:100%;min-width:0;height:42px;padding:0 13px;border:1px solid #DADAD7;border-radius:9px;font-size:14px;color:#1A1A1A;background:#fff;outline:none;transition:border .15s,box-shadow .15s}
 input:focus,select:focus{border-color:#1A1A1A}
+.settings-section{padding-bottom:20px;margin-bottom:20px;border-bottom:1px solid #F0F0EE}
+.settings-section:last-of-type{border-bottom:0;margin-bottom:0;padding-bottom:0}
+.section-title{font-size:13px;font-weight:700;margin-bottom:4px}
+.section-copy{font-size:12px;line-height:1.5;color:#696969;margin-bottom:14px}
+.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px}
+.span-2{grid-column:1/-1}
+.field-hint{display:block;font-size:11px;line-height:1.4;color:#858585;margin-top:6px}
 .add-cam{display:grid;grid-template-columns:120px 1fr auto;gap:8px;align-items:end;margin-top:10px}
 .add-cam input{height:36px}
+.token-row{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;align-items:center}
+.token-row input{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.1px}
+.camera-editor-row{display:grid;grid-template-columns:minmax(130px,.35fr) minmax(260px,1fr) auto;gap:8px;align-items:center}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:8px 18px;border-radius:90px;font-size:13px;font-weight:700;cursor:pointer;border:none;transition:opacity .15s}
 .btn:disabled{opacity:.5;cursor:not-allowed}
 .btn-primary{background:#FFD000;color:#1A1A1A}
@@ -229,6 +239,19 @@ input:focus,select:focus{border-color:#1A1A1A}
 .section-hint{font-size:11px;color:#696969;margin-top:6px}
 .registered-badge{font-size:11px;font-weight:700;color:#007A5A;background:#E6F4EF;padding:3px 10px;border-radius:90px}
 .not-registered{font-size:11px;font-weight:700;color:#CC4117;background:#FDF0EC;padding:3px 10px;border-radius:90px}
+@media(max-width:680px){
+  main{padding:14px 10px 28px}
+  header{padding:14px 16px}
+  .card-body{padding:16px}
+  .stat-row{grid-template-columns:1fr}
+  .form-grid{grid-template-columns:1fr}
+  .span-2{grid-column:auto}
+  .add-cam,.camera-editor-row,.token-row{grid-template-columns:1fr}
+  .add-cam .btn,.token-row .btn{width:100%;min-height:42px}
+  .actions{flex-direction:column}
+  .actions .btn{width:100%;min-height:42px}
+  #btnReg{margin-left:0!important}
+}
 </style>
 </head>
 <body>
@@ -271,37 +294,53 @@ input:focus,select:focus{border-color:#1A1A1A}
   <div class="card">
     <div class="card-header"><h2>Settings</h2></div>
     <div class="card-body">
-      <div class="form-group">
-        <label>Edge Name</label>
-        <input id="cfgName" type="text" placeholder="Line A Camera Node">
+      <div class="settings-section">
+        <div class="section-title">Edge identity</div>
+        <p class="section-copy">Connect this machine to the correct project and identify it in deployment screens.</p>
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="cfgName">Edge Name</label>
+            <input id="cfgName" type="text" placeholder="traffic-stop" autocomplete="off">
+            <span class="field-hint">Display name shown to operators.</span>
+          </div>
+          <div class="form-group">
+            <label for="cfgEdgeKey">Edge Key</label>
+            <input id="cfgEdgeKey" type="text" placeholder="traffic-stop-edge-01" autocomplete="off">
+            <span class="field-hint">Stable identifier for this physical Edge.</span>
+          </div>
+          <div class="form-group">
+            <label for="cfgProject">Project Key</label>
+            <input id="cfgProject" type="text" placeholder="traffic-stop" autocomplete="off">
+            <span class="field-hint">Must match the project key in the platform.</span>
+          </div>
+          <div class="form-group">
+            <label for="cfgDevice">Device Type</label>
+            <select id="cfgDevice">
+              <option value="computer_runtime">computer_runtime (Jetson / PC)</option>
+              <option value="mobile">mobile (Android / iOS)</option>
+            </select>
+          </div>
+        </div>
       </div>
-      <div class="form-group">
-        <label>Edge Key</label>
-        <input id="cfgEdgeKey" type="text" placeholder="edge-curing-01">
-      </div>
-      <div class="form-group">
-        <label>Server URL</label>
-        <input id="cfgServer" type="text" placeholder="http://192.168.89.10:8084">
-      </div>
-      <div class="form-group">
-        <label>Project Key</label>
-        <input id="cfgProject" type="text" placeholder="curing-line-a">
-      </div>
-      <div class="form-group">
-        <label>Device Type</label>
-        <select id="cfgDevice">
-          <option value="computer_runtime">computer_runtime (PC / Raspberry Pi)</option>
-          <option value="mobile">mobile (Android / iOS)</option>
-        </select>
-      </div>
-      <div class="form-group">
-        <label>Heartbeat Interval (seconds)</label>
-        <input id="cfgInterval" type="number" min="5" max="300" placeholder="30">
-      </div>
+
+      <div class="settings-section">
+        <div class="section-title">Connection</div>
+        <p class="section-copy">Backend address, authentication token, and heartbeat behaviour.</p>
+        <div class="form-grid">
+          <div class="form-group span-2">
+            <label for="cfgServer">Server URL</label>
+            <input id="cfgServer" type="text" placeholder="https://192.168.89.15/api/ai" autocomplete="url">
+          </div>
+          <div class="form-group">
+            <label for="cfgInterval">Heartbeat Interval (seconds)</label>
+            <input id="cfgInterval" type="number" min="5" max="300" placeholder="30">
+          </div>
+        </div>
 
       <!-- Camera config -->
       <div class="form-group" style="margin-top:20px">
-        <label>Camera List</label>
+        <div class="section-title">Cameras</div>
+        <p class="section-copy">Camera keys are referenced by Workflow nodes. RTSP credentials stay on this Edge.</p>
         <div id="cfgCamList" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px"></div>
         <div class="add-cam">
           <input id="newCamKey" type="text" placeholder="cam-key">
@@ -314,11 +353,12 @@ input:focus,select:focus{border-color:#1A1A1A}
            token shown once when it was created; self-registration cannot adopt
            an existing Edge. Never rendered back — only its presence is shown. -->
       <div class="form-group" style="margin-top:20px">
-        <label>API Token <span id="tokenState" class="section-hint"></span></label>
-        <div class="add-cam">
-          <input id="cfgToken" type="password" autocomplete="off" placeholder="paste the token shown when the Edge was created">
-          <button class="btn btn-outline btn-sm" onclick="saveToken()" id="btnToken">Save Token</button>
+        <label for="cfgToken">API Token <span id="tokenState" class="section-hint"></span></label>
+        <div class="token-row">
+          <input id="cfgToken" type="password" autocomplete="new-password" spellcheck="false" placeholder="Paste the token shown when the Edge was created" onfocus="clearMaskedToken(this)" onblur="restoreMaskedToken(this)">
         </div>
+        <span class="field-hint">Saved together with Settings. Stored locally and never displayed again.</span>
+      </div>
       </div>
 
       <div class="actions">
@@ -392,8 +432,12 @@ function loadConfig() {
     document.getElementById('cfgDevice').value   = c.device_type || 'computer_runtime';
     document.getElementById('cfgInterval').value = c.heartbeat_interval_sec || 30;
     document.getElementById('hdrEdgeKey').textContent = c.edge_key || '';
-    // The token itself is never sent to the browser; only whether one is set.
-    document.getElementById('cfgToken').value = '';
+    // The token itself is never sent to the browser. Stars only communicate
+    // that a token exists and must never be submitted as a replacement token.
+    var tokenInput = document.getElementById('cfgToken');
+    tokenInput.value = c.has_api_token ? '**************' : '';
+    tokenInput.dataset.masked = c.has_api_token ? 'true' : 'false';
+    tokenInput.dataset.installed = c.has_api_token ? 'true' : 'false';
     document.getElementById('tokenState').textContent = c.has_api_token ? '(installed)' : '(not set)';
     cfgCameras = (c.cameras || []).map(function(cam) { return {key: cam.key, rtsp_url: cam.rtsp_url}; });
     renderCfgCameras();
@@ -407,7 +451,7 @@ function renderCfgCameras() {
     return;
   }
   list.innerHTML = cfgCameras.map(function(c, i) {
-    return '<div style="display:grid;grid-template-columns:120px 1fr auto;gap:8px;align-items:center">' +
+    return '<div class="camera-editor-row">' +
       '<input type="text" value="' + esc(c.key) + '" style="height:34px;font-size:12px;font-family:monospace" oninput="cfgCameras[' + i + '].key=this.value">' +
       '<input type="text" value="' + esc(c.rtsp_url) + '" style="height:34px;font-size:12px;font-family:monospace" oninput="cfgCameras[' + i + '].rtsp_url=this.value">' +
       '<button class="remove" onclick="removeCam(' + i + ')" title="Remove">&#x2715;</button>' +
@@ -458,6 +502,8 @@ function saveSettings() {
 
   var btn = document.getElementById('btnSave');
   btn.disabled = true; btn.textContent = 'Saving...';
+  var tokenInput = document.getElementById('cfgToken');
+  var tokenToSave = tokenInput.dataset.masked === 'true' ? '' : tokenInput.value.trim();
   var body = {
     server_url:             document.getElementById('cfgServer').value.trim(),
     project_key:            document.getElementById('cfgProject').value.trim(),
@@ -469,25 +515,33 @@ function saveSettings() {
     cameras:                cfgCameras
   };
   api('POST', '/api/config', body).then(function(r) {
+    if (!tokenToSave) return r;
+    return api('POST', '/api/token', {token: tokenToSave}).then(function(tokenResult) {
+      tokenInput.value = '**************';
+      tokenInput.dataset.masked = 'true';
+      tokenInput.dataset.installed = 'true';
+      document.getElementById('tokenState').textContent = '(installed)';
+      return {message: tokenResult.message || r.message || 'Settings and token saved'};
+    });
+  }).then(function(r) {
     showToast(r.message || 'Saved', 'ok');
     document.getElementById('saveHint').textContent = 'Changes take effect on next heartbeat';
   }).catch(function(e) { showToast(e.message || 'Save failed', 'err'); })
   .finally(function() { btn.disabled = false; btn.textContent = 'Save Settings'; });
 }
 
-function saveToken() {
-  var input = document.getElementById('cfgToken');
-  var token = input.value.trim();
-  if (!token) { showToast('Paste the token first', 'err'); return; }
-  var btn = document.getElementById('btnToken');
-  btn.disabled = true; btn.textContent = 'Saving...';
-  api('POST', '/api/token', {token: token}).then(function(r) {
-    showToast(r.message || 'Token saved', 'ok');
-    // Clear immediately: the token must not sit in the DOM after it is stored.
+function clearMaskedToken(input) {
+  if (input.dataset.masked === 'true') {
     input.value = '';
-    document.getElementById('tokenState').textContent = '(installed)';
-  }).catch(function(e) { showToast(e.message || 'Saving the token failed', 'err'); })
-  .finally(function() { btn.disabled = false; btn.textContent = 'Save Token'; });
+    input.dataset.masked = 'false';
+  }
+}
+
+function restoreMaskedToken(input) {
+  if (input.dataset.installed === 'true' && !input.value) {
+    input.value = '**************';
+    input.dataset.masked = 'true';
+  }
 }
 
 function doRegister() {

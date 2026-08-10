@@ -9,6 +9,13 @@ pkg_check_modules(GSTREAMER REQUIRED gstreamer-1.0 gstreamer-video-1.0)
 pkg_check_modules(JSON_GLIB REQUIRED json-glib-1.0)
 # appsink, for pulling encoded evidence snapshots out of the pipeline (Phase 4).
 pkg_check_modules(GST_APP REQUIRED gstreamer-app-1.0)
+# webrtcbin + SDP, for the shared live preview (Phase 5). REQUIRED rather than
+# optional on purpose: a silently preview-less binary is far worse to diagnose
+# than a build that stops here. Note the runtime ALSO needs the gstreamer1.0-nice
+# package — webrtcbin links libnice for ICE but refuses to hand out a media pad
+# unless the nicesrc/nicesink *elements* are installed, and that is a separate
+# package from libnice10.
+pkg_check_modules(GST_WEBRTC REQUIRED gstreamer-webrtc-1.0 gstreamer-sdp-1.0)
 
 set(DEEPSTREAM_ROOT "/opt/nvidia/deepstream/deepstream" CACHE PATH "DeepStream installation root")
 
@@ -47,6 +54,7 @@ target_include_directories(ai-edge-ingest-manager PRIVATE
   ${GSTREAMER_INCLUDE_DIRS}
   ${JSON_GLIB_INCLUDE_DIRS}
   ${GST_APP_INCLUDE_DIRS}
+  ${GST_WEBRTC_INCLUDE_DIRS}
 )
 # Zone evaluation reads NvDsBatchMeta off the buffers, so from Phase 3 the
 # ingest manager needs the DeepStream metadata headers and libraries too.
@@ -58,12 +66,14 @@ target_link_directories(ai-edge-ingest-manager PRIVATE
   ${GSTREAMER_LIBRARY_DIRS}
   ${JSON_GLIB_LIBRARY_DIRS}
   ${GST_APP_LIBRARY_DIRS}
+  ${GST_WEBRTC_LIBRARY_DIRS}
   ${DEEPSTREAM_ROOT}/lib
 )
 target_link_libraries(ai-edge-ingest-manager PRIVATE
   ${GSTREAMER_LIBRARIES}
   ${JSON_GLIB_LIBRARIES}
   ${GST_APP_LIBRARIES}
+  ${GST_WEBRTC_LIBRARIES}
   nvdsgst_meta
   nvds_meta
 )

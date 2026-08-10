@@ -31,10 +31,31 @@ camera.go            local camera resolution / RTSP capture helpers
 model_sync.go        model artifact synchronization
 runtime_manager.go   isolated venv creation, locked package install, runtime hash/checksum
 event_spool.go       durable on-disk Event spool: dispatch, retry/backoff, status
+live_preview.go      camera live preview (mid-migration: see "Live preview" below)
 state.go             in-memory RuntimeState + StatusSnapshot for the local status API
 server.go            local status web server
+deepstream-runtime/  native Jetson data plane (C++); owns cameras under single-ingest v2
 python_tools/        Python tool library injected into executed Workflows (tools.*)
 ```
+
+## Live preview (single-ingest v2, Phase 5 — in progress)
+
+Preview is moving from "one ffmpeg per viewer, each opening its own RTSP
+session" to a WebRTC branch off the camera's existing tee, so viewers cost no
+upstream connections. The native side is done and verified; `live_preview.go`
+has **not** been converted yet and is the last ffmpeg caller in the tree.
+
+The Agent's role is to relay signalling and nothing else — media goes Edge to
+browser directly and must never transit the Agent or the Backend:
+
+| direction | native NDJSON |
+|-----------|---------------|
+| Agent → runtime (stdin) | `start_preview`, `preview_answer`, `preview_ice`, `stop_preview` |
+| runtime → Agent (stdout) | `preview_offer`, `preview_ice`, `preview_state` |
+
+Note ffmpeg is **not installed on the device** and is not coming back — it was
+removed from the evidence path in Phase 4 (`FFmpegBinary` is gone from `Config`).
+Anything still shelling out to it is broken in production, not merely legacy.
 
 ## Core Principles
 

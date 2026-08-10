@@ -203,7 +203,7 @@ func TestDesiredAndDiffIngestBranches(t *testing.T) {
 	}
 
 	applied := map[string]ingestBranchSpec{
-		"dep-a":    {Cameras: []string{"cam1"}},
+		"dep-a":    desired["dep-a"],
 		"dep-gone": {Cameras: []string{"cam1"}},
 	}
 	adds, removes := diffIngestBranches(applied, desired)
@@ -216,12 +216,43 @@ func TestDesiredAndDiffIngestBranches(t *testing.T) {
 
 	// A changed camera set re-adds the branch.
 	applied = map[string]ingestBranchSpec{
-		"dep-a": {Cameras: []string{"cam1", "cam2"}},
-		"dep-b": {Cameras: []string{"cam1"}},
+		"dep-a": func() ingestBranchSpec {
+			value := desired["dep-a"]
+			value.Cameras = []string{"cam1", "cam2"}
+			return value
+		}(),
+		"dep-b": desired["dep-b"],
 	}
 	adds, removes = diffIngestBranches(applied, desired)
 	if len(adds) != 1 || adds[0].DeploymentID != "dep-a" || len(removes) != 0 {
 		t.Fatalf("changed-set diff: adds=%v removes=%v, want re-add dep-a only", adds, removes)
+	}
+}
+
+func TestDesiredIngestBranchesRemapsSourcesAndCarriesZones(t *testing.T) {
+	topology := testTopology(EdgeWorkflowBranch{
+		Deployment: DeepStreamDeployment{DeploymentID: "dep-a"},
+		Sources:    []DeepStreamSource{{SourceID: 0, CameraKey: "cam2", Zones: []DeepStreamZone{{ID: "entry", Polygon: [][]float64{{0, 0}, {1, 0}, {1, 1}}}}}},
+		Tracker:    DeepStreamTracker{Enabled: true, MinTrackFrames: 4, StaleTrackFrames: 80},
+		Event:      DeepStreamEvent{Classes: []string{"motortruck"}},
+	})
+	bound := map[string]ingestCameraBinding{"cam2": {CameraKey: "cam2", SourceID: 7}}
+	spec := desiredIngestBranches(topology, bound)["dep-a"]
+	if len(spec.Sources) != 1 || spec.Sources[0].SourceID != 7 || spec.Sources[0].CameraKey != "cam2" || len(spec.Sources[0].Zones) != 1 {
+		t.Fatalf("source mapping or zones were lost: %+v", spec.Sources)
+	}
+	if spec.ZoneConfig == nil || spec.ZoneConfig.MinTrackFrames != 4 || spec.ZoneConfig.StaleTrackFrames != 80 || spec.ZoneConfig.ClassName != "motortruck" {
+		t.Fatalf("zone config was lost: %+v", spec.ZoneConfig)
+	}
+	adds, _ := diffIngestBranches(nil, map[string]ingestBranchSpec{"dep-a": spec})
+	encoded, err := json.Marshal(adds[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"sources"`, `"zones"`, `"zone_config"`} {
+		if !strings.Contains(string(encoded), field) {
+			t.Fatalf("control op missing %s: %s", field, encoded)
+		}
 	}
 }
 
@@ -788,5 +819,37 @@ func TestWriteIngestOpsCarriesEvidenceFields(t *testing.T) {
 	}
 	if add["evidence_max_files"] != float64(90) {
 		t.Fatalf("evidence_max_files = %v", add["evidence_max_files"])
+	}
+}
+
+func TestBranchTokenChangesOnlyWithNativeContract(t *testing.T) {
+	spec := ingestBranchSpec{
+		Cameras:   []string{"cam1"},
+		Sources:   []DeepStreamSource{{SourceID: 3, CameraKey: "cam1"}},
+		Inference: &ingestInferenceSpec{EnginePath: "/models/a.engine", Confidence: 0.5},
+	}
+	first := branchToken(spec)
+	if first == "" || first != branchToken(spec) {
+		t.Fatalf("branch token must be stable, got %q", first)
+	}
+	changed := spec
+	changed.Inference = &ingestInferenceSpec{EnginePath: "/models/b.engine", Confidence: 0.5}
+	if first == branchToken(changed) {
+		t.Fatal("model change must change the native branch token")
+	}
+}
+
+func TestWaitForBranchRejectsStaleAttachedStatus(t *testing.T) {
+	manager := &IngestManager{branches: map[string]IngestBranchStatus{
+		"dep-a": {DeploymentID: "dep-a", BranchToken: "old", State: "attached"},
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		manager.applyStatus(ingestStatusLine{Type: "branch_state", DeploymentID: "dep-a", BranchToken: "new", State: "attached"})
+	}()
+	if err := manager.WaitForBranch(ctx, "dep-a", "new", time.Second); err != nil {
+		t.Fatalf("WaitForBranch rejected matching replacement: %v", err)
 	}
 }

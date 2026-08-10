@@ -23,6 +23,10 @@
 //   {"type":"ingest_stats","camera_key":...,...}         every stats tick
 #include <gst/gst.h>
 #include <gst/app/gstappsink.h>  // evidence snapshots are pulled out via appsink
+#include <gst/sdp/sdp.h>         // SDP offer/answer for WebRTC preview (Phase 5)
+#define GST_USE_UNSTABLE_API     // gst/webrtc is still API-unstable upstream
+#include <gst/webrtc/webrtc.h>
+#undef GST_USE_UNSTABLE_API
 #include <gstnvdsmeta.h>
 #include <json-glib/json-glib.h>
 #include <nvdsmeta.h>
@@ -156,6 +160,20 @@ struct CameraSource {
   std::string evidence_dir;
   guint evidence_max_files{};        // 0 -> kEvidenceDefaultMaxFiles
   gint64 evidence_segments{};        // cumulative, written from format-location
+
+  // Browser-compatible preview source for cameras whose own codec is not one
+  // browsers accept over WebRTC (H.265):
+  //   NVMM tee -> queue -> nvvideoconvert -> nvv4l2h264enc -> h264parse -> tee
+  // Built once per camera and shared by every viewer, for the same reason
+  // decode is shared: NVENC sessions are a small fixed hardware resource, and
+  // one encoder per viewer would exhaust them at three or four people watching.
+  // H.264 cameras never build this — their viewers attach straight to the
+  // encoded tee and cost no GPU at all.
+  GstElement* preview_convert{};
+  GstElement* preview_encoder{};
+  GstElement* preview_parse{};
+  GstElement* preview_tee{};
+  GstPad* preview_tee_pad{};    // request pad on the NVMM tee
 
   // Exact-frame snapshots: NVMM tee -> queue -> nvjpegenc -> appsink, keeping
   // the last few decoded frames as JPEGs so a zone event can be matched to the
@@ -306,6 +324,11 @@ double distance_to_polygon(const Point& point, const std::vector<Point>& polygon
 // this migration exists to remove.
 struct WorkflowBranch {
   std::string deployment_id;
+  std::string branch_token;
+  // Unique for each materialisation of a logical deployment. During an
+  // update the old and candidate branches coexist briefly, so GStreamer
+  // element names and generated config paths cannot use deployment_id.
+  std::string runtime_id;
   std::map<std::string, BranchLeg> legs;  // camera_key -> leg
 
   bool has_inference{false};
@@ -351,11 +374,19 @@ struct WorkflowBranch {
   gint64 prev_inferred_buffers{};
 };
 
+// Defined with the preview machinery below; Manager only holds them by
+// pointer, and its destructor runs in main() where the type is complete.
+struct PreviewSession;
+
 struct Manager {
   GstElement* pipeline{};
   GMainLoop* loop{};
   std::map<std::string, std::unique_ptr<CameraSource>> sources;
   std::map<std::string, WorkflowBranch> branches;  // deployment_id -> branch
+  // session_id -> one viewer's WebRTC leg. Keyed by session rather than by
+  // camera because several viewers may watch one camera, and each is an
+  // independent peer connection.
+  std::map<std::string, std::unique_ptr<PreviewSession>> previews;
   guint64 bin_seq{};
   bool shutting_down{};
 };
@@ -1326,6 +1357,481 @@ void teardown_snapshot_leg(Manager& manager, CameraSource& source) {
   log_line(source.spec.camera_key, "exact-frame snapshots stopped");
 }
 
+// --- WebRTC preview -----------------------------------------------------------
+//
+// One viewer is one `webrtcbin`, hung off the camera's *existing* encoded tee:
+//
+//   encoded tee -> queue -> h264parse -> rtph264pay -> capsfilter -> webrtcbin
+//
+// That is the whole reason preview costs no upstream connection: the tee is
+// already there for evidence and decode, and a viewer is just one more request
+// pad on it. v1 instead spawned an ffmpeg per viewer, each opening its own RTSP
+// session to the camera — so three people watching one camera meant four
+// upstream sessions.
+//
+// Per viewer rather than one shared payloader: each peer needs its own RTP
+// sequence/SSRC space and its own DTLS/SRTP session, and a stalled viewer must
+// not be able to perturb another's stream. Parsing and packetising cost a few
+// percent of one core at 1080p30 — far below the isolation this buys, and
+// nothing here touches the GPU on the passthrough path.
+//
+// Signalling is relayed by the Agent (stdin/stdout NDJSON) to the Backend and
+// on to the browser; media never transits either. SDP carries only codec and
+// ICE information — no RTSP URI, no credentials — but it goes through
+// redact_uris() on the way out regardless, because the invariant is that
+// nothing this process writes can contain a URI.
+
+// A browser will not render anything until it receives an IDR, and an RTSP
+// camera does not honour a downstream keyframe request, so time-to-first-frame
+// on the passthrough path is bounded by the camera's own GOP (typically 1-4s).
+// This is the price of not decoding; the transcode path below does not have it.
+constexpr int kPreviewQueueBuffers = 30;
+// Bounded so a forgotten tab cannot hold a session forever if every layer above
+// fails to expire it. The Backend's idle/hard expiry is the real control.
+constexpr int kPreviewMaxLifetimeSec = 30 * 60;
+
+struct PreviewSession {
+  std::string session_id;
+  std::string camera_key;
+  GstElement* queue{};
+  GstElement* parse{};
+  GstElement* pay{};
+  GstElement* caps{};
+  GstElement* webrtc{};
+  GstPad* tee_pad{};       // request pad on the camera's encoded tee
+  GstElement* tee{};       // the tee the pad came from (not owned)
+  std::string state{"connecting"};
+  gint64 started_us{};
+};
+
+// Signal handlers run on webrtcbin's own threads, where the PreviewSession may
+// already have been destroyed by a stop_preview on the main loop. So a handler
+// never dereferences the session: it carries its own copy of the id and a
+// strong ref on the element, both released by the closure's destroy notify.
+struct PreviewSignalCtx {
+  std::string session_id;
+  GstElement* webrtc{};    // strong ref
+};
+
+void preview_ctx_free(gpointer data, GClosure*) {
+  auto* ctx = static_cast<PreviewSignalCtx*>(data);
+  if (ctx->webrtc) gst_object_unref(ctx->webrtc);
+  delete ctx;
+}
+
+PreviewSignalCtx* preview_ctx_new(const std::string& session_id, GstElement* webrtc) {
+  auto* ctx = new PreviewSignalCtx();
+  ctx->session_id = session_id;
+  ctx->webrtc = GST_ELEMENT(gst_object_ref(webrtc));
+  return ctx;
+}
+
+void emit_preview_state(const std::string& session_id, const std::string& state,
+                        const std::string& reason) {
+  JsonBuilder* b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "type");
+  json_builder_add_string_value(b, "preview_state");
+  json_builder_set_member_name(b, "session_id");
+  json_builder_add_string_value(b, session_id.c_str());
+  json_builder_set_member_name(b, "state");
+  json_builder_add_string_value(b, state.c_str());
+  if (!reason.empty()) {
+    json_builder_set_member_name(b, "reason");
+    json_builder_add_string_value(b, redact_uris(reason).c_str());
+  }
+  json_builder_end_object(b);
+  emit_json(b);
+}
+
+void emit_preview_offer(const std::string& session_id, const std::string& camera_key,
+                        const std::string& sdp) {
+  JsonBuilder* b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "type");
+  json_builder_add_string_value(b, "preview_offer");
+  json_builder_set_member_name(b, "session_id");
+  json_builder_add_string_value(b, session_id.c_str());
+  json_builder_set_member_name(b, "camera_key");
+  json_builder_add_string_value(b, camera_key.c_str());
+  json_builder_set_member_name(b, "sdp");
+  json_builder_add_string_value(b, redact_uris(sdp).c_str());
+  json_builder_end_object(b);
+  emit_json(b);
+}
+
+void preview_on_ice_candidate(GstElement*, guint mline, gchar* candidate, gpointer user_data) {
+  auto* ctx = static_cast<PreviewSignalCtx*>(user_data);
+  JsonBuilder* b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "type");
+  json_builder_add_string_value(b, "preview_ice");
+  json_builder_set_member_name(b, "session_id");
+  json_builder_add_string_value(b, ctx->session_id.c_str());
+  json_builder_set_member_name(b, "mline");
+  json_builder_add_int_value(b, mline);
+  json_builder_set_member_name(b, "candidate");
+  json_builder_add_string_value(b, candidate ? candidate : "");
+  json_builder_end_object(b);
+  emit_json(b);
+}
+
+void preview_on_offer_created(GstPromise* promise, gpointer user_data) {
+  auto* ctx = static_cast<PreviewSignalCtx*>(user_data);
+  const GstStructure* reply = gst_promise_get_reply(promise);
+  GstWebRTCSessionDescription* offer = nullptr;
+  if (reply) gst_structure_get(reply, "offer", GST_TYPE_WEBRTC_SESSION_DESCRIPTION, &offer, nullptr);
+  gst_promise_unref(promise);
+  if (!offer) {
+    emit_preview_state(ctx->session_id, "failed", "webrtcbin produced no offer");
+    return;
+  }
+
+  GstPromise* local = gst_promise_new();
+  g_signal_emit_by_name(ctx->webrtc, "set-local-description", offer, local);
+  gst_promise_interrupt(local);
+  gst_promise_unref(local);
+
+  gchar* text = gst_sdp_message_as_text(offer->sdp);
+  // camera_key is not available on this thread; the Agent already knows which
+  // camera the session belongs to, so the offer carries the id alone.
+  emit_preview_offer(ctx->session_id, "", text ? text : "");
+  g_free(text);
+  gst_webrtc_session_description_free(offer);
+}
+
+void preview_on_negotiation_needed(GstElement* webrtc, gpointer user_data) {
+  auto* ctx = static_cast<PreviewSignalCtx*>(user_data);
+  GstPromise* promise = gst_promise_new_with_change_func(
+      preview_on_offer_created, ctx, nullptr);
+  g_signal_emit_by_name(webrtc, "create-offer", nullptr, promise);
+}
+
+// The browser is the only side that can tell us the media actually arrived, so
+// "streaming" here means the ICE transport came up — the closest the Edge can
+// observe on its own.
+void preview_on_ice_state(GstElement* webrtc, GParamSpec*, gpointer user_data) {
+  auto* ctx = static_cast<PreviewSignalCtx*>(user_data);
+  GstWebRTCICEConnectionState state;
+  g_object_get(webrtc, "ice-connection-state", &state, nullptr);
+  switch (state) {
+    case GST_WEBRTC_ICE_CONNECTION_STATE_CONNECTED:
+    case GST_WEBRTC_ICE_CONNECTION_STATE_COMPLETED:
+      emit_preview_state(ctx->session_id, "streaming", "");
+      break;
+    case GST_WEBRTC_ICE_CONNECTION_STATE_FAILED:
+      emit_preview_state(ctx->session_id, "failed", "ICE negotiation failed");
+      break;
+    case GST_WEBRTC_ICE_CONNECTION_STATE_DISCONNECTED:
+      emit_preview_state(ctx->session_id, "failed", "viewer disconnected");
+      break;
+    case GST_WEBRTC_ICE_CONNECTION_STATE_CLOSED:
+      emit_preview_state(ctx->session_id, "closed", "");
+      break;
+    default:
+      break;
+  }
+}
+
+void teardown_preview(Manager& manager, PreviewSession& session);
+
+// Preview is capped well below camera resolution: a viewer is watching in a
+// browser panel, and encoding 2K or 4K per camera buys nothing visible while
+// costing NVENC bandwidth that inference and evidence have better uses for.
+constexpr int kPreviewMaxWidth = 1280;
+constexpr int kPreviewMaxHeight = 720;
+// ~1s at 30fps. Unlike the passthrough path we control the GOP here, so a
+// viewer joining mid-stream waits about a second rather than however long the
+// camera's own GOP happens to be.
+constexpr guint kPreviewIdrInterval = 30;
+constexpr guint kPreviewBitrate = 2000000;  // 2 Mbps, ample for 720p preview
+
+// ensure_preview_transcode builds the shared H.265 -> H.264 preview source.
+// Requires decode, which it does not build itself: callers hold the decision
+// about whether this camera is allowed to occupy a decoder session.
+bool ensure_preview_transcode(Manager& manager, CameraSource& source) {
+  if (source.preview_tee) return true;
+  if (!source.nvmm_tee) return false;
+
+  const std::string name = "camera-" + std::to_string(source.spec.source_id) + "-preview-enc";
+  GstElement* queue = gst_element_factory_make("queue", (name + "-queue").c_str());
+  GstElement* convert = gst_element_factory_make("nvvideoconvert", (name + "-convert").c_str());
+  GstElement* caps = gst_element_factory_make("capsfilter", (name + "-caps").c_str());
+  GstElement* encoder = gst_element_factory_make("nvv4l2h264enc", (name + "-h264enc").c_str());
+  GstElement* parse = gst_element_factory_make("h264parse", (name + "-parse").c_str());
+  GstElement* tee = gst_element_factory_make("tee", (name + "-tee").c_str());
+  if (!queue || !convert || !caps || !encoder || !parse || !tee) {
+    log_line(source.spec.camera_key,
+             "missing GStreamer elements for preview transcode (nvvideoconvert/nvv4l2h264enc)");
+    for (GstElement* e : {queue, convert, caps, encoder, parse, tee}) if (e) gst_object_unref(e);
+    return false;
+  }
+
+  // NVMM surfaces: shallow and leaky, like every other consumer of the decoded
+  // tee — a stalled encoder must drop frames rather than hoard surfaces the
+  // decoder needs back.
+  g_object_set(queue, "leaky", 2, "max-size-buffers", kNvmmLegQueueBuffers,
+               "max-size-bytes", 0, "max-size-time", static_cast<guint64>(0), nullptr);
+
+  GstCaps* scaled = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "NV12",
+                                        "width", G_TYPE_INT, kPreviewMaxWidth,
+                                        "height", G_TYPE_INT, kPreviewMaxHeight, nullptr);
+  gst_caps_set_features(scaled, 0, gst_caps_features_new("memory:NVMM", nullptr));
+  g_object_set(caps, "caps", scaled, nullptr);
+  gst_caps_unref(scaled);
+
+  // insert-sps-pps matters as much here as config-interval does on the
+  // passthrough path: without it a viewer joining between IDRs never receives
+  // parameter sets and shows nothing at all.
+  g_object_set(encoder,
+               "bitrate", kPreviewBitrate,
+               "insert-sps-pps", TRUE,
+               "idrinterval", kPreviewIdrInterval,
+               "iframeinterval", kPreviewIdrInterval,
+               "maxperf-enable", TRUE,
+               nullptr);
+  g_object_set(parse, "config-interval", -1, nullptr);
+  g_object_set(tee, "allow-not-linked", TRUE, nullptr);
+
+  gst_bin_add_many(GST_BIN(manager.pipeline), queue, convert, caps, encoder, parse, tee, nullptr);
+  if (!gst_element_link_many(queue, convert, caps, encoder, parse, tee, nullptr)) {
+    log_line(source.spec.camera_key, "failed to link the preview transcode leg");
+    for (GstElement* e : {queue, convert, caps, encoder, parse, tee}) {
+      gst_element_set_state(e, GST_STATE_NULL);
+      gst_bin_remove(GST_BIN(manager.pipeline), e);
+    }
+    return false;
+  }
+
+  for (GstElement* e : {queue, convert, caps, encoder, parse, tee})
+    gst_element_sync_state_with_parent(e);
+
+  GstPad* tee_pad = request_pad(source.nvmm_tee, "src_%u");
+  GstPad* queue_sink = gst_element_get_static_pad(queue, "sink");
+  const bool linked = tee_pad && gst_pad_link(tee_pad, queue_sink) == GST_PAD_LINK_OK;
+  gst_object_unref(queue_sink);
+  if (!linked) {
+    log_line(source.spec.camera_key, "failed to attach the preview transcode leg to the NVMM tee");
+    if (tee_pad) {
+      gst_element_release_request_pad(source.nvmm_tee, tee_pad);
+      gst_object_unref(tee_pad);
+    }
+    for (GstElement* e : {queue, convert, caps, encoder, parse, tee}) {
+      gst_element_set_state(e, GST_STATE_NULL);
+      gst_bin_remove(GST_BIN(manager.pipeline), e);
+    }
+    return false;
+  }
+
+  source.preview_convert = convert;
+  source.preview_encoder = encoder;
+  source.preview_parse = parse;
+  source.preview_tee = tee;
+  source.preview_tee_pad = tee_pad;
+  // queue and caps are reachable from the pipeline by name for teardown; keep
+  // the handles that teardown needs on the source itself.
+  g_object_set_data(G_OBJECT(tee), "preview-queue", queue);
+  g_object_set_data(G_OBJECT(tee), "preview-caps", caps);
+  log_line(source.spec.camera_key, "preview transcode ready (H.265 -> H.264)");
+  return true;
+}
+
+void teardown_preview_transcode(Manager& manager, CameraSource& source) {
+  if (!source.preview_tee) return;
+  GstElement* queue = GST_ELEMENT(g_object_get_data(G_OBJECT(source.preview_tee), "preview-queue"));
+  GstElement* caps = GST_ELEMENT(g_object_get_data(G_OBJECT(source.preview_tee), "preview-caps"));
+  if (source.preview_tee_pad) {
+    if (queue) {
+      GstPad* queue_sink = gst_element_get_static_pad(queue, "sink");
+      gst_pad_unlink(source.preview_tee_pad, queue_sink);
+      gst_object_unref(queue_sink);
+    }
+    if (source.nvmm_tee) gst_element_release_request_pad(source.nvmm_tee, source.preview_tee_pad);
+    gst_object_unref(source.preview_tee_pad);
+    source.preview_tee_pad = nullptr;
+  }
+  for (GstElement* e : {queue, source.preview_convert, caps, source.preview_encoder,
+                        source.preview_parse, source.preview_tee}) {
+    if (!e) continue;
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_bin_remove(GST_BIN(manager.pipeline), e);
+  }
+  source.preview_convert = source.preview_encoder = nullptr;
+  source.preview_parse = source.preview_tee = nullptr;
+  log_line(source.spec.camera_key, "preview transcode stopped");
+}
+
+// build_preview_session attaches one viewer to a camera's encoded tee. Returns
+// false with the session already cleaned up on any failure, so a viewer that
+// cannot be served never leaves half a leg on a healthy camera.
+bool build_preview_session(Manager& manager, CameraSource& source, PreviewSession& session) {
+  if (!source.tee) {
+    emit_preview_state(session.session_id, "failed", "camera has no stream yet");
+    return false;
+  }
+  // The camera's codec is only known once RTSP has negotiated. Refusing here is
+  // better than guessing H.264 and producing an SDP that describes a stream we
+  // are not actually sending.
+  if (source.codec.empty()) {
+    emit_preview_state(session.session_id, "failed", "camera codec not negotiated yet");
+    return false;
+  }
+  // Which tee this viewer taps is the whole codec decision. H.264 cameras feed
+  // the encoded tee directly — no decode, no encode, no GPU. Browsers do not
+  // accept H.265 over WebRTC, so those cameras get the shared transcode leg
+  // instead, which does cost a decoder and an encoder session but only once per
+  // camera no matter how many people are watching.
+  GstElement* feed_tee = nullptr;
+  if (source.codec == "h264") {
+    feed_tee = source.tee;
+  } else if (source.codec == "h265") {
+    if (!ensure_decode(manager, source) || !ensure_preview_transcode(manager, source)) {
+      emit_preview_state(session.session_id, "failed",
+                         "could not start H.265 preview transcode");
+      return false;
+    }
+    feed_tee = source.preview_tee;
+  } else {
+    emit_preview_state(session.session_id, "failed",
+                       "camera codec " + source.codec + " cannot be previewed");
+    return false;
+  }
+
+  const std::string name = "preview-" + session.session_id;
+  GstElement* queue = gst_element_factory_make("queue", (name + "-queue").c_str());
+  GstElement* parse = gst_element_factory_make("h264parse", (name + "-parse").c_str());
+  GstElement* pay = gst_element_factory_make("rtph264pay", (name + "-pay").c_str());
+  GstElement* caps = gst_element_factory_make("capsfilter", (name + "-caps").c_str());
+  GstElement* webrtc = gst_element_factory_make("webrtcbin", (name + "-webrtc").c_str());
+  if (!queue || !parse || !pay || !caps || !webrtc) {
+    log_line(session.camera_key, "missing GStreamer elements for preview (queue/h264parse/rtph264pay/webrtcbin)");
+    for (GstElement* e : {queue, parse, pay, caps, webrtc}) if (e) gst_object_unref(e);
+    emit_preview_state(session.session_id, "failed", "preview elements unavailable on this device");
+    return false;
+  }
+
+  // Encoded host memory again: leak the oldest so a viewer on a congested link
+  // can never backpressure the tee and stall ingest or a Workflow branch. A
+  // preview is the most expendable consumer on the camera.
+  g_object_set(queue, "leaky", 2, "max-size-buffers", kPreviewQueueBuffers,
+               "max-size-bytes", 0, "max-size-time", static_cast<guint64>(0), nullptr);
+  // config-interval=-1 re-sends SPS/PPS with every IDR, so a viewer that joins
+  // mid-stream can decode from the next keyframe instead of waiting for the
+  // camera to volunteer parameter sets.
+  g_object_set(pay, "config-interval", -1, "pt", 96, "aggregate-mode", 2, nullptr);
+  g_object_set(parse, "config-interval", -1, nullptr);
+
+  // These caps are what webrtcbin turns into the offer's codec line, and they
+  // must be set on the request pad *before* negotiation — a pad requested
+  // without caps leaves webrtcbin with no codec preference and create-offer
+  // returns nothing at all.
+  GstCaps* rtp_caps = gst_caps_from_string(
+      "application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000,"
+      "packetization-mode=(string)1");
+  g_object_set(caps, "caps", rtp_caps, nullptr);
+
+  // max-bundle is what browsers offer; matching it avoids a renegotiation
+  // round-trip on connect.
+  g_object_set(webrtc, "bundle-policy", 3 /* max-bundle */, "latency", 40, nullptr);
+
+  gst_bin_add_many(GST_BIN(manager.pipeline), queue, parse, pay, caps, webrtc, nullptr);
+  if (!gst_element_link_many(queue, parse, pay, caps, nullptr)) {
+    log_line(session.camera_key, "failed to link the preview leg");
+    gst_caps_unref(rtp_caps);
+    for (GstElement* e : {queue, parse, pay, caps, webrtc}) {
+      gst_element_set_state(e, GST_STATE_NULL);
+      gst_bin_remove(GST_BIN(manager.pipeline), e);
+    }
+    emit_preview_state(session.session_id, "failed", "preview leg could not be linked");
+    return false;
+  }
+
+  GstPad* webrtc_sink = gst_element_request_pad(
+      webrtc, gst_element_class_get_pad_template(GST_ELEMENT_GET_CLASS(webrtc), "sink_%u"),
+      "sink_0", rtp_caps);
+  gst_caps_unref(rtp_caps);
+  GstPad* caps_src = gst_element_get_static_pad(caps, "src");
+  const bool webrtc_linked =
+      webrtc_sink && gst_pad_link(caps_src, webrtc_sink) == GST_PAD_LINK_OK;
+  gst_object_unref(caps_src);
+  if (webrtc_sink) gst_object_unref(webrtc_sink);
+  if (!webrtc_linked) {
+    log_line(session.camera_key, "failed to link the preview payloader to webrtcbin");
+    for (GstElement* e : {queue, parse, pay, caps, webrtc}) {
+      gst_element_set_state(e, GST_STATE_NULL);
+      gst_bin_remove(GST_BIN(manager.pipeline), e);
+    }
+    emit_preview_state(session.session_id, "failed", "webrtcbin refused the media pad");
+    return false;
+  }
+
+  g_signal_connect_data(webrtc, "on-negotiation-needed",
+                        G_CALLBACK(preview_on_negotiation_needed),
+                        preview_ctx_new(session.session_id, webrtc),
+                        preview_ctx_free, static_cast<GConnectFlags>(0));
+  g_signal_connect_data(webrtc, "on-ice-candidate",
+                        G_CALLBACK(preview_on_ice_candidate),
+                        preview_ctx_new(session.session_id, webrtc),
+                        preview_ctx_free, static_cast<GConnectFlags>(0));
+  g_signal_connect_data(webrtc, "notify::ice-connection-state",
+                        G_CALLBACK(preview_on_ice_state),
+                        preview_ctx_new(session.session_id, webrtc),
+                        preview_ctx_free, static_cast<GConnectFlags>(0));
+
+  // PLAYING before joining the live tee — the ordering that every other leg
+  // here follows, and the one whose absence stopped a camera's streaming task.
+  for (GstElement* e : {queue, parse, pay, caps, webrtc}) gst_element_sync_state_with_parent(e);
+
+  GstPad* tee_pad = request_pad(feed_tee, "src_%u");
+  GstPad* queue_sink = gst_element_get_static_pad(queue, "sink");
+  const bool linked = tee_pad && gst_pad_link(tee_pad, queue_sink) == GST_PAD_LINK_OK;
+  gst_object_unref(queue_sink);
+  if (!linked) {
+    log_line(session.camera_key, "failed to attach the preview leg to the camera's tee");
+    if (tee_pad) {
+      gst_element_release_request_pad(feed_tee, tee_pad);
+      gst_object_unref(tee_pad);
+    }
+    for (GstElement* e : {queue, parse, pay, caps, webrtc}) {
+      gst_element_set_state(e, GST_STATE_NULL);
+      gst_bin_remove(GST_BIN(manager.pipeline), e);
+    }
+    emit_preview_state(session.session_id, "failed", "preview could not attach to the camera");
+    return false;
+  }
+
+  session.queue = queue;
+  session.parse = parse;
+  session.pay = pay;
+  session.caps = caps;
+  session.webrtc = webrtc;
+  session.tee_pad = tee_pad;
+  session.tee = feed_tee;
+  session.started_us = g_get_monotonic_time();
+  log_line(session.camera_key, "preview session " + session.session_id + " attached");
+  return true;
+}
+
+void teardown_preview(Manager& manager, PreviewSession& session) {
+  if (session.tee_pad) {
+    if (session.queue) {
+      GstPad* queue_sink = gst_element_get_static_pad(session.queue, "sink");
+      gst_pad_unlink(session.tee_pad, queue_sink);
+      gst_object_unref(queue_sink);
+    }
+    if (session.tee) gst_element_release_request_pad(session.tee, session.tee_pad);
+    gst_object_unref(session.tee_pad);
+    session.tee_pad = nullptr;
+  }
+  for (GstElement* e : {session.queue, session.parse, session.pay, session.caps, session.webrtc}) {
+    if (!e) continue;
+    gst_element_set_state(e, GST_STATE_NULL);
+    gst_bin_remove(GST_BIN(manager.pipeline), e);
+  }
+  session.queue = session.parse = session.pay = session.caps = session.webrtc = nullptr;
+  log_line(session.camera_key, "preview session " + session.session_id + " detached");
+}
+
 // detach_branch_leg removes one branch's leg from one camera's NVMM tee.
 // A push racing the unlink sees a not-linked pad, which the tee tolerates
 // (allow-not-linked). Real DS branches will upgrade this to a blocking-probe
@@ -1379,7 +1885,7 @@ GstPadProbeReturn branch_leg_probe(GstPad*, GstPadProbeInfo* info, gpointer user
 // identically under either runtime — the migration must not change detection
 // results, only where the frames come from.
 std::string write_infer_config(const WorkflowBranch& branch, int batch_size) {
-  const std::string path = "/tmp/ai-edge-infer-" + branch.deployment_id + ".ini";
+  const std::string path = "/tmp/ai-edge-infer-" + branch.runtime_id + ".ini";
   std::ofstream out(path, std::ios::trunc);
   if (!out) return "";
   std::string parser = branch.inference.parser_lib;
@@ -1598,7 +2104,7 @@ GstPadProbeReturn branch_zone_probe(GstPad*, GstPadProbeInfo* info, gpointer use
 // across them so one inference pass covers every camera in the Workflow.
 bool build_inference_chain(Manager& manager, WorkflowBranch& branch, int batch_size) {
   if (batch_size < 1) batch_size = 1;
-  const std::string name = "branch-" + branch.deployment_id;
+  const std::string name = "branch-" + branch.runtime_id;
   branch.mux = gst_element_factory_make("nvstreammux", (name + "-mux").c_str());
   branch.infer = gst_element_factory_make("nvinfer", (name + "-infer").c_str());
   branch.sink = gst_element_factory_make("fakesink", (name + "-sink").c_str());
@@ -1734,7 +2240,7 @@ bool attach_branch_leg(Manager& manager, WorkflowBranch& branch, CameraSource& s
 
   BranchLeg leg;
   leg.source_id = source.spec.source_id;
-  const std::string name = "branch-" + branch.deployment_id + "-" + source.spec.camera_key;
+  const std::string name = "branch-" + branch.runtime_id + "-" + source.spec.camera_key;
   leg.queue = gst_element_factory_make("queue", (name + "-queue").c_str());
   if (!leg.queue) return false;
   g_object_set(leg.queue, "leaky", 2, "max-size-buffers", kNvmmLegQueueBuffers,
@@ -1824,12 +2330,24 @@ bool camera_has_attached_legs(Manager& manager, const std::string& camera_key) {
   return false;
 }
 
+bool camera_has_previews(const Manager& manager, const std::string& camera_key) {
+  for (const auto& [session_id, session] : manager.previews)
+    if (session->camera_key == camera_key) return true;
+  return false;
+}
+
 // release_decode_if_idle frees the hardware decoder as soon as the last branch
 // leaves, so a camera kept open only for preview or evidence costs no decoder
 // session. Pending legs do not count: they hold no surfaces.
+//
+// An H.265 preview is the exception: it transcodes off the NVMM tee, so it is a
+// decode consumer in its own right. Without this check, the last Workflow
+// leaving a camera would rip decode out from under everyone watching it.
 void release_decode_if_idle(Manager& manager, CameraSource& source) {
   if (!source.nvmm_tee) return;
   if (camera_has_attached_legs(manager, source.spec.camera_key)) return;
+  if (source.preview_tee && camera_has_previews(manager, source.spec.camera_key)) return;
+  teardown_preview_transcode(manager, source);
   teardown_decode(manager, source);
 }
 
@@ -2200,6 +2718,8 @@ void emit_branch_state(const WorkflowBranch& branch, const std::string& state) {
   json_builder_add_string_value(b, branch.deployment_id.c_str());
   json_builder_set_member_name(b, "state");
   json_builder_add_string_value(b, state.c_str());
+  json_builder_set_member_name(b, "branch_token");
+  json_builder_add_string_value(b, branch.branch_token.c_str());
   json_builder_set_member_name(b, "cameras");
   json_builder_begin_array(b);
   for (const auto& [camera_key, leg] : branch.legs) {
@@ -2210,7 +2730,8 @@ void emit_branch_state(const WorkflowBranch& branch, const std::string& state) {
   emit_json(b);
 }
 
-void remove_branch_by_id(Manager& manager, const std::string& deployment_id) {
+void remove_branch_by_id(Manager& manager, const std::string& deployment_id,
+                         bool emit_removed = true) {
   auto it = manager.branches.find(deployment_id);
   if (it == manager.branches.end()) return;
   std::vector<std::string> touched;
@@ -2219,7 +2740,7 @@ void remove_branch_by_id(Manager& manager, const std::string& deployment_id) {
     touched.push_back(camera_key);
   }
   teardown_inference_chain(manager, it->second);
-  emit_branch_state(it->second, "removed");
+  if (emit_removed) emit_branch_state(it->second, "removed");
   manager.branches.erase(it);
   // Erase first, then check: the release helpers must not see this branch's
   // own legs when deciding whether decode or the snapshot ring is still needed.
@@ -2238,12 +2759,19 @@ void handle_add_branch(Manager& manager, JsonObject* obj) {
     return;
   }
   const std::string deployment_id = json_object_get_string_member(obj, "deployment_id");
-  // Re-adding replaces the branch atomically from the topology's view:
-  // detach old legs, attach the new set. (DS branches will refine this to
-  // per-leg diffing so an unchanged camera never blips.)
-  remove_branch_by_id(manager, deployment_id);
-  WorkflowBranch& branch = manager.branches[deployment_id];
+  const bool replacing = manager.branches.count(deployment_id) > 0;
+  // Build under a temporary map key. The old branch remains live until this
+  // candidate has its complete inference chain and camera legs. std::map node
+  // extraction below preserves the WorkflowBranch address, which is required
+  // because GStreamer probes retain pointers into this object.
+  const std::string candidate_key = deployment_id + "-candidate-" +
+                                    std::to_string(++manager.bin_seq);
+  WorkflowBranch& branch = manager.branches[candidate_key];
   branch.deployment_id = deployment_id;
+  if (json_object_has_member(obj, "branch_token")) {
+    branch.branch_token = json_object_get_string_member(obj, "branch_token");
+  }
+  branch.runtime_id = candidate_key;
 
   // Inference is optional: a deployment with no model still gets its legs and
   // its isolation, it just terminates them locally. That keeps logic-only and
@@ -2339,8 +2867,9 @@ void handle_add_branch(Manager& manager, JsonObject* obj) {
   if (branch.has_inference && !build_inference_chain(manager, branch, camera_count)) {
     branch.failed = true;
     teardown_inference_chain(manager, branch);
-    emit_branch_state(branch, "failed");
+    emit_branch_state(branch, replacing ? "replacement_failed" : "failed");
     log_line("", "branch " + deployment_id + " could not build its inference chain");
+    manager.branches.erase(candidate_key);
     return;
   }
 
@@ -2355,10 +2884,20 @@ void handle_add_branch(Manager& manager, JsonObject* obj) {
       log_line(camera_key, "branch leg attach failed for " + deployment_id);
     }
   }
-  emit_branch_state(branch, "attached");
+
+  // Commit the replacement only after the candidate is operational. Removing
+  // the old branch while the candidate is present keeps shared decoders and
+  // snapshot rings alive. Renaming a C++17 map node does not move the object,
+  // so every probe user_data pointer remains valid.
+  if (replacing) remove_branch_by_id(manager, deployment_id, false);
+  auto candidate = manager.branches.extract(candidate_key);
+  candidate.key() = deployment_id;
+  manager.branches.insert(std::move(candidate));
+  WorkflowBranch& committed = manager.branches.at(deployment_id);
+  emit_branch_state(committed, "attached");
   log_line("", "attached branch deployment=" + deployment_id + " legs=" +
-                   std::to_string(branch.legs.size()) +
-                   (branch.has_inference ? " (inference)" : " (no model)"));
+                   std::to_string(committed.legs.size()) +
+                   (committed.has_inference ? " (inference)" : " (no model)"));
 }
 
 void handle_remove_branch(Manager& manager, JsonObject* obj) {
@@ -2389,9 +2928,22 @@ void handle_remove_camera(Manager& manager, JsonObject* obj) {
       emit_branch_state(branch, "camera_detached");
     }
   }
-  // Then the snapshot ring, decode and evidence — the first two hang off the
-  // NVMM tee, the third off the encoded tee removed just below.
+  // Viewers hang off the encoded tee, so they must go before it does —
+  // otherwise the tee is destroyed under a live peer connection.
+  for (auto preview = manager.previews.begin(); preview != manager.previews.end();) {
+    if (preview->second->camera_key != camera_key) {
+      ++preview;
+      continue;
+    }
+    const std::string session_id = preview->second->session_id;
+    teardown_preview(manager, *preview->second);
+    preview = manager.previews.erase(preview);
+    emit_preview_state(session_id, "closed", "camera removed");
+  }
+  // Then the snapshot ring, preview transcode, decode and evidence — the first
+  // three hang off the NVMM tee, the last off the encoded tee removed below.
   teardown_snapshot_leg(manager, source);
+  teardown_preview_transcode(manager, source);
   teardown_decode(manager, source);
   teardown_evidence(manager, source);
   teardown_source_bin(manager, source);
@@ -2403,6 +2955,107 @@ void handle_remove_camera(Manager& manager, JsonObject* obj) {
   source.tee = source.monitor_queue = source.monitor_sink = nullptr;
   manager.sources.erase(it);
   log_line(camera_key, "removed camera source");
+}
+
+// --- preview control ---------------------------------------------------------
+
+void stop_preview_session(Manager& manager, const std::string& session_id,
+                          const std::string& reason) {
+  auto it = manager.previews.find(session_id);
+  if (it == manager.previews.end()) return;
+  const std::string camera_key = it->second->camera_key;
+  teardown_preview(manager, *it->second);
+  manager.previews.erase(it);
+  emit_preview_state(session_id, "closed", reason);
+
+  // The last viewer of an H.265 camera should hand back its encoder and — if no
+  // Workflow needs it either — its decoder, rather than transcoding into a tee
+  // nobody reads.
+  auto source = manager.sources.find(camera_key);
+  if (source != manager.sources.end() && !camera_has_previews(manager, camera_key)) {
+    teardown_preview_transcode(manager, *source->second);
+    release_decode_if_idle(manager, *source->second);
+  }
+}
+
+void handle_start_preview(Manager& manager, JsonObject* obj) {
+  const std::string session_id =
+      json_object_has_member(obj, "session_id") ? json_object_get_string_member(obj, "session_id") : "";
+  const std::string camera_key =
+      json_object_has_member(obj, "camera_key") ? json_object_get_string_member(obj, "camera_key") : "";
+  if (session_id.empty() || camera_key.empty()) {
+    log_line("", "start_preview rejected: session_id and camera_key are required");
+    return;
+  }
+  // Restarting an existing id replaces it rather than leaking the old leg — the
+  // Agent retries a session whose offer was lost, and that must be idempotent.
+  if (manager.previews.count(session_id)) {
+    stop_preview_session(manager, session_id, "restarted");
+  }
+  auto source = manager.sources.find(camera_key);
+  if (source == manager.sources.end()) {
+    emit_preview_state(session_id, "failed", "camera is not configured on this Edge");
+    return;
+  }
+
+  auto session = std::make_unique<PreviewSession>();
+  session->session_id = session_id;
+  session->camera_key = camera_key;
+  if (!build_preview_session(manager, *source->second, *session)) {
+    // build_preview_session has already reported why and cleaned up.
+    return;
+  }
+  manager.previews[session_id] = std::move(session);
+}
+
+void handle_preview_answer(Manager& manager, JsonObject* obj) {
+  const std::string session_id =
+      json_object_has_member(obj, "session_id") ? json_object_get_string_member(obj, "session_id") : "";
+  const std::string sdp_text =
+      json_object_has_member(obj, "sdp") ? json_object_get_string_member(obj, "sdp") : "";
+  auto it = manager.previews.find(session_id);
+  if (it == manager.previews.end() || !it->second->webrtc) return;
+  if (sdp_text.empty()) {
+    emit_preview_state(session_id, "failed", "empty answer");
+    return;
+  }
+
+  GstSDPMessage* sdp = nullptr;
+  if (gst_sdp_message_new(&sdp) != GST_SDP_OK) return;
+  if (gst_sdp_message_parse_buffer(reinterpret_cast<const guint8*>(sdp_text.c_str()),
+                                   static_cast<guint>(sdp_text.size()), sdp) != GST_SDP_OK) {
+    gst_sdp_message_free(sdp);
+    emit_preview_state(session_id, "failed", "answer is not valid SDP");
+    return;
+  }
+  GstWebRTCSessionDescription* answer =
+      gst_webrtc_session_description_new(GST_WEBRTC_SDP_TYPE_ANSWER, sdp);
+  GstPromise* promise = gst_promise_new();
+  g_signal_emit_by_name(it->second->webrtc, "set-remote-description", answer, promise);
+  gst_promise_interrupt(promise);
+  gst_promise_unref(promise);
+  gst_webrtc_session_description_free(answer);
+}
+
+void handle_preview_ice(Manager& manager, JsonObject* obj) {
+  const std::string session_id =
+      json_object_has_member(obj, "session_id") ? json_object_get_string_member(obj, "session_id") : "";
+  auto it = manager.previews.find(session_id);
+  if (it == manager.previews.end() || !it->second->webrtc) return;
+  const std::string candidate =
+      json_object_has_member(obj, "candidate") ? json_object_get_string_member(obj, "candidate") : "";
+  const guint mline = json_object_has_member(obj, "mline")
+                          ? static_cast<guint>(json_object_get_int_member(obj, "mline"))
+                          : 0;
+  // An empty candidate is the browser's end-of-candidates marker; webrtcbin
+  // takes NULL for that, and passing "" instead makes it log a parse failure.
+  g_signal_emit_by_name(it->second->webrtc, "add-ice-candidate", mline,
+                        candidate.empty() ? nullptr : candidate.c_str());
+}
+
+void handle_stop_preview(Manager& manager, JsonObject* obj) {
+  if (!json_object_has_member(obj, "session_id")) return;
+  stop_preview_session(manager, json_object_get_string_member(obj, "session_id"), "stopped");
 }
 
 gboolean stdin_ready(GIOChannel* channel, GIOCondition condition, gpointer user_data) {
@@ -2443,6 +3096,14 @@ gboolean stdin_ready(GIOChannel* channel, GIOCondition condition, gpointer user_
       handle_add_branch(manager, obj);
     } else if (g_strcmp0(op, "remove_branch") == 0) {
       handle_remove_branch(manager, obj);
+    } else if (g_strcmp0(op, "start_preview") == 0) {
+      handle_start_preview(manager, obj);
+    } else if (g_strcmp0(op, "preview_answer") == 0) {
+      handle_preview_answer(manager, obj);
+    } else if (g_strcmp0(op, "preview_ice") == 0) {
+      handle_preview_ice(manager, obj);
+    } else if (g_strcmp0(op, "stop_preview") == 0) {
+      handle_stop_preview(manager, obj);
     } else if (g_strcmp0(op, "shutdown") == 0) {
       manager.shutting_down = true;
       g_main_loop_quit(manager.loop);

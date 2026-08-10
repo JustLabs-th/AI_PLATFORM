@@ -82,21 +82,63 @@ func (m *EvidenceManager) Enqueue(job EvidenceJob) {
 	if !job.Request.Snapshot && !job.Request.ObjectCrop && job.Request.VideoBeforeSec == 0 && job.Request.VideoAfterSec == 0 {
 		return
 	}
-	delay := time.Duration(job.Request.VideoAfterSec+2) * time.Second
+	if job.SnapshotPath != "" && (job.Request.Snapshot || job.Request.ObjectCrop) {
+		claimed, err := m.claimSnapshot(job.EventID, job.SnapshotPath)
+		if err != nil {
+			log.Printf("[evidence] event=%s could not claim exact frame: %v", job.EventID, err)
+			job.SnapshotPath = ""
+		} else {
+			job.SnapshotPath = claimed
+		}
+	}
+	delay := time.Duration(0)
+	if job.Request.VideoBeforeSec > 0 || job.Request.VideoAfterSec > 0 {
+		delay = time.Duration(job.Request.VideoAfterSec+2) * time.Second
+	}
 	go func() {
+		cleanupClaim := func() {
+			if job.SnapshotPath != "" {
+				_ = os.Remove(job.SnapshotPath)
+			}
+		}
 		timer := time.NewTimer(delay)
 		defer timer.Stop()
 		select {
 		case <-timer.C:
 		case <-time.After(35 * time.Second):
+			cleanupClaim()
 			return
 		}
 		select {
 		case m.jobs <- job:
 		default:
+			cleanupClaim()
 			log.Printf("[evidence] queue full; event=%s", job.EventID)
 		}
 	}()
+}
+
+func (m *EvidenceManager) claimSnapshot(eventID, source string) (string, error) {
+	if !validEvidenceImage(source) {
+		return "", fmt.Errorf("snapshot is missing or invalid")
+	}
+	dir := filepath.Join(m.cfg.EvidenceDir, "claims")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	target := filepath.Join(dir, safePath(eventID)+".jpg")
+	_ = os.Remove(target)
+	if err := os.Link(source, target); err == nil {
+		return target, nil
+	}
+	data, err := os.ReadFile(source)
+	if err != nil {
+		return "", err
+	}
+	if err := writeFileAtomic(target, data, 0600); err != nil {
+		return "", err
+	}
+	return target, nil
 }
 
 // recordLoop is the v1 rolling recorder: it opens its own RTSP session per
@@ -169,18 +211,6 @@ func (m *EvidenceManager) worker(ctx context.Context) {
 }
 
 func (m *EvidenceManager) process(ctx context.Context, job EvidenceJob) {
-	m.mu.RLock()
-	dir := m.segmentDirs[job.CameraKey]
-	m.mu.RUnlock()
-	if dir == "" {
-		log.Printf("[evidence] camera not buffered: %s", job.CameraKey)
-		return
-	}
-	files := segmentWindow(dir, job.OccurredAt.Add(-time.Duration(job.Request.VideoBeforeSec+2)*time.Second), job.OccurredAt.Add(time.Duration(job.Request.VideoAfterSec+2)*time.Second))
-	if len(files) == 0 {
-		log.Printf("[evidence] no buffered media event=%s", job.EventID)
-		return
-	}
 	work := filepath.Join(m.cfg.EvidenceDir, "jobs", job.EventID)
 	_ = os.MkdirAll(work, 0700)
 	defer os.RemoveAll(work)
@@ -189,6 +219,18 @@ func (m *EvidenceManager) process(ctx context.Context, job EvidenceJob) {
 		m.processStills(ctx, job, work)
 	}
 	if job.Request.VideoBeforeSec > 0 || job.Request.VideoAfterSec > 0 {
+		m.mu.RLock()
+		dir := m.segmentDirs[job.CameraKey]
+		m.mu.RUnlock()
+		if dir == "" {
+			log.Printf("[evidence] camera not buffered: %s", job.CameraKey)
+			return
+		}
+		files := segmentWindow(dir, job.OccurredAt.Add(-time.Duration(job.Request.VideoBeforeSec+2)*time.Second), job.OccurredAt.Add(time.Duration(job.Request.VideoAfterSec+2)*time.Second))
+		if len(files) == 0 {
+			log.Printf("[evidence] no buffered video event=%s", job.EventID)
+			return
+		}
 		clip, err := assembleClip(ctx, files, work)
 		if err != nil {
 			log.Printf("[evidence] clip event=%s: %v", job.EventID, err)
@@ -278,8 +320,8 @@ func segmentWindow(dir string, from, to time.Time) []string {
 // The segments are MPEG-TS carrying the camera's own encoded frames, so
 // joining them is a byte concatenation — TS is designed to be sliced and
 // rejoined at packet boundaries — and the only real work is remuxing the
-// result into the MP4 container ai-service stores. gst-launch does that with
-// h264parse feeding qtmux, which repackages without touching the encoded
+// result into the MP4 container ai-service stores. gst-launch uses parsebin
+// to select h264parse or h265parse before qtmux, without touching the encoded
 // frames, so the uploaded video is bit-for-bit what the camera produced.
 //
 // GStreamer rather than ffmpeg: the Edge already requires GStreamer for the
@@ -320,7 +362,7 @@ func assembleClip(ctx context.Context, segments []string, work string) (string, 
 	cmd := exec.CommandContext(ctx, "gst-launch-1.0", "-q",
 		"filesrc", "location="+combined,
 		"!", "tsdemux",
-		"!", "h264parse",
+		"!", "parsebin",
 		"!", "qtmux", "faststart=true",
 		"!", "filesink", "location="+clip,
 	)

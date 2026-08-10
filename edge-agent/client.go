@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,8 +41,24 @@ func (c *Client) url(path string) string {
 }
 
 func NewClient(serverURL string) *Client {
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: getEnvBool("EDGE_TLS_INSECURE", false)}
+	if caFile := strings.TrimSpace(os.Getenv("EDGE_TLS_CA_FILE")); caFile != "" {
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		pem, err := os.ReadFile(caFile)
+		if err != nil || !pool.AppendCertsFromPEM(pem) {
+			// Keep TLS verification enabled but install an empty trust store so
+			// requests fail closed. A bad CA path must not panic the whole Agent,
+			// especially when NewClient is reached from the local config handler.
+			log.Printf("[tls] EDGE_TLS_CA_FILE %q is unreadable or invalid; HTTPS requests will fail verification", caFile)
+			pool = x509.NewCertPool()
+		}
+		tlsConfig.RootCAs = pool
+	}
 	transport := &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		TLSClientConfig: tlsConfig,
 	}
 	return &Client{
 		base: serverURL,

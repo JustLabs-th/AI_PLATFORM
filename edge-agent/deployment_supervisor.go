@@ -511,6 +511,8 @@ func (s *DeploymentSupervisor) startDeployment(parentCtx context.Context, client
 				return
 			}
 			log.Printf("[single-ingest] shadow topology generation=%d sources=%d branches=%d", generation, len(topology.Sources), len(topology.Branches))
+			s.launchSingleIngestAndSupervise(procCtx, client, cfg, d, entry, plan, d.DesiredRevision)
+			return
 		}
 		s.launchDeepStreamAndSupervise(procCtx, client, runtimeMgr, cfg, d, entry, plan, d.DesiredRevision)
 		return
@@ -847,6 +849,93 @@ func (s *DeploymentSupervisor) launchDeepStreamAndSupervise(procCtx context.Cont
 		gSingleIngestCoordinator.Remove(d.ID)
 	}
 	_ = client.PostDeploymentStatus(cfg, d.ID, "stopped", "DeepStream process exited normally", "", nil)
+}
+
+func (s *DeploymentSupervisor) launchSingleIngestAndSupervise(procCtx context.Context, client *Client, cfg *Config, d DeploymentDTO, entry *deploymentProc, plan deepStreamLaunchPlan, revision int) {
+	report := func(status, message, errMsg string, deployedRevision *int) {
+		s.mu.Lock()
+		if current, ok := s.procs[d.ID]; ok {
+			current.status = status
+			if errMsg != "" {
+				current.lastErr = errMsg
+			}
+			if status == "running" && deployedRevision != nil {
+				current.runningRevision = *deployedRevision
+			}
+		}
+		s.mu.Unlock()
+		_ = client.PostDeploymentStatus(cfg, d.ID, status, message, errMsg, deployedRevision)
+	}
+
+	if gIngestManager == nil {
+		err := "single-ingest manager is not configured"
+		report("failed", "", err, nil)
+		s.scheduleRestartOrDrop(d.ID, entry)
+		return
+	}
+	report("starting", "launching Python metadata logic", "", nil)
+	filter, err := startPythonMetadataFilter(procCtx, cfg.PythonExecutable, filepath.Dir(plan.ManifestPath), filepath.Join(cfg.RuntimeDir, "tool-health"), plan.PythonSource)
+	if err != nil {
+		report("failed", "", err.Error(), nil)
+		s.scheduleRestartOrDrop(d.ID, entry)
+		return
+	}
+	defer filter.close()
+	gIngestManager.RegisterEventSink(d, plan.Manifest, filter)
+	defer gIngestManager.UnregisterEventSink(d.ID)
+
+	report("starting", "attaching shared DeepStream branch", "", nil)
+	expectedToken, err := gIngestManager.ExpectedBranchToken(d.ID)
+	if err != nil {
+		report("failed", "", err.Error(), nil)
+		entry.lastErr = err.Error()
+		s.scheduleRestartOrDrop(d.ID, entry)
+		return
+	}
+	if err := gIngestManager.WaitForBranch(procCtx, d.ID, expectedToken, 30*time.Second); err != nil {
+		if procCtx.Err() == nil {
+			report("failed", "", err.Error(), nil)
+			entry.lastErr = err.Error()
+			s.scheduleRestartOrDrop(d.ID, entry)
+		}
+		return
+	}
+	reportedRevision := revision
+	report("running", "", "", &reportedRevision)
+	select {
+	case <-procCtx.Done():
+	case err := <-filter.done:
+		if procCtx.Err() == nil {
+			message := "Python metadata runtime exited"
+			if err != nil {
+				message += ": " + err.Error()
+			}
+			report("failed", "", message, nil)
+			entry.lastErr = message
+			s.scheduleRestartOrDrop(d.ID, entry)
+			return
+		}
+	}
+
+	s.mu.Lock()
+	intentional := entry.stopping
+	upgrading := entry.upgrading
+	s.mu.Unlock()
+	if upgrading {
+		s.mu.Lock()
+		entry.upgrading = false
+		entry.status = "stopped"
+		entry.backoffAt = time.Now().Add(-time.Second)
+		s.mu.Unlock()
+		return
+	}
+	if intentional {
+		gSingleIngestCoordinator.Remove(d.ID)
+		s.mu.Lock()
+		delete(s.procs, d.ID)
+		s.mu.Unlock()
+		_ = client.PostDeploymentStatus(cfg, d.ID, "stopped", "", "", nil)
+	}
 }
 
 // pythonPathFor resolves the interpreter path for a workflow version's
