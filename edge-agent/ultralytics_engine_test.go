@@ -6,8 +6,27 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
+
+func TestTensorRTBuildFlagsFromHelpSupportsTRT8AndTRT10(t *testing.T) {
+	tests := []struct {
+		name string
+		help string
+		want []string
+	}{
+		{"trt8", "--buildOnly description\n--minTiming=M description\n--avgTiming=M description", []string{"--buildOnly", "--minTiming=1", "--avgTiming=1"}},
+		{"trt10", "--skipInference description\n--avgTiming=M description", []string{"--skipInference", "--avgTiming=1"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := tensorRTBuildFlagsFromHelp(test.help); !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("flags=%v want=%v", got, test.want)
+			}
+		})
+	}
+}
 
 func TestEnsureUltralyticsEngineBuildsAndCachesByBatch(t *testing.T) {
 	dir := t.TempDir()

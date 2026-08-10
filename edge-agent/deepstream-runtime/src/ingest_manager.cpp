@@ -809,6 +809,21 @@ bool build_source_bin(Manager& manager, CameraSource& source) {
     source.bin = nullptr;
     return false;
   }
+  // Multiple live sources are added while the parent pipeline can still be in
+  // its asynchronous PAUSED -> PLAYING transition. sync_state_with_parent()
+  // then copies the parent's intermediate state: the first rtspsrc receives
+  // PLAY, but a later source can complete SETUP and remain PAUSED forever.
+  // The manager pipeline is intentionally long-lived and PLAYING before it
+  // accepts add_camera operations, so explicitly drive every newly attached
+  // source bin to the final state. This is idempotent for sources that already
+  // inherited PLAYING and closes the multi-camera state-transition race.
+  if (gst_element_set_state(bin, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
+    log_line(source.spec.camera_key, "source bin failed to enter PLAYING state");
+    gst_element_set_state(bin, GST_STATE_NULL);
+    gst_bin_remove(GST_BIN(manager.pipeline), bin);
+    source.bin = nullptr;
+    return false;
+  }
   return true;
 }
 

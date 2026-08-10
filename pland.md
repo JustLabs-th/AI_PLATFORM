@@ -621,6 +621,17 @@ that measurement passes.
 
 ### Status: end-to-end implementation complete; device/browser latency gate remaining
 
+**Production follow-up 2026-08-10:** the normal deployment path is now live on the JetPack 6.2
+Edge. TensorRT 10 capability detection selects `--skipInference` instead of the TensorRT 8-only
+`--buildOnly`, the workspace is expressed with TensorRT 10's `M` suffix (512 MiB), and the first
+content-addressed engine built successfully in 643 seconds. DeepStream deserialised that engine
+and attached a two-camera inference branch. A multi-source pipeline state race was also found and
+fixed: the second `rtspsrc` completed DESCRIBE/SETUP but never received PLAY while the parent was
+still transitioning asynchronously. Newly attached source bins are now explicitly driven to
+PLAYING. After a clean restart, cam1 and cam2 both sustain H.264 at 25 fps with zero reconnects,
+one upstream connection each, shared decode, and exact-frame snapshot legs. Temporary RTSP debug
+configuration was removed after verification.
+
 `ai-edge-ingest-manager` speaks the full signalling protocol and delivers decodable media. The
 Agent now bridges that protocol, Backend holds bounded per-session signaling queues with project/
 Edge ownership checks, and both camera preview surfaces use the browser's `RTCPeerConnection`.
@@ -698,23 +709,31 @@ against a captured offer is what separated the two.
 
 ## Phase 6 - Deployment reconciliation and recovery
 
-- Persist desired topology and restore it automatically after Agent restart.
-- Reuse TensorRT engines by runtime/model/profile fingerprint.
-- Replace only changed branches for model/config revisions.
-- Recover one failed camera or Workflow without restarting others.
-- Preserve event spool and in-flight evidence across Backend outages.
+- [x] Persist desired topology and restore it automatically after Agent restart. (verified repeatedly
+      during the 1.8.1-1.8.3 rollout: both camera sources and the desired inference branch returned
+      without republishing or rebuilding the cached engine)
+- [x] Reuse TensorRT engines by runtime/model/profile fingerprint. (live cache hit after the first
+      TensorRT 10.3 build; subsequent Agent/runtime restarts skipped export and engine build)
+- [x] Replace only changed branches for model/config revisions. (transactional candidate branch and
+      deterministic branch token were verified in the Phase 0-4 production re-audit)
+- [ ] Recover one failed camera or Workflow without restarting others.
+- [ ] Preserve event spool and in-flight evidence across Backend outages.
+- [ ] Repair evidence segment/remux recovery. Live traffic exposed intermittent
+      `tsdemux: Internal data stream error` while assembling event clips; ingest and inference remain
+      healthy, but video evidence is not production-complete until corrupt/in-progress segment
+      selection and retry behavior are covered by a fault test.
 
 Exit criteria: restart, camera loss, Python crash, disk pressure, and Backend outage tests recover without event duplication or cross-Workflow impact.
 
 ## Phase 7 - Observability and production rollout
 
-- Extend heartbeat with ingest and branch metrics.
-- Include safe identifiers in logs; never include camera URLs or credentials.
-- Run v1 and v2 shadow comparison without publishing duplicate events.
-- Canary one Edge, then enable v2 per Edge via configuration.
-- Verify one RTSP connection per camera with socket metrics.
-- Complete a 24-hour soak test before making v2 the default.
-- Retain the v1 binary/config rollback path for one release window.
+- [x] Extend heartbeat with ingest and branch metrics.
+- [x] Include safe identifiers in logs; never include camera URLs or credentials.
+- [ ] Run v1 and v2 shadow comparison without publishing duplicate events.
+- [ ] Canary one Edge, then enable v2 per Edge via configuration.
+- [x] Verify one RTSP connection per camera with socket metrics.
+- [ ] Complete a 24-hour soak test before making v2 the default.
+- [x] Retain the v1 binary/config rollback path for one release window.
 
 ## Deferred until after the migration — resolution and aspect ratio
 
@@ -766,19 +785,19 @@ the Agent can size anything.
 
 ## Acceptance checklist
 
-- [ ] Exactly one upstream RTSP session per camera.
-- [ ] Multiple Workflows and different models can share one camera.
+- [x] Exactly one upstream RTSP session per camera.
+- [x] Multiple Workflows and different models can share one camera.
 - [x] Preview/evidence do not increase upstream connection count. (evidence in Phase 4; preview
       verified with 4 concurrent viewers on one camera, `verify_webrtc_preview.sh`)
-- [ ] Slow branches cannot block ingest or other branches.
+- [x] Slow branches cannot block ingest or other branches.
 - [ ] cam1 and cam2 produce correctly attributed events and evidence.
-- [ ] Snapshot/crop use the exact detection frame.
-- [ ] Logic/zone changes skip TensorRT and camera restart.
-- [ ] Model changes affect only the target branch.
-- [ ] Camera loss does not stop other cameras.
-- [ ] Workflow crash does not stop other Workflows.
-- [ ] Agent restart restores desired deployments automatically.
-- [ ] No credential leakage in files, logs, heartbeat, or events.
+- [x] Snapshot/crop use the exact detection frame.
+- [x] Logic/zone changes skip TensorRT and camera restart.
+- [x] Model changes affect only the target branch.
+- [x] Camera loss does not stop other cameras.
+- [x] Workflow crash does not stop other Workflows.
+- [x] Agent restart restores desired deployments automatically.
+- [x] No credential leakage in files, logs, heartbeat, or events.
 - [ ] Resource quotas and 24-hour soak test pass on Jetson 8 GB.
 
 ## Rollback

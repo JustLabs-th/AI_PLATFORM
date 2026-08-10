@@ -23,6 +23,7 @@ var engineBuildMu sync.Mutex
 var tensorRTEngineBuilding atomic.Bool
 
 const tensorRTEngineBuildTimeout = 45 * time.Minute
+const tensorRTWorkspaceSize = "512M"
 
 type UltralyticsEngineSpec struct {
 	ModelPath          string `json:"model_path"`
@@ -105,7 +106,12 @@ func commandUltralyticsRunner(python string, callbacks ...func(string)) ultralyt
 		if err != nil {
 			return err
 		}
-		args := []string{"--onnx=" + onnxPath, "--saveEngine=" + spec.EnginePath, "--buildOnly", "--memPoolSize=workspace:128MiB", "--minTiming=1", "--avgTiming=1"}
+		buildFlags, err := tensorRTBuildFlags(ctx, trtexec)
+		if err != nil {
+			return err
+		}
+		args := []string{"--onnx=" + onnxPath, "--saveEngine=" + spec.EnginePath, "--memPoolSize=workspace:" + tensorRTWorkspaceSize}
+		args = append(args, buildFlags...)
 		if spec.Precision == "fp16" {
 			args = append(args, "--fp16")
 		}
@@ -117,6 +123,30 @@ func commandUltralyticsRunner(python string, callbacks ...func(string)) ultralyt
 		}
 		return nil
 	}
+}
+
+func tensorRTBuildFlags(ctx context.Context, trtexec string) ([]string, error) {
+	output, err := exec.CommandContext(ctx, trtexec, "--help").CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("inspect trtexec capabilities: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return tensorRTBuildFlagsFromHelp(string(output)), nil
+}
+
+func tensorRTBuildFlagsFromHelp(help string) []string {
+	flags := make([]string, 0, 3)
+	if strings.Contains(help, "--buildOnly") {
+		flags = append(flags, "--buildOnly")
+	} else if strings.Contains(help, "--skipInference") {
+		flags = append(flags, "--skipInference")
+	}
+	if strings.Contains(help, "--minTiming=") {
+		flags = append(flags, "--minTiming=1")
+	}
+	if strings.Contains(help, "--avgTiming=") {
+		flags = append(flags, "--avgTiming=1")
+	}
+	return flags
 }
 
 func findTRTExec() (string, error) {
