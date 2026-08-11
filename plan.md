@@ -321,13 +321,22 @@ only after removal + reference checks; a CPU resource limit (only memory is enfo
 run isolated; rollback restores a healthy version; nothing starts without ready runtime/model/
 bindings/secrets.
 
-### Phase 8 — Interactive Workflow Sessions — ⬜
+### Phase 8 — Interactive Workflow Sessions — 🟡
 **Goal:** run Python blocks during development without a production deployment.
 **Deliverables:** create/get/stop session; target server runtime or selected Edge; run one/all
 blocks; ordered stdout/stderr/result/display/tool-events; cancel + timeout; per-session vars/outputs;
 temp package env; expiration + cleanup; WebSocket stream; reconnect + history.
 **Security:** sandboxed fs/process; network policy; no root; secrets only for bound Tools; output/log
 size limits.
+**Done:** slice 8.0 session contract foundation: a session now stores the validated immutable
+Workflow definition supplied by the editor (or the current draft when omitted), rejects plaintext
+credentials, and enforces the owning project's read/update authorization on every get/stop/execute
+operation. Terminal sessions reject new executions and block executions require a block ID.
+Migration 030 backfills legacy placeholder sessions with an empty non-executable definition.
+**Next:** slice 8.1 server-runtime executor with bounded subprocess lifetime/output, ordered durable
+logs, cancellation, and terminal status; slice 8.2 WebSocket replay/live stream; slice 8.3 frontend
+Run/Stop/output wiring; Edge-target sessions follow only after the server-runtime security and
+reconnect contract passes end to end.
 **Exit:** a failed block never corrupts the published Workflow; sessions expire + release resources;
 output stays tied to the correct block/execution.
 

@@ -2916,11 +2916,27 @@ func (h *WorkflowHandler) createSession(ctx context.Context, input *CreateSessio
 	if err != nil {
 		return nil, err
 	}
-	_, w, err := h.resolveWorkflow(ctx, input.ProjectKey, input.WorkflowKey, caller)
+	p, w, err := h.resolveWorkflow(ctx, input.ProjectKey, input.WorkflowKey, caller)
 	if err != nil {
 		return nil, err
 	}
-	s, err := h.workflowUC.CreateSession(ctx, w.ID, claims.UserID)
+	if err := h.projectUC.Authorize(ctx, p.ID, caller, domain.ProjectActionUpdate); err != nil {
+		return nil, huma.Error403Forbidden("access denied")
+	}
+	definitionJSON := input.Body.DefinitionJSON
+	if len(definitionJSON) == 0 {
+		definitionJSON = w.DraftJSON
+	}
+	definitionJSON = backfillNodeToolKeys(definitionJSON)
+	if securityErrors := validateDraftSecrets(definitionJSON); len(securityErrors) > 0 {
+		return nil, huma.Error422UnprocessableEntity("session definition contains plaintext credentials")
+	}
+	validation := validateWorkflowGraph(definitionJSON)
+	if !validation.Valid {
+		detail, _ := json.Marshal(validation.Errors)
+		return nil, huma.Error422UnprocessableEntity("session definition is invalid: " + string(detail))
+	}
+	s, err := h.workflowUC.CreateSession(ctx, w.ID, claims.UserID, definitionJSON)
 	if err != nil {
 		return nil, huma.Error500InternalServerError("failed to create session")
 	}
@@ -2929,17 +2945,36 @@ func (h *WorkflowHandler) createSession(ctx context.Context, input *CreateSessio
 	return out, nil
 }
 
-func (h *WorkflowHandler) getSession(ctx context.Context, input *SessionIDInput) (*SessionOutput, error) {
-	_, _, err := h.callerFromCtx(ctx)
-	if err != nil {
-		return nil, err
-	}
-	s, err := h.workflowUC.GetSession(ctx, input.SessionID)
+// authorizeRuntimeSession resolves the session through its Workflow before
+// returning it. Session IDs are globally addressable UUIDs, so authentication
+// alone is insufficient: every read or mutation must still enforce the owning
+// project's permission boundary.
+func (h *WorkflowHandler) authorizeRuntimeSession(ctx context.Context, sessionID string, caller projectuc.Caller, action string) (*domain.WorkflowRuntimeSession, error) {
+	s, err := h.workflowUC.GetSession(ctx, sessionID)
 	if err != nil {
 		if errors.Is(err, workflowuc.ErrNotFound) {
 			return nil, huma.Error404NotFound("session not found")
 		}
 		return nil, huma.Error500InternalServerError("failed to get session")
+	}
+	w, err := h.workflowUC.GetWorkflowByID(ctx, s.WorkflowID)
+	if err != nil {
+		return nil, huma.Error404NotFound("session not found")
+	}
+	if err := h.projectUC.Authorize(ctx, w.ProjectID, caller, action); err != nil {
+		return nil, huma.Error403Forbidden("access denied")
+	}
+	return s, nil
+}
+
+func (h *WorkflowHandler) getSession(ctx context.Context, input *SessionIDInput) (*SessionOutput, error) {
+	_, caller, err := h.callerFromCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s, authErr := h.authorizeRuntimeSession(ctx, input.SessionID, caller, domain.ProjectActionRead)
+	if authErr != nil {
+		return nil, authErr
 	}
 	out := &SessionOutput{}
 	out.Body.Data = s
@@ -2947,9 +2982,12 @@ func (h *WorkflowHandler) getSession(ctx context.Context, input *SessionIDInput)
 }
 
 func (h *WorkflowHandler) stopSession(ctx context.Context, input *SessionIDInput) (*struct{}, error) {
-	_, _, err := h.callerFromCtx(ctx)
+	_, caller, err := h.callerFromCtx(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if _, authErr := h.authorizeRuntimeSession(ctx, input.SessionID, caller, domain.ProjectActionUpdate); authErr != nil {
+		return nil, authErr
 	}
 	if err := h.workflowUC.StopSession(ctx, input.SessionID); err != nil {
 		return nil, huma.Error500InternalServerError("failed to stop session")
@@ -2958,16 +2996,23 @@ func (h *WorkflowHandler) stopSession(ctx context.Context, input *SessionIDInput
 }
 
 func (h *WorkflowHandler) executeBlock(ctx context.Context, input *ExecuteInput) (*ExecutionOutput, error) {
-	claims, _, err := h.callerFromCtx(ctx)
+	claims, caller, err := h.callerFromCtx(ctx)
 	if err != nil {
 		return nil, err
 	}
-	s, err := h.workflowUC.GetSession(ctx, input.SessionID)
-	if err != nil {
-		if errors.Is(err, workflowuc.ErrNotFound) {
-			return nil, huma.Error404NotFound("session not found")
-		}
-		return nil, huma.Error500InternalServerError("failed to get session")
+	s, authErr := h.authorizeRuntimeSession(ctx, input.SessionID, caller, domain.ProjectActionUpdate)
+	if authErr != nil {
+		return nil, authErr
+	}
+	if s.Status == domain.SessionStatusStopped || s.Status == domain.SessionStatusStopping ||
+		s.Status == domain.SessionStatusFailed || s.Status == domain.SessionStatusExpired {
+		return nil, huma.Error409Conflict("session is not active")
+	}
+	if input.Body.ExecutionType != "block" && input.Body.ExecutionType != "run_all" {
+		return nil, huma.Error422UnprocessableEntity("execution_type must be block or run_all")
+	}
+	if input.Body.ExecutionType == "block" && input.Body.BlockID == "" {
+		return nil, huma.Error422UnprocessableEntity("block_id is required for block execution")
 	}
 	var blockID *string
 	if input.Body.BlockID != "" {

@@ -268,10 +268,11 @@ func (uc *UseCase) ListWorkflowVersions(ctx context.Context, workflowID string) 
 
 // ── Sessions ───────────────────────────────────────────────────────────────────
 
-func (uc *UseCase) CreateSession(ctx context.Context, workflowID, userID string) (*domain.WorkflowRuntimeSession, error) {
+func (uc *UseCase) CreateSession(ctx context.Context, workflowID, userID string, definitionJSON []byte) (*domain.WorkflowRuntimeSession, error) {
 	s := &domain.WorkflowRuntimeSession{
-		WorkflowID: workflowID,
-		UserID:     userID,
+		WorkflowID:     workflowID,
+		UserID:         userID,
+		DefinitionJSON: append([]byte(nil), definitionJSON...),
 	}
 	if err := uc.repo.CreateSession(ctx, s); err != nil {
 		return nil, err

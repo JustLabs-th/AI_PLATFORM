@@ -42,15 +42,16 @@ type WorkflowVersion struct {
 
 // WorkflowRuntimeSession is a live sandbox for interactive block execution.
 type WorkflowRuntimeSession struct {
-	ID             string     `db:"id"               json:"id"`
-	WorkflowID     string     `db:"workflow_id"      json:"workflow_id"`
-	UserID         string     `db:"user_id"          json:"user_id"`
-	Status         string     `db:"status"           json:"status"` // starting|ready|running|stopping|stopped|failed|expired
-	RuntimeID      *string    `db:"runtime_id"       json:"runtime_id,omitempty"`
-	StartedAt      time.Time  `db:"started_at"       json:"started_at"`
-	LastActivityAt time.Time  `db:"last_activity_at" json:"last_activity_at"`
-	StoppedAt      *time.Time `db:"stopped_at"       json:"stopped_at,omitempty"`
-	LastError      *string    `db:"last_error"       json:"last_error,omitempty"`
+	ID             string          `db:"id"               json:"id"`
+	WorkflowID     string          `db:"workflow_id"      json:"workflow_id"`
+	UserID         string          `db:"user_id"          json:"user_id"`
+	DefinitionJSON json.RawMessage `db:"definition_json" json:"definition_json"`
+	Status         string          `db:"status"           json:"status"` // starting|ready|running|stopping|stopped|failed|expired
+	RuntimeID      *string         `db:"runtime_id"       json:"runtime_id,omitempty"`
+	StartedAt      time.Time       `db:"started_at"       json:"started_at"`
+	LastActivityAt time.Time       `db:"last_activity_at" json:"last_activity_at"`
+	StoppedAt      *time.Time      `db:"stopped_at"       json:"stopped_at,omitempty"`
+	LastError      *string         `db:"last_error"       json:"last_error,omitempty"`
 }
 
 // WorkflowExecution records a single block run, run-all, or deployed execution.
@@ -112,8 +113,8 @@ type WorkflowDeployment struct {
 // RuntimePackage is a Python package entry in a workflow's runtime section or lock.
 type RuntimePackage struct {
 	Name       string `json:"name"`
-	Version    string `json:"version"`             // exact in lock; exact or constraint in draft
-	Source     string `json:"source"`              // base | tool | user
+	Version    string `json:"version"`               // exact in lock; exact or constraint in draft
+	Source     string `json:"source"`                // base | tool | user
 	RequiredBy string `json:"required_by,omitempty"` // node_id when source=tool
 }
 

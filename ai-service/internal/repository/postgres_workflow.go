@@ -159,10 +159,10 @@ func (r *postgresWorkflowRepo) GetLatestVersionNum(ctx context.Context, workflow
 // ── Sessions ───────────────────────────────────────────────────────────────────
 
 func (r *postgresWorkflowRepo) CreateSession(ctx context.Context, s *domain.WorkflowRuntimeSession) error {
-	q := `INSERT INTO workflow_runtime_sessions (workflow_id, user_id, status)
-	      VALUES ($1, $2, 'starting')
+	q := `INSERT INTO workflow_runtime_sessions (workflow_id, user_id, definition_json, status)
+	      VALUES ($1, $2, $3, 'starting')
 	      RETURNING id, started_at, last_activity_at`
-	return r.db.QueryRowContext(ctx, q, s.WorkflowID, s.UserID).
+	return r.db.QueryRowContext(ctx, q, s.WorkflowID, s.UserID, []byte(s.DefinitionJSON)).
 		Scan(&s.ID, &s.StartedAt, &s.LastActivityAt)
 }
 
