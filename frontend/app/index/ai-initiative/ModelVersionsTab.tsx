@@ -17,6 +17,7 @@ import {
   DialogContent,
   DialogActions,
   Pagination,
+  MenuItem,
 } from '@mui/material';
 import { CenteredSpinner } from '@/components/CenteredSpinner';
 import ModelTrainingIcon from '@mui/icons-material/ModelTraining';
@@ -35,6 +36,8 @@ interface ModelVersion {
   onnx_key?: string;
   storage_bucket?: string;
   storage_key?: string;
+  task_type?: 'detect' | 'pose';
+  output_metadata?: Record<string, unknown>;
   created_at: string;
 }
 
@@ -143,12 +146,14 @@ const ModelVersionsTab: React.FC<ModelVersionsTabProps> = ({ projectKey, visible
   const [importOpen, setImportOpen] = useState(false);
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importName, setImportName] = useState('');
+  const [importTaskType, setImportTaskType] = useState<'detect' | 'pose'>('detect');
   const [importing, setImporting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleOpenImport = () => {
     setImportFile(null);
     setImportName('');
+    setImportTaskType('detect');
     setImportOpen(true);
   };
 
@@ -170,6 +175,11 @@ const ModelVersionsTab: React.FC<ModelVersionsTabProps> = ({ projectKey, visible
       const formData = new FormData();
       formData.append('model', importFile);
       if (importName.trim()) formData.append('name', importName.trim());
+      formData.append('task_type', importTaskType);
+      formData.append(
+        'output_metadata',
+        JSON.stringify(importTaskType === 'pose' ? { keypoint_count: 17, keypoint_format: 'coco17' } : {})
+      );
       const res = await aiFetch(`/projects/${projectKey}/models/import`, {
         method: 'POST',
         body: formData,
@@ -477,6 +487,21 @@ const ModelVersionsTab: React.FC<ModelVersionsTabProps> = ({ projectKey, visible
               onChange={(e) => setImportName(e.target.value)}
               disabled={importing}
             />
+            <TextField
+              select
+              label="Model task"
+              size="small"
+              fullWidth
+              value={importTaskType}
+              onChange={(event) => setImportTaskType(event.target.value as 'detect' | 'pose')}
+              disabled={importing}
+              helperText={importTaskType === 'pose'
+                ? 'Ultralytics COCO pose model with 17 keypoints.'
+                : 'Object detection model that produces bounding boxes.'}
+            >
+              <MenuItem value="detect">Object detection</MenuItem>
+              <MenuItem value="pose">Pose estimation (COCO 17)</MenuItem>
+            </TextField>
           </Box>
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2.5, pt: 2, gap: 0 }}>
