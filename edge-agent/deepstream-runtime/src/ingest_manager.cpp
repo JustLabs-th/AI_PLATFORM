@@ -2915,7 +2915,11 @@ void emit_branch_stats(WorkflowBranch& branch, double elapsed) {
   json_builder_set_member_name(b, "state");
   json_builder_add_string_value(b, branch.failed ? "failed" : "running");
   json_builder_set_member_name(b, "cameras");
-  json_builder_add_int_value(b, static_cast<gint64>(branch.legs.size()));
+  json_builder_begin_array(b);
+  for (const auto& [camera_key, leg] : branch.legs) {
+    json_builder_add_string_value(b, camera_key.c_str());
+  }
+  json_builder_end_array(b);
   json_builder_set_member_name(b, "infer_fps");
   json_builder_add_double_value(b, std::round(infer_fps * 10) / 10);
   json_builder_set_member_name(b, "inferred_total");

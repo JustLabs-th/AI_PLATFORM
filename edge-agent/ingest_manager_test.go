@@ -166,8 +166,8 @@ func TestParseIngestStatusLine(t *testing.T) {
 	if ready, ok := parseIngestStatusLine([]byte(`{"type":"ready"}`)); !ok || ready.Type != "ready" {
 		t.Fatalf("ready line must parse")
 	}
-	branch, ok := parseIngestStatusLine([]byte(`{"type":"branch_stats","deployment_id":"dep","infer_fps":20,"models":[{"tool_key":"detector","task":"detect","stage":"primary","gie_id":4,"fps":20,"inferred_total":100,"active":true,"state":"running"},{"tool_key":"pose","task":"pose","stage":"secondary","gie_id":5,"fps":4.5,"inferred_total":20,"duty_cycle_percent":22.5,"engine_bytes":123456,"active":false,"state":"running"}]}`))
-	if !ok || len(branch.Models) != 2 || branch.Models[1].ToolKey != "pose" || branch.Models[1].FPS != 4.5 || branch.Models[1].DutyCyclePct != 22.5 || branch.Models[1].EngineBytes != 123456 {
+	branch, ok := parseIngestStatusLine([]byte(`{"type":"branch_stats","deployment_id":"dep","cameras":["cam1","cam2"],"infer_fps":20,"models":[{"tool_key":"detector","task":"detect","stage":"primary","gie_id":4,"fps":20,"inferred_total":100,"active":true,"state":"running"},{"tool_key":"pose","task":"pose","stage":"secondary","gie_id":5,"fps":4.5,"inferred_total":20,"duty_cycle_percent":22.5,"engine_bytes":123456,"active":false,"state":"running"}]}`))
+	if !ok || len(branch.Cameras) != 2 || branch.Cameras[1] != "cam2" || len(branch.Models) != 2 || branch.Models[1].ToolKey != "pose" || branch.Models[1].FPS != 4.5 || branch.Models[1].DutyCyclePct != 22.5 || branch.Models[1].EngineBytes != 123456 {
 		t.Fatalf("per-model stats did not parse: %+v", branch)
 	}
 }
