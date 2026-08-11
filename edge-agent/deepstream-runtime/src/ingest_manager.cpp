@@ -28,6 +28,7 @@
 #include <gst/webrtc/webrtc.h>
 #undef GST_USE_UNSTABLE_API
 #include <gstnvdsmeta.h>
+#include <gstnvdsinfer.h>  // NvDsInferTensorMeta attached by nvinfer
 #include <json-glib/json-glib.h>
 #include <nvdsinfer.h>
 #include <nvdsmeta.h>
@@ -2014,7 +2015,11 @@ std::vector<PosePerson> parse_pose_tensor(const NvDsInferLayerInfo& layer, int b
   const int a = layer.inferDims.d[layer.inferDims.numDims - 2];
   const int b = layer.inferDims.d[layer.inferDims.numDims - 1];
   const bool raw_features_first = a >= 8 && a <= 512 && (a - 5) % 3 == 0;
-  const bool end_to_end = b >= 9 && b <= 512 && (b - 6) % 3 == 0;
+  // A raw [features,candidates] tensor can coincidentally have a candidate
+  // count that also looks like an end-to-end feature count (for example the
+  // 12-candidate self-test). Once the first dimension is a valid raw feature
+  // layout, it must win; otherwise the keypoint offset shifts from 5 to 6.
+  const bool end_to_end = !raw_features_first && b >= 9 && b <= 512 && (b - 6) % 3 == 0;
   if (!raw_features_first && !end_to_end) return candidates;
   const bool features_first = raw_features_first;
   const int feature_count = features_first ? a : b;
