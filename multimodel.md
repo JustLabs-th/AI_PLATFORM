@@ -66,8 +66,12 @@ Example secondary Model-node configuration:
 
 ## Phase 2 - Pose metadata and Python
 
-- [ ] Parse Ultralytics pose tensors into normalized keypoints with confidence.
-- [ ] Correlate primary detections and secondary pose results by camera/frame timestamp.
+- [x] Parse Ultralytics pose tensors into normalized keypoints with confidence. (The native parser
+      covers raw and end-to-end YOLO pose layouts; its JetPack 6 self-test passed with the
+      production `max_people=10` limit.)
+- [x] Correlate primary detections and secondary pose results by camera/frame timestamp. (The Edge
+      emits both results under stable `event.models[tool_key]` keys, and the live canary delivered
+      pose metadata through the shared single-ingest branch.)
 - [x] Expose `event.models[tool_key]` autocomplete/types to Workflow Python.
 - [x] Supply a production pallet/manual-move Python example with cooldown and evidence.
 
@@ -77,6 +81,13 @@ Example secondary Model-node configuration:
 - [x] Show per-model engine size, FPS, activation duty cycle, errors, and state in heartbeat.
 - [ ] Verify deterministic cascade, one RTSP/camera, model-only replacement, and failure isolation.
 - [ ] Canary on Jetson 8 GB and measure primary-only versus activated-pose resource usage.
+
+The first live canary is running on the 16 GB Jetson at `192.168.89.220` with a primary detect
+model and `yolo26n-pose` secondary model. Both cameras remain on one shared ingest session, both
+TensorRT engines were reused on the logic-only v2 deployment, and the new Python guard produces no
+pose-event exceptions. This is useful smoke coverage, but it does not close the two checks above:
+we still need a deterministic trigger replay plus forced secondary failure, and an 8 GB resource
+profile (or an explicit decision to change the supported minimum).
 
 ## Non-goals for the first release
 
