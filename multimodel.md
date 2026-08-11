@@ -79,7 +79,13 @@ Example secondary Model-node configuration:
 
 - [x] Configure stage/task/trigger in Model node UI with model compatibility filtering.
 - [x] Show per-model engine size, FPS, activation duty cycle, errors, and state in heartbeat.
-- [ ] Verify deterministic cascade, one RTSP/camera, model-only replacement, and failure isolation.
+- [x] Verify deterministic secondary gating. (A canary version with an impossible trigger class
+      kept primary detect at 12.4 FPS while pose stayed inactive at 0 FPS/0% duty; restoring the
+      real trigger returned both models to about 14 FPS/100% duty.)
+- [x] Verify config-only branch replacement and one shared ingest. (Both cameras and the sibling
+      production Workflow stayed running, and both model engines were deserialized from cache.)
+- [ ] Force a secondary-model failure and verify primary inference, shared ingest, and the sibling
+      Workflow remain healthy.
 - [ ] Canary on Jetson 8 GB and measure primary-only versus activated-pose resource usage.
 
 The first live canary is running on the 16 GB Jetson at `192.168.89.220` with a primary detect
@@ -88,6 +94,13 @@ TensorRT engines were reused on the logic-only v2 deployment, and the new Python
 pose-event exceptions. This is useful smoke coverage, but it does not close the two checks above:
 we still need a deterministic trigger replay plus forced secondary failure, and an 8 GB resource
 profile (or an explicit decision to change the supported minimum).
+
+The live metrics check also exposed and closed a wire-contract defect: native `branch_stats`
+reported `cameras` as a count while the Agent expected a list of camera keys, causing the entire
+per-model stats record to be discarded. The native runtime now sends the camera-key list, and the
+production heartbeat shows model FPS, inferred totals, duty cycle, engine bytes, active state, and
+errors. The activated 16 GB canary sample used about 4.0 GB RAM, 24.5% CPU, and 55 C; this is not a
+substitute for the still-required 8 GB test.
 
 ## Non-goals for the first release
 
