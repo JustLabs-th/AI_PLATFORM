@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -86,6 +87,12 @@ func (s *deepStreamEventSink) cameraKeyForDetection(detection deepStreamDetectio
 }
 
 func (s *deepStreamEventSink) handle(detection deepStreamDetection) error {
+	// Native v2 snapshots are temporary exact-frame handoff files. Python may
+	// drop most metadata frames; always remove the unclaimed source path. When
+	// evidence is requested Enqueue atomically moves it into claims first.
+	if detection.SnapshotPath != "" {
+		defer os.Remove(detection.SnapshotPath)
+	}
 	if len(detection.Payload) == 0 || !json.Valid(detection.Payload) {
 		log.Printf("[deepstream] discarded invalid event contract")
 		return nil

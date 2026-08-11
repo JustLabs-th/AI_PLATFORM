@@ -68,8 +68,8 @@ Example secondary Model-node configuration:
 
 - [ ] Parse Ultralytics pose tensors into normalized keypoints with confidence.
 - [ ] Correlate primary detections and secondary pose results by camera/frame timestamp.
-- [ ] Expose `event.models[tool_key]` autocomplete/types to Workflow Python.
-- [ ] Supply a production pallet/manual-move Python example with cooldown and evidence.
+- [x] Expose `event.models[tool_key]` autocomplete/types to Workflow Python.
+- [x] Supply a production pallet/manual-move Python example with cooldown and evidence.
 
 ## Phase 3 - Product UX and rollout
 

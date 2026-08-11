@@ -57,8 +57,21 @@ for _line in sys.stdin:
 `
 
 const metadataPrelude = `
-class EventMetadata(dict):
-    """Read-only-by-convention metadata with dict and attribute access."""
+def _metadata_value(value):
+    if isinstance(value, dict):
+        return MetadataObject(value)
+    if isinstance(value, list):
+        return [_metadata_value(item) for item in value]
+    return value
+
+
+class MetadataObject(dict):
+    """Recursive read-only-by-convention metadata with dict and attribute access."""
+    def __init__(self, value=None, **kwargs):
+        source = dict(value or {})
+        source.update(kwargs)
+        super().__init__((key, _metadata_value(item)) for key, item in source.items())
+
     def __getattr__(self, name):
         try:
             return self[name]
@@ -66,7 +79,18 @@ class EventMetadata(dict):
             raise AttributeError(name) from error
 
     def to_dict(self):
-        return dict(self)
+        def plain(value):
+            if isinstance(value, dict):
+                return {key: plain(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [plain(item) for item in value]
+            return value
+        return plain(self)
+
+
+class EventMetadata(MetadataObject):
+    """One frame's correlated metadata, including event.models.<tool_key>."""
+    pass
 
 
 class EventLog(dict):

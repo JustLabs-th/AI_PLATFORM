@@ -55,6 +55,15 @@ export default function GenerateCodeTab({ notebook, setDirty }: Props) {
   const { blocks, setBlocks } = notebook;
   const [guideOpen, setGuideOpen] = useState(false);
   const source = blocks[0]?.code || DEFAULT_SOURCE;
+  const modelMetadata = React.useMemo(() => notebook.connectedToolNodes
+    .filter((node) => node.data.toolType === 'model')
+    .map((node) => ({
+      toolKey: String(node.data.nodeKey || node.data.tool_key || node.id),
+      task: String(node.data.config?.task || 'detect'),
+    })), [notebook.connectedToolNodes]);
+  const modelContract = modelMetadata.map(({ toolKey, task }) => task === 'pose'
+    ? `event.models["${toolKey}"].people: list of { confidence, bbox, keypoints: [{ index, x, y, confidence }] }`
+    : `event.models["${toolKey}"].objects: list of { track_id, class_id, class_name, confidence, bbox }`).join('\n');
 
   React.useEffect(() => {
     const legacySource = blocks.map((block) => block.code).join('\n\n');
@@ -84,6 +93,12 @@ event.camera_key: str, event.track_id: int, event.class_id: int,
 event.class_name: str, event.confidence: float, event.bbox: list[float],
 event.zone_id: str, event.zone_name: str, event.inside: bool,
 event.transition: str, event.occurred_at: str
+
+CORRELATED MODEL RESULTS
+${modelContract || 'No Model nodes are currently configured.'}
+- bbox and keypoint coordinates are normalized from 0.0 to 1.0.
+- A pose result contains no more than 10 people per camera frame.
+- Use bracket access for a tool key that is not a valid Python identifier.
 
 USER REQUIREMENT
 Create an Event Log every time a motortruck enters the configured zone.`;
@@ -143,6 +158,7 @@ Create an Event Log every time a motortruck enters the configured zone.`;
           <Button size="small" startIcon={<ContentCopyIcon />} onClick={() => void copyText(source)}>Copy</Button>
         </Stack>
         <CodeEditor
+          modelMetadata={modelMetadata}
           value={source}
           minHeight={560}
           placeholder="def main(event):\n    return None"

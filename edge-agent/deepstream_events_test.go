@@ -48,3 +48,26 @@ func TestIngestDeepStreamEventsDiscardsMalformedLines(t *testing.T) {
 		t.Fatalf("expected no spool records, got %d", len(entries))
 	}
 }
+
+func TestDeepStreamEventSinkRemovesTemporarySnapshotAfterHandoff(t *testing.T) {
+	dir := t.TempDir()
+	snapshot := dir + string(os.PathSeparator) + "frame.jpg"
+	if err := os.WriteFile(snapshot, []byte("temporary-frame"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sink := newDeepStreamEventSink(
+		&Config{EventSpoolDir: dir},
+		DeploymentDTO{ID: "dep"},
+		DeepStreamManifest{
+			Sources: []DeepStreamSource{{SourceID: 0, CameraKey: "cam1"}},
+			Event:   DeepStreamEvent{EventType: "traffic.detection", SchemaVersion: 1},
+		},
+		nil,
+	)
+	if err := sink.handle(deepStreamDetection{SourceID: 0, Payload: []byte(`{"camera_key":"cam1"}`), SnapshotPath: snapshot}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(snapshot); !os.IsNotExist(err) {
+		t.Fatalf("temporary snapshot was not removed: %v", err)
+	}
+}

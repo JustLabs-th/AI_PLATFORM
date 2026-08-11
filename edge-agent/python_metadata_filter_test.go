@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"os/exec"
 	"testing"
 )
@@ -30,6 +31,67 @@ func TestPythonMetadataFilterEmitsAndDrops(t *testing.T) {
 	_, _, _, emit, err = filter.apply(json.RawMessage(`{"class_name":"person"}`), "default")
 	if err != nil || emit {
 		t.Fatalf("expected event to be dropped: emit=%v err=%v", emit, err)
+	}
+}
+
+func TestPalletManualMoveExampleEmitsAfterConsecutiveContact(t *testing.T) {
+	python, err := exec.LookPath("python")
+	if err != nil {
+		t.Skip("python is not installed")
+	}
+	source, err := os.ReadFile("examples/pallet_manual_move.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter, err := startPythonMetadataFilter(context.Background(), python, t.TempDir(), t.TempDir(), string(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer filter.close()
+	event := json.RawMessage(`{
+		"camera_key":"cam1",
+		"models":{
+			"pallet_detector":{"objects":[{"track_id":7,"class_name":"stacked_pallet","bbox":[0.4,0.4,0.2,0.2]}]},
+			"person_pose":{"people":[{"keypoints":[{},{},{},{},{},{},{},{},{},{"x":0.45,"y":0.45,"confidence":0.9},{"x":0.9,"y":0.9,"confidence":0.9}]}]}
+		}
+	}`)
+	for sample := 1; sample <= 3; sample++ {
+		payload, _, evidence, emit, err := filter.apply(event, "traffic.detection")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sample < 3 && emit {
+			t.Fatalf("sample %d emitted before debounce", sample)
+		}
+		if sample == 3 && (!emit || evidence == nil || !evidence.Snapshot || evidence.VideoBeforeSec != 5 || !json.Valid(payload)) {
+			t.Fatalf("third sample did not emit production evidence: emit=%v evidence=%+v payload=%s", emit, evidence, payload)
+		}
+	}
+}
+
+func TestPythonMetadataFilterSupportsRecursiveModelAttributeAccess(t *testing.T) {
+	python, err := exec.LookPath("python")
+	if err != nil {
+		t.Skip("python is not installed")
+	}
+	source := `def main(event):
+    wrist = event.models.person_pose.people[0].keypoints[0]
+    payload = event.to_dict()
+    payload["wrist_x"] = wrist.x
+    return {"payload": payload}
+`
+	filter, err := startPythonMetadataFilter(context.Background(), python, t.TempDir(), t.TempDir(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer filter.close()
+	payload, _, _, emit, err := filter.apply(json.RawMessage(`{"models":{"person_pose":{"people":[{"keypoints":[{"x":0.25,"y":0.5,"confidence":0.9}]}]}}}`), "default")
+	if err != nil || !emit {
+		t.Fatalf("nested model metadata failed: payload=%s emit=%v err=%v", payload, emit, err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(payload, &decoded); err != nil || decoded["wrist_x"] != 0.25 {
+		t.Fatalf("unexpected recursive metadata payload: %s err=%v", payload, err)
 	}
 }
 

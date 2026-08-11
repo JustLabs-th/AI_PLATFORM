@@ -11,6 +11,7 @@ interface CodeEditorProps {
   placeholder?: string;
   minHeight?: number;
   disabled?: boolean;
+  modelMetadata?: Array<{ toolKey: string; task: string }>;
 }
 
 const EVENT_FIELDS = [
@@ -28,6 +29,7 @@ const EVENT_FIELDS = [
 ] as const;
 
 let pythonLanguageConfigured = false;
+let activeModelMetadata: Array<{ toolKey: string; task: string }> = [];
 
 const configurePython: BeforeMount = (monaco) => {
   if (pythonLanguageConfigured) return;
@@ -37,7 +39,6 @@ const configurePython: BeforeMount = (monaco) => {
     triggerCharacters: ['.'],
     provideCompletionItems(model: editor.ITextModel, position: Position) {
       const prefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
-      if (!/\bevent\.\w*$/.test(prefix)) return { suggestions: [] };
       const word = model.getWordUntilPosition(position);
       const range = {
         startLineNumber: position.lineNumber,
@@ -45,17 +46,35 @@ const configurePython: BeforeMount = (monaco) => {
         startColumn: word.startColumn,
         endColumn: word.endColumn,
       };
-      return {
-        suggestions: EVENT_FIELDS.map(([name, type, description]) => ({
+      const fieldSuggestion = (name: string, type: string, description: string) => ({
           label: name,
           kind: monaco.languages.CompletionItemKind.Field,
           insertText: name,
-          detail: `EventMetadata.${name}: ${type}`,
+          detail: type,
           documentation: description,
           range,
           sortText: `0-${name}`,
-        })),
-      };
+      });
+      if (/\bevent\.\w*$/.test(prefix)) {
+        return { suggestions: [
+          ...EVENT_FIELDS.map(([name, type, description]) => fieldSuggestion(name, `EventMetadata.${name}: ${type}`, description)),
+          fieldSuggestion('models', 'EventMetadata.models: ModelResults', 'Results correlated from every Model node for this camera frame.'),
+        ] };
+      }
+      if (/\bevent\.models\.\w*$/.test(prefix)) {
+        return { suggestions: activeModelMetadata
+          .filter(({ toolKey }) => /^[A-Za-z_]\w*$/.test(toolKey))
+          .map(({ toolKey, task }) => fieldSuggestion(toolKey, `ModelResults.${toolKey}: ${task === 'pose' ? 'PoseResult' : 'DetectionResult'}`, `Metadata from Model node ${toolKey}.`)) };
+      }
+      const resultMatch = prefix.match(/\bevent\.models\.([A-Za-z_]\w*)\.\w*$/);
+      if (resultMatch) {
+        const spec = activeModelMetadata.find(({ toolKey }) => toolKey === resultMatch[1]);
+        if (!spec) return { suggestions: [] };
+        return { suggestions: spec.task === 'pose'
+          ? [fieldSuggestion('task', 'PoseResult.task: str', 'The value is pose.'), fieldSuggestion('people', 'PoseResult.people: list[PosePerson]', 'People with normalized bbox and COCO keypoints.')]
+          : [fieldSuggestion('task', 'DetectionResult.task: str', 'The value is detect.'), fieldSuggestion('objects', 'DetectionResult.objects: list[Detection]', 'Tracked detections from the primary model.')] };
+      }
+      return { suggestions: [] };
     },
   });
 
@@ -92,8 +111,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   placeholder,
   minHeight = 180,
   disabled,
-}) => (
-  <Editor
+  modelMetadata = [],
+}) => {
+  activeModelMetadata = modelMetadata;
+  return <Editor
     height={`${minHeight}px`}
     language="python"
     theme="vs-dark"
@@ -116,5 +137,5 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       wordWrap: 'on',
       ariaLabel: placeholder || 'Python code editor',
     }}
-  />
-);
+  />;
+};

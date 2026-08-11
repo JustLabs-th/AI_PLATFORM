@@ -29,6 +29,7 @@
 #undef GST_USE_UNSTABLE_API
 #include <gstnvdsmeta.h>
 #include <json-glib/json-glib.h>
+#include <nvdsinfer.h>
 #include <nvdsmeta.h>
 #include <glib/gstdio.h>  // g_mkdir_with_parents, for the evidence buffer directory
 
@@ -244,6 +245,8 @@ struct BranchInference {
   int num_classes{1};
 };
 
+struct WorkflowBranch;
+
 struct BranchModel {
   std::string tool_key;
   std::string task{"detect"};
@@ -261,8 +264,10 @@ struct BranchModel {
   std::string generated_config;
   std::string primary_class_name{"object"};
   gint64 active_until_us{};
+  std::map<int, gint64> last_emit_by_source;
   gint64 inferred_buffers{};
   gint64 prev_inferred_buffers{};
+  WorkflowBranch* owner{};
 };
 
 struct BranchTracker {
@@ -1966,6 +1971,106 @@ GstPadProbeReturn model_infer_probe(GstPad*, GstPadProbeInfo* info, gpointer use
   return GST_PAD_PROBE_OK;
 }
 
+struct PoseKeypoint {
+  float x{};
+  float y{};
+  float confidence{};
+};
+
+struct PosePerson {
+  float left{};
+  float top{};
+  float width{};
+  float height{};
+  float confidence{};
+  std::vector<PoseKeypoint> keypoints;
+};
+
+float pose_value(const float* data, bool features_first, int feature, int candidate,
+                 int feature_count, int candidate_count) {
+  return features_first ? data[feature * candidate_count + candidate]
+                        : data[candidate * feature_count + feature];
+}
+
+float pose_iou(const PosePerson& a, const PosePerson& b) {
+  const float left = std::max(a.left, b.left);
+  const float top = std::max(a.top, b.top);
+  const float right = std::min(a.left + a.width, b.left + b.width);
+  const float bottom = std::min(a.top + a.height, b.top + b.height);
+  const float intersection = std::max(0.0F, right - left) * std::max(0.0F, bottom - top);
+  const float total = a.width * a.height + b.width * b.height - intersection;
+  return total > 0.0F ? intersection / total : 0.0F;
+}
+
+std::vector<PosePerson> parse_pose_tensor(const NvDsInferLayerInfo& layer, int batch_index,
+                                          float confidence, float nms_iou, int max_people) {
+  std::vector<PosePerson> candidates;
+  if (!layer.buffer || layer.inferDims.numDims < 2) return candidates;
+  const int a = layer.inferDims.d[layer.inferDims.numDims - 2];
+  const int b = layer.inferDims.d[layer.inferDims.numDims - 1];
+  const bool raw_features_first = a >= 8 && a <= 512 && (a - 5) % 3 == 0;
+  const bool end_to_end = b >= 9 && b <= 512 && (b - 6) % 3 == 0;
+  if (!raw_features_first && !end_to_end) return candidates;
+  const bool features_first = raw_features_first;
+  const int feature_count = features_first ? a : b;
+  const int candidate_count = features_first ? b : a;
+  const int keypoint_offset = end_to_end ? 6 : 5;
+  const int keypoint_count = (feature_count - keypoint_offset) / 3;
+  if (keypoint_count <= 0 || candidate_count <= 0) return candidates;
+  const size_t sample_values = static_cast<size_t>(feature_count) * candidate_count;
+  const auto* data = static_cast<const float*>(layer.buffer) + sample_values * std::max(0, batch_index);
+  for (int candidate = 0; candidate < candidate_count; ++candidate) {
+    const float score = pose_value(data, features_first, end_to_end ? 4 : 4, candidate,
+                                   feature_count, candidate_count);
+    if (!std::isfinite(score) || score < confidence) continue;
+    PosePerson person;
+    person.confidence = score;
+    if (end_to_end) {
+      const float x1 = pose_value(data, false, 0, candidate, feature_count, candidate_count);
+      const float y1 = pose_value(data, false, 1, candidate, feature_count, candidate_count);
+      const float x2 = pose_value(data, false, 2, candidate, feature_count, candidate_count);
+      const float y2 = pose_value(data, false, 3, candidate, feature_count, candidate_count);
+      person.left = x1;
+      person.top = y1;
+      person.width = x2 - x1;
+      person.height = y2 - y1;
+    } else {
+      const float cx = pose_value(data, true, 0, candidate, feature_count, candidate_count);
+      const float cy = pose_value(data, true, 1, candidate, feature_count, candidate_count);
+      person.width = pose_value(data, true, 2, candidate, feature_count, candidate_count);
+      person.height = pose_value(data, true, 3, candidate, feature_count, candidate_count);
+      person.left = cx - person.width * 0.5F;
+      person.top = cy - person.height * 0.5F;
+    }
+    if (person.width <= 0 || person.height <= 0) continue;
+    person.keypoints.reserve(keypoint_count);
+    for (int k = 0; k < keypoint_count; ++k) {
+      const int offset = keypoint_offset + k * 3;
+      person.keypoints.push_back(PoseKeypoint{
+          pose_value(data, features_first, offset, candidate, feature_count, candidate_count),
+          pose_value(data, features_first, offset + 1, candidate, feature_count, candidate_count),
+          pose_value(data, features_first, offset + 2, candidate, feature_count, candidate_count)});
+    }
+    candidates.push_back(std::move(person));
+  }
+  std::sort(candidates.begin(), candidates.end(), [](const PosePerson& a, const PosePerson& b) {
+    return a.confidence > b.confidence;
+  });
+  std::vector<PosePerson> selected;
+  for (auto& candidate : candidates) {
+    bool suppressed = false;
+    for (const auto& kept : selected) {
+      if (pose_iou(candidate, kept) > nms_iou) {
+        suppressed = true;
+        break;
+      }
+    }
+    if (!suppressed) selected.push_back(std::move(candidate));
+    if (static_cast<int>(selected.size()) >= std::max(1, max_people)) break;
+  }
+  return selected;
+}
+
 bool model_trigger_matches(const BranchModel& model, const NvDsObjectMeta* object) {
   if (!object) return false;
   if (model.trigger_classes.empty()) return true;
@@ -2058,6 +2163,161 @@ void emit_zone_event(const WorkflowBranch& branch, int source_id, const std::str
   json_builder_end_object(b);
   json_builder_end_object(b);
   emit_json(b);
+}
+
+std::vector<PosePerson> pose_people_for_frame(const BranchModel& model,
+                                              const NvDsFrameMeta* frame) {
+  for (NvDsMetaList* metas = frame->frame_user_meta_list; metas; metas = metas->next) {
+    auto* user = static_cast<NvDsUserMeta*>(metas->data);
+    if (!user || user->base_meta.meta_type != NVDSINFER_TENSOR_OUTPUT_META) continue;
+    auto* tensor = static_cast<NvDsInferTensorMeta*>(user->user_meta_data);
+    if (!tensor || static_cast<int>(tensor->unique_id) != model.gie_id ||
+        tensor->num_output_layers == 0 || !tensor->out_buf_ptrs_host) continue;
+    for (guint i = 0; i < tensor->num_output_layers; ++i) {
+      NvDsInferLayerInfo layer = tensor->output_layers_info[i];
+      layer.buffer = tensor->out_buf_ptrs_host[i];
+      auto people = parse_pose_tensor(layer, static_cast<int>(frame->batch_id),
+                                      static_cast<float>(model.inference.confidence),
+                                      static_cast<float>(model.inference.iou),
+                                      std::min(10, model.inference.max_objects));
+      if (!people.empty()) return people;
+    }
+  }
+  return {};
+}
+
+void emit_pose_metadata(BranchModel& model, NvDsFrameMeta* frame,
+                        const std::vector<PosePerson>& people) {
+  WorkflowBranch& branch = *model.owner;
+  const int source_id = static_cast<int>(frame->source_id);
+  auto camera = branch.camera_keys.find(source_id);
+  if (camera == branch.camera_keys.end()) return;
+  const float input_width = 640.0F;
+  const float input_height = 640.0F;
+
+  std::string snapshot_path;
+  auto snapshot_source = branch.snapshot_sources.find(source_id);
+  if (snapshot_source != branch.snapshot_sources.end() && snapshot_source->second) {
+    snapshot_path = write_snapshot_for_pts(*snapshot_source->second, frame->buf_pts);
+  }
+
+  JsonBuilder* b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "type");
+  json_builder_add_string_value(b, "event");
+  json_builder_set_member_name(b, "deployment_id");
+  json_builder_add_string_value(b, branch.deployment_id.c_str());
+  json_builder_set_member_name(b, "source_id");
+  json_builder_add_int_value(b, source_id);
+  if (!snapshot_path.empty()) {
+    json_builder_set_member_name(b, "snapshot_path");
+    json_builder_add_string_value(b, snapshot_path.c_str());
+  }
+  json_builder_set_member_name(b, "payload");
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "camera_key");
+  json_builder_add_string_value(b, camera->second.c_str());
+  json_builder_set_member_name(b, "frame_num");
+  json_builder_add_int_value(b, frame->frame_num);
+  json_builder_set_member_name(b, "frame_pts_ns");
+  json_builder_add_int_value(b, static_cast<gint64>(frame->buf_pts));
+  json_builder_set_member_name(b, "models");
+  json_builder_begin_object(b);
+
+  const BranchModel& primary = branch.models.front();
+  json_builder_set_member_name(b, primary.tool_key.c_str());
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "task");
+  json_builder_add_string_value(b, "detect");
+  json_builder_set_member_name(b, "objects");
+  json_builder_begin_array(b);
+  for (NvDsMetaList* objects = frame->obj_meta_list; objects; objects = objects->next) {
+    auto* object = static_cast<NvDsObjectMeta*>(objects->data);
+    if (static_cast<int>(object->unique_component_id) != primary.gie_id) continue;
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "track_id");
+    json_builder_add_int_value(b, static_cast<gint64>(object->object_id));
+    json_builder_set_member_name(b, "class_id");
+    json_builder_add_int_value(b, object->class_id);
+    json_builder_set_member_name(b, "class_name");
+    json_builder_add_string_value(b, object->obj_label[0] ? object->obj_label : branch.class_name.c_str());
+    json_builder_set_member_name(b, "confidence");
+    json_builder_add_double_value(b, object->confidence);
+    json_builder_set_member_name(b, "bbox");
+    json_builder_begin_array(b);
+    json_builder_add_double_value(b, object->rect_params.left / std::max(1, branch.mux_width));
+    json_builder_add_double_value(b, object->rect_params.top / std::max(1, branch.mux_height));
+    json_builder_add_double_value(b, object->rect_params.width / std::max(1, branch.mux_width));
+    json_builder_add_double_value(b, object->rect_params.height / std::max(1, branch.mux_height));
+    json_builder_end_array(b);
+    json_builder_end_object(b);
+  }
+  json_builder_end_array(b);
+  json_builder_end_object(b);
+
+  json_builder_set_member_name(b, model.tool_key.c_str());
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "task");
+  json_builder_add_string_value(b, "pose");
+  json_builder_set_member_name(b, "people");
+  json_builder_begin_array(b);
+  for (const auto& person : people) {
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "confidence");
+    json_builder_add_double_value(b, person.confidence);
+    json_builder_set_member_name(b, "bbox");
+    json_builder_begin_array(b);
+    json_builder_add_double_value(b, std::clamp(person.left / input_width, 0.0F, 1.0F));
+    json_builder_add_double_value(b, std::clamp(person.top / input_height, 0.0F, 1.0F));
+    json_builder_add_double_value(b, std::clamp(person.width / input_width, 0.0F, 1.0F));
+    json_builder_add_double_value(b, std::clamp(person.height / input_height, 0.0F, 1.0F));
+    json_builder_end_array(b);
+    json_builder_set_member_name(b, "keypoints");
+    json_builder_begin_array(b);
+    for (size_t i = 0; i < person.keypoints.size(); ++i) {
+      const auto& point = person.keypoints[i];
+      json_builder_begin_object(b);
+      json_builder_set_member_name(b, "index");
+      json_builder_add_int_value(b, static_cast<gint64>(i));
+      json_builder_set_member_name(b, "x");
+      json_builder_add_double_value(b, std::clamp(point.x / input_width, 0.0F, 1.0F));
+      json_builder_set_member_name(b, "y");
+      json_builder_add_double_value(b, std::clamp(point.y / input_height, 0.0F, 1.0F));
+      json_builder_set_member_name(b, "confidence");
+      json_builder_add_double_value(b, point.confidence);
+      json_builder_end_object(b);
+    }
+    json_builder_end_array(b);
+    json_builder_end_object(b);
+  }
+  json_builder_end_array(b);
+  json_builder_end_object(b);
+  json_builder_end_object(b);
+  json_builder_end_object(b);
+  json_builder_end_object(b);
+  emit_json(b);
+}
+
+GstPadProbeReturn secondary_output_probe(GstPad*, GstPadProbeInfo* info, gpointer user_data) {
+  auto& model = *static_cast<BranchModel*>(user_data);
+  if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) || !model.owner) {
+    return GST_PAD_PROBE_OK;
+  }
+  __atomic_add_fetch(&model.inferred_buffers, 1, __ATOMIC_RELAXED);
+  GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+  NvDsBatchMeta* batch = gst_buffer_get_nvds_batch_meta(buffer);
+  if (!batch) return GST_PAD_PROBE_OK;
+  const gint64 now = g_get_monotonic_time();
+  for (NvDsMetaList* frames = batch->frame_meta_list; frames; frames = frames->next) {
+    auto* frame = static_cast<NvDsFrameMeta*>(frames->data);
+    const int source_id = static_cast<int>(frame->source_id);
+    if (now - model.last_emit_by_source[source_id] < 200000) continue;
+    auto people = pose_people_for_frame(model, frame);
+    if (people.empty()) continue;
+    model.last_emit_by_source[source_id] = now;
+    emit_pose_metadata(model, frame, people);
+  }
+  return GST_PAD_PROBE_OK;
 }
 
 // branch_zone_probe evaluates this Workflow's zones against the batch's
@@ -2199,6 +2459,7 @@ bool build_inference_chain(Manager& manager, WorkflowBranch& branch, int batch_s
   }
   for (size_t i = 0; i < branch.models.size(); ++i) {
     BranchModel& model = branch.models[i];
+    model.owner = &branch;
     model.gie_id = static_cast<int>(++manager.gie_seq);
     model.infer = gst_element_factory_make("nvinfer", (name + "-infer-" + std::to_string(i)).c_str());
     if (i > 0) {
@@ -2325,7 +2586,9 @@ bool build_inference_chain(Manager& manager, WorkflowBranch& branch, int batch_s
 
   for (auto& model : branch.models) {
     GstPad* infer_src = gst_element_get_static_pad(model.infer, "src");
-    gst_pad_add_probe(infer_src, GST_PAD_PROBE_TYPE_BUFFER, model_infer_probe, &model, nullptr);
+    gst_pad_add_probe(infer_src, GST_PAD_PROBE_TYPE_BUFFER,
+                      model.task == "pose" ? secondary_output_probe : model_infer_probe,
+                      &model, nullptr);
     gst_object_unref(infer_src);
   }
 
@@ -3352,6 +3615,57 @@ gboolean stdin_ready(GIOChannel* channel, GIOCondition condition, gpointer user_
   return G_SOURCE_CONTINUE;
 }
 
+bool pose_parser_self_test() {
+  constexpr int features = 56;
+  constexpr int candidates = 12;
+  std::vector<float> raw(features * candidates, 0.0F);
+  auto set = [&](int feature, int candidate, float value) {
+    raw[feature * candidates + candidate] = value;
+  };
+  for (int candidate = 0; candidate < candidates; ++candidate) {
+    const float x = 30.0F + static_cast<float>(candidate % 4) * 150.0F;
+    const float y = 40.0F + static_cast<float>(candidate / 4) * 180.0F;
+    set(0, candidate, x);
+    set(1, candidate, y);
+    set(2, candidate, 40.0F);
+    set(3, candidate, 80.0F);
+    set(4, candidate, 0.9F);
+    for (int keypoint = 0; keypoint < 17; ++keypoint) {
+      set(5 + keypoint * 3, candidate, x);
+      set(6 + keypoint * 3, candidate, y);
+      set(7 + keypoint * 3, candidate, 0.8F);
+    }
+  }
+  NvDsInferLayerInfo raw_layer{};
+  raw_layer.buffer = raw.data();
+  raw_layer.inferDims.numDims = 2;
+  raw_layer.inferDims.d[0] = features;
+  raw_layer.inferDims.d[1] = candidates;
+  auto parsed = parse_pose_tensor(raw_layer, 0, 0.5F, 0.45F, 10);
+  if (parsed.size() != 10 || parsed[0].keypoints.size() != 17) return false;
+
+  constexpr int end_features = 57;
+  std::vector<float> end_to_end(end_features, 0.0F);
+  end_to_end[0] = 10.0F;
+  end_to_end[1] = 20.0F;
+  end_to_end[2] = 110.0F;
+  end_to_end[3] = 220.0F;
+  end_to_end[4] = 0.95F;
+  for (int keypoint = 0; keypoint < 17; ++keypoint) {
+    end_to_end[6 + keypoint * 3] = 20.0F;
+    end_to_end[7 + keypoint * 3] = 30.0F;
+    end_to_end[8 + keypoint * 3] = 0.7F;
+  }
+  NvDsInferLayerInfo end_layer{};
+  end_layer.buffer = end_to_end.data();
+  end_layer.inferDims.numDims = 2;
+  end_layer.inferDims.d[0] = 1;
+  end_layer.inferDims.d[1] = end_features;
+  parsed = parse_pose_tensor(end_layer, 0, 0.5F, 0.45F, 10);
+  return parsed.size() == 1 && parsed[0].keypoints.size() == 17 &&
+         std::abs(parsed[0].width - 100.0F) < 0.001F;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -3364,6 +3678,14 @@ int main(int argc, char** argv) {
     g_unsetenv(name);
   }
   gst_init(&argc, &argv);
+  if (argc == 2 && std::string(argv[1]) == "--self-test-pose-parser") {
+    if (!pose_parser_self_test()) {
+      std::fprintf(stderr, "pose parser self-test failed\n");
+      return 1;
+    }
+    std::fprintf(stdout, "pose parser self-test passed (raw + end-to-end, max_people=10)\n");
+    return 0;
+  }
   if (argc != 1) {
     // No arguments by design: camera bindings are stdin-only so URIs never
     // appear in /proc/<pid>/cmdline.
