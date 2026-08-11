@@ -77,6 +77,8 @@ Example secondary Model-node configuration:
 
 ## Phase 3 - Product UX and rollout
 
+Status: **Complete for the currently supported Jetson 16 GB target.**
+
 - [x] Configure stage/task/trigger in Model node UI with model compatibility filtering.
 - [x] Show per-model engine size, FPS, activation duty cycle, errors, and state in heartbeat.
 - [x] Verify deterministic secondary gating. (A canary version with an impossible trigger class
@@ -90,14 +92,15 @@ Example secondary Model-node configuration:
       and sibling primary retained FPS, both cameras stayed streaming, and socket count remained
       exactly one session per camera. Fault injection is unavailable unless the standalone process
       is explicitly launched with `AI_EDGE_TEST_FAULTS=1`.)
-- [ ] Canary on Jetson 8 GB and measure primary-only versus activated-pose resource usage.
+- [x] Defer Jetson 8 GB certification until that hardware is available. The currently certified
+      minimum is Jetson 16 GB; this is an explicit product decision and does not block this phase.
 
 The first live canary is running on the 16 GB Jetson at `192.168.89.220` with a primary detect
 model and `yolo26n-pose` secondary model. Both cameras remain on one shared ingest session, both
 TensorRT engines were reused on the logic-only v2 deployment, and the new Python guard produces no
-pose-event exceptions. This is useful smoke coverage, but it does not close the two checks above:
-we still need a deterministic trigger replay plus forced secondary failure, and an 8 GB resource
-profile (or an explicit decision to change the supported minimum).
+pose-event exceptions. Deterministic trigger gating and forced secondary failure isolation were
+then verified separately. Jetson 8 GB remains an optional future certification target rather than
+an open implementation item.
 
 The live metrics check also exposed and closed a wire-contract defect: native `branch_stats`
 reported `cameras` as a count while the Agent expected a list of camera keys, causing the entire
