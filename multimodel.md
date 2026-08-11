@@ -84,8 +84,12 @@ Example secondary Model-node configuration:
       real trigger returned both models to about 14 FPS/100% duty.)
 - [x] Verify config-only branch replacement and one shared ingest. (Both cameras and the sibling
       production Workflow stayed running, and both model engines were deserialized from cache.)
-- [ ] Force a secondary-model failure and verify primary inference, shared ingest, and the sibling
-      Workflow remain healthy.
+- [x] Force a secondary-model failure and verify primary inference, shared ingest, and the sibling
+      Workflow remain healthy. (`verify_secondary_failure.sh` runs a separate manager against two
+      synthetic RTSP cameras: the injected pose failure was isolated while the multi-model primary
+      and sibling primary retained FPS, both cameras stayed streaming, and socket count remained
+      exactly one session per camera. Fault injection is unavailable unless the standalone process
+      is explicitly launched with `AI_EDGE_TEST_FAULTS=1`.)
 - [ ] Canary on Jetson 8 GB and measure primary-only versus activated-pose resource usage.
 
 The first live canary is running on the 16 GB Jetson at `192.168.89.220` with a primary detect

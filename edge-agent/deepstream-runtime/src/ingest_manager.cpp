@@ -3040,6 +3040,7 @@ BranchModel* secondary_for_message(Manager& manager, GstMessage* message,
 
 void fail_secondary(Manager& manager, WorkflowBranch& branch, BranchModel& model,
                     const std::string& reason) {
+  if (model.failed) return;
   log_line("", "secondary model " + model.tool_key + " in branch " +
                    branch.deployment_id + " failed: " + reason);
   if (branch.model_tee && model.queue) gst_element_unlink(branch.model_tee, model.queue);
@@ -3472,6 +3473,33 @@ void handle_remove_branch(Manager& manager, JsonObject* obj) {
   remove_branch_by_id(manager, json_object_get_string_member(obj, "deployment_id"));
 }
 
+// Test-only fault injection for proving that a secondary model failure cannot
+// take down its primary model, shared ingest, or a sibling Workflow. The
+// command is unavailable unless the process was explicitly launched with the
+// diagnostic environment flag; Edge Agent never sets this in production.
+void handle_inject_secondary_failure(Manager& manager, JsonObject* obj) {
+  if (g_strcmp0(g_getenv("AI_EDGE_TEST_FAULTS"), "1") != 0) {
+    log_line("", "inject_secondary_failure rejected: test faults are disabled");
+    return;
+  }
+  const std::string deployment_id = json_object_has_member(obj, "deployment_id")
+      ? json_object_get_string_member(obj, "deployment_id") : "";
+  const std::string tool_key = json_object_has_member(obj, "tool_key")
+      ? json_object_get_string_member(obj, "tool_key") : "";
+  auto branch = manager.branches.find(deployment_id);
+  if (branch == manager.branches.end() || tool_key.empty()) {
+    log_line("", "inject_secondary_failure rejected: deployment and tool_key are required");
+    return;
+  }
+  for (size_t i = 1; i < branch->second.models.size(); ++i) {
+    auto& model = branch->second.models[i];
+    if (model.tool_key != tool_key) continue;
+    fail_secondary(manager, branch->second, model, "injected test failure");
+    return;
+  }
+  log_line("", "inject_secondary_failure rejected: secondary model not found");
+}
+
 void handle_remove_camera(Manager& manager, JsonObject* obj) {
   if (!json_object_has_member(obj, "camera_key")) return;
   const std::string camera_key = json_object_get_string_member(obj, "camera_key");
@@ -3663,6 +3691,8 @@ gboolean stdin_ready(GIOChannel* channel, GIOCondition condition, gpointer user_
       handle_add_branch(manager, obj);
     } else if (g_strcmp0(op, "remove_branch") == 0) {
       handle_remove_branch(manager, obj);
+    } else if (g_strcmp0(op, "inject_secondary_failure") == 0) {
+      handle_inject_secondary_failure(manager, obj);
     } else if (g_strcmp0(op, "start_preview") == 0) {
       handle_start_preview(manager, obj);
     } else if (g_strcmp0(op, "preview_answer") == 0) {
