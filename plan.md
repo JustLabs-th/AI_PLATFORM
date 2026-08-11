@@ -1,6 +1,6 @@
 # TIANYAN Industrial Vision & Edge AI Platform — Plan & Status
 
-**Last updated:** 2026-08-04 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
+**Last updated:** 2026-08-11 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
 > **How to use this file**
 > - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
@@ -25,9 +25,9 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 | 4 | Workflow Builder | 🟡 | Editor, blocks, publish, optimistic lock. Left: hook extraction, migrations, undo/redo, autosave. |
 | 5 | Workflow Tool Nodes | 🟡 | Registry + typed editors + Python adapters authored. **2026-07-30: fixed a critical bug where no tool node authored through the real UI could ever publish or bind at runtime (`tool_key`/`toolType` shape mismatch) — live-verified for Event; shipped per-node Model version selection (published-with-workflow, no separate deploy-time step); fixed camera bindings crashing every deployment (`config_overrides` shape mismatch); Model tool: dropped the broken "Execution Device" control, added IoU/max-detections tunables, YOLO object tracking with persistent `track_id`, and track-based stability filtering/confidence smoothing; removed the standalone "Zone / ROI" tool node (duplicated Camera's own zone/ROI system, which is the real one).** Left: live-verify remaining tool types, custom-tool admin. |
 | 6 | Python Runtime & Packages | 🟡 | Admin registry, locks, isolated venvs. **2026-07-30: fixed `ResolveRuntime` never resolving any tool's packages for a real UI-authored workflow, and a malformed pip requirement line for range-constraint packages — both live-verified; shipped an internal PEP 503 package index (admin-uploaded wheels) so local-network-only Edges can install without public PyPI; admin can now fetch a package's wheel(s) directly from PyPI by name instead of downloading/uploading by hand.** Left: full air-gapped wheel bundles (distinct from the local-network case just delivered), install task contract, arch artifacts, scanning. |
-| 7 | Edge Deploy & Execution | 🟡 | Registration, heartbeat, deploy API, **process supervisor running published Workflows end-to-end with per-node model download/injection, revision reconcile, upgrade-in-place restart (2s backoff), automatic rollback on repeated post-upgrade crash-loop, and a memory resource limit**. Left: persistent local state across Edge restart. |
-| 8 | Interactive Sessions | ⬜ | Not started. Depends on Edge supervisor + sandbox. |
-| 9 | Deploy Ops & Observability | ⬜ | Not started. Logs/metrics/alerts UI. |
+| 7 | Edge Deploy & Execution | ✅ | **Completed on the Jetson 16 GB target.** Edge-owned Single-ingest/DeepStream, persisted desired topology, multi-camera/multi-Workflow isolation, multi-model cascades, TensorRT cache, Python metadata logic, evidence, shared WebRTC preview, recovery, rollback, and outbound control plane are live-verified. `pland.md` + `multimodel.md` contain the detailed proof. |
+| 8 | Interactive Sessions | 🟡 | Slice 8.0 contract/auth foundation started. Must reuse the selected Edge's installed runtime, Tool bindings, model cache, and Single-ingest camera pipeline; no second server-side vision runtime. Left: Edge session control, bounded Python runner, output stream/history, cancellation/expiry, frontend Run/Stop. |
+| 9 | Deploy Ops & Observability | 🟡 | Deployment WebSocket transcript, install progress, structured Edge journal relay, heartbeat resources, ingest/camera/branch/per-model metrics, Event/evidence history, and local Edge health are delivered. Left: durable searchable log retention, alerts, fleet capacity/SLO UI, audit timeline. |
 | 10 | Admin, Governance & Security | 🟡 | Admin nav, member mgmt, package registry, guards. Left: secret vault, policies, audit browser. |
 | 11 | Production Hardening | 🟡 | AI Worker production baseline delivered and locally verified. Left: platform-wide rollback/DR, signing/SBOM, load/soak tests, SLOs and alerts. |
 | 12 | Advanced Capabilities | ⬜ | Backlog; gated behind production baseline. |
@@ -37,16 +37,20 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 
 ## 2. Now (current focus)
 
-**Phase 7 (Edge Workflow Deployment & Execution) is functionally complete for its stated Exit
-criteria** — model download, revision reconcile, upgrade-in-place restart, 2s crash-backoff,
-automatic rollback on a post-upgrade crash-loop, a memory resource limit, and live-proven
-`tools.event.emit` delivery are all delivered (2026-07-29/30, see §10 Change Log). Only "persistent
-local state across an Edge restart" (a nice-to-have, not blocking) remains open on that phase. The
-Event pipeline (13.1/13.2) is also fully live-proven for both `full_payload` and `none` persistence
-modes, with a schema catalog, field-discovery API, Event History screen, and retention cleanup all
-delivered — the Analytics/Dashboard layers (13.3/13.4) now have a real foundation to build on and are
-the next substantial unstarted work (see §7 for the full ordered list, items 7 onward:
-`aggregate_only` + rollups, safe analytics query APIs, saved queries, first dashboard widgets).
+**Phase 7 is complete and is now the architectural base for Phase 8.** The Edge owns one persistent
+Single-ingest/DeepStream process per device, decodes each camera once, and attaches isolated
+Workflow branches. It restores desired topology after restart, reuses content-addressed TensorRT
+engines, replaces only changed branches, isolates camera/Workflow/secondary-model failures, runs
+multi-model detect→pose cascades, executes Python over correlated metadata, spools Events/evidence,
+and serves shared WebRTC preview without opening extra RTSP sessions. Production validation is on
+Jetson 16 GB; 8 GB certification is explicitly deferred until hardware exists.
+
+**Current focus is Phase 8 Interactive Sessions, redesigned around that Edge runtime.** A dev
+session targeting an Edge must attach temporary session logic to the existing camera/model branch
+or reuse its cached artifacts; it must never create a competing RTSP ingest, duplicate TensorRT
+pipeline, or a separate server-side vision executor. The Backend remains the authorization,
+session-state, history, and WebSocket relay control plane; the Edge remains the device/runtime
+execution plane.
 
 Previously-tracked items here are all delivered — see §10 Change Log for each:
 
@@ -286,7 +290,7 @@ rebuild/revoke; signed URLs + checksums; dev-session runtime expiration.
 **Exit:** published lock always resolves identically; production Workflows never install at exec
 time; offline install supported; vulnerable/revoked packages blockable + traceable.
 
-### Phase 7 — Edge Workflow Deployment & Execution — 🟡
+### Phase 7 — Edge Workflow Deployment & Execution — ✅
 **Goal:** deploy and operate published Workflow versions reliably on Edges.
 **Done:** Edge registration + token rotation; heartbeat + camera inventory; model-sync foundation;
 deployment API client + create dialog; one deployment → one Edge; Camera nodes map to
@@ -311,21 +315,35 @@ concurrency bugs found and fixed along the way.
 the local path — supports a deployment with multiple independently-versioned Model nodes. Also fixed
 the flat-vs-nested `config_overrides` shape mismatch that crashed any deployment with a camera
 binding (`nestParameterValues`, ai-service) — both live-verified against a real edge-agent process.
-**Next:** tighter crash-backoff timing (currently bounded by the poll ceiling, not the intended fast
-exponential schedule); runtime-install integration (the existing browser-triggered install-queue
-endpoints are still separate from what the supervisor uses); Tool adapter init beyond
-`configure_workflow()`; graceful shutdown hardening; persistent local state across an Edge restart
-(today it fully re-discovers from the backend, which is correct but not "seamless resume"); cleanup
-only after removal + reference checks; a CPU resource limit (only memory is enforced today).
+**2026-08-11 architecture closure:** `pland.md` delivered the Edge-owned Single-ingest v2 runtime:
+one upstream RTSP session and one decode per camera; isolated Workflow branches; native tracking,
+zones and exact-frame evidence; shared WebRTC preview; persisted desired topology and automatic
+restart recovery; content-addressed TensorRT reuse; branch-only model/config replacement; Event and
+evidence spooling across Backend outages; and failure isolation for camera, Workflow and evidence
+legs. `multimodel.md` then delivered 1–4 models per dependent Workflow, one continuous primary
+detect model, gated full-frame pose secondary models, correlated `event.models[tool_key]` Python
+metadata, per-model heartbeat metrics, and verified secondary failure isolation. Independent models
+remain independent Workflows while sharing the same ingest.
+**Deferred/non-blocking:** Jetson 8 GB certification (no device available), CPU quota, and making
+Single-ingest v2 the unconditional default before the existing 24-hour soak gate completes. The
+current certified target is Jetson 16 GB and v1 rollback remains available for one release window.
 **Exit:** Edge converges to backend desired state after restart/network recovery; multiple Workflows
-run isolated; rollback restores a healthy version; nothing starts without ready runtime/model/
-bindings/secrets.
+**Exit result:** passed on the Jetson 16 GB canary. Detailed acceptance evidence remains in
+`pland.md` and `multimodel.md`; those implementation plans are subordinate records, not competing
+future roadmaps.
 
 ### Phase 8 — Interactive Workflow Sessions — 🟡
 **Goal:** run Python blocks during development without a production deployment.
-**Deliverables:** create/get/stop session; target server runtime or selected Edge; run one/all
-blocks; ordered stdout/stderr/result/display/tool-events; cancel + timeout; per-session vars/outputs;
-temp package env; expiration + cleanup; WebSocket stream; reconnect + history.
+**Architecture decision:** Edge-first, not a second vision runtime. A session selects an Edge and
+uses its prepared runtime, Tool bindings, cached model engines, and existing Single-ingest camera
+pipeline. The Backend stores/authorizes immutable session definitions and execution history and
+relays commands/output; the browser never connects directly to the Edge. A server-only executor may
+later support pure Python Workflows with no Edge/device Tools, but must not become an alternate
+camera/model execution path.
+**Deliverables:** create/get/stop/expire session with selected Edge; attach/detach temporary session
+logic without disturbing deployed branches; run one/all blocks; ordered stdout/stderr/result/
+display/tool-events; cancel + timeout; per-session vars/outputs; runtime-lock reuse; WebSocket relay;
+reconnect + durable history.
 **Security:** sandboxed fs/process; network policy; no root; secrets only for bound Tools; output/log
 size limits.
 **Done:** slice 8.0 session contract foundation: a session now stores the validated immutable
@@ -333,19 +351,23 @@ Workflow definition supplied by the editor (or the current draft when omitted), 
 credentials, and enforces the owning project's read/update authorization on every get/stop/execute
 operation. Terminal sessions reject new executions and block executions require a block ID.
 Migration 030 backfills legacy placeholder sessions with an empty non-executable definition.
-**Next:** slice 8.1 server-runtime executor with bounded subprocess lifetime/output, ordered durable
-logs, cancellation, and terminal status; slice 8.2 WebSocket replay/live stream; slice 8.3 frontend
-Run/Stop/output wiring; Edge-target sessions follow only after the server-runtime security and
-reconnect contract passes end to end.
+**Next:** slice 8.1 Edge session command/poll contract and bounded Python metadata runner; slice 8.2
+ordered durable output plus WebSocket replay/live relay; slice 8.3 frontend Edge selector and
+Run/Stop/output wiring; slice 8.4 cancellation, expiry, reconnect and cleanup verification. Reuse
+the deployment runtime/model preparation code—do not build another installer or inference engine.
 **Exit:** a failed block never corrupts the published Workflow; sessions expire + release resources;
 output stays tied to the correct block/execution.
 
-### Phase 9 — Deployment Operations & Observability — ⬜
+### Phase 9 — Deployment Operations & Observability — 🟡
 **Goal:** operate the platform without reading container logs by hand.
-**Deliverables:** deployment list/detail; start/stop/upgrade/retry/remove/rollback; realtime status
-timeline; structured logs searchable by project/Edge/Workflow/deployment/node/block/level; CPU/mem/
-GPU/disk/FPS/latency/reconnect/inference metrics; install progress; online/offline + stale-heartbeat
-detection; alert rules + notifications; operational audit log; admin health/capacity dashboard.
+**Done:** deployment create/start/stop/upgrade/remove APIs; live WebSocket deployment transcript
+with Edge journal/install progress; automatic rollback state; Edge local status UI; heartbeat CPU,
+RAM, disk, temperature, cache and spool health; per-camera FPS/bitrate/reconnect/last-frame state;
+per-Workflow branch state; per-model FPS/duty/engine/error metrics; Event/evidence history with Edge
+and camera attribution. Secrets, camera URLs and payloads are redacted from operational logs.
+**Next:** deployment list/detail/rollback UX; persist and search structured logs by project/Edge/
+Workflow/deployment/node/block/level; metric retention and charts; stale-heartbeat/offline UX; alert
+rules/notifications; operational audit log; fleet health/capacity and SLO dashboard.
 **Exit:** operators diagnose common failures from the UI; logs/metrics have retention; alerts don't
 leak secrets; stale vs offline distinguishable.
 
@@ -371,10 +393,17 @@ drills; DB perf + index review; load tests (API/WebSocket/annotations/jobs/heart
 retry/backoff including 429 and `Retry-After`; registration retry; thread-isolated HTTP sessions;
 correct multi-job pull capacity; fixed backend cancellation and fast-job inflight races; bounded
 atomic dataset downloads; non-root immutable container build; hardened Compose without Docker-socket
-auto-updater; CPU-safe regression suite and container runtime smoke test.
+auto-updater; CPU-safe regression suite and container runtime smoke test. Edge production baseline:
+JetPack 6.2 + DeepStream 7.1 native runtime, atomic Agent/native installation with rollback copy,
+outbound-only Backend control, persisted desired topology, TensorRT/model cache reuse, durable Event
+and evidence spools, exact-frame evidence recovery, shared WebRTC preview, branch/camera/model
+failure isolation, resource/health heartbeat, deterministic Single-ingest and multi-model tests, and
+live canary validation on Jetson 16 GB.
 **Next:** pin and scan the complete transitive Python environment with SBOM/provenance; durable
-terminal-report outbox; GPU fixture/e2e, failure recovery and multi-worker soak tests; then remaining
-platform-wide deliverables above.
+terminal-report outbox; complete the running Edge 24-hour soak before enabling Single-ingest v2 by
+default; sign/version the Edge Agent plus native runtime as one compatibility-tested release bundle;
+GPU fixture/e2e, failure recovery and multi-worker soak tests; then remaining platform-wide
+deliverables above. Jetson 8 GB is a future certification target, not the current release minimum.
 **Exit:** rollback tested; migrations have recovery plans; platform survives expected worker/Edge
 disconnects; critical paths have SLOs + alerting.
 
@@ -385,6 +414,9 @@ gates are complete).
 distributed Workflows across Edges via messaging; federated dataset collection; active learning +
 review queues; auto-retraining policies; A/B + canary model deployment; fleet-wide deployment waves;
 centralized feature/event storage; multi-site + multi-tenant isolation; digital-twin integration.
+Multi-model inference itself is no longer an advanced candidate: dependent detect→pose cascades are
+part of the completed Phase 7 baseline. Future work here means arbitrary DAG scheduling or model
+fusion beyond that bounded contract.
 
 ### Phase 13 — Workflow Events, Analytics & User Dashboards — 🟡
 **Goal:** make Workflow output an explicit, versioned Event contract users can retain for analytics/
