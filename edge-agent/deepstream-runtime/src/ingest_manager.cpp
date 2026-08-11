@@ -267,7 +267,12 @@ struct BranchModel {
   std::map<int, gint64> last_emit_by_source;
   gint64 inferred_buffers{};
   gint64 prev_inferred_buffers{};
+  gint64 candidate_buffers{};
+  gint64 prev_candidate_buffers{};
+  gint64 engine_bytes{};
   WorkflowBranch* owner{};
+  bool failed{};
+  std::string last_error;
 };
 
 struct BranchTracker {
@@ -2086,6 +2091,7 @@ bool model_trigger_matches(const BranchModel& model, const NvDsObjectMeta* objec
 GstPadProbeReturn secondary_gate_probe(GstPad*, GstPadProbeInfo* info, gpointer user_data) {
   auto& model = *static_cast<BranchModel*>(user_data);
   if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER)) return GST_PAD_PROBE_OK;
+  __atomic_add_fetch(&model.candidate_buffers, 1, __ATOMIC_RELAXED);
   GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
   NvDsBatchMeta* batch = gst_buffer_get_nvds_batch_meta(buffer);
   bool triggered = false;
@@ -2515,6 +2521,10 @@ bool build_inference_chain(Manager& manager, WorkflowBranch& branch, int batch_s
                        " has no prebuilt TensorRT engine — refusing to build one inline");
       return false;
     }
+    engine.seekg(0, std::ios::end);
+    const std::streamoff engine_size = engine.tellg();
+    model.engine_bytes = engine_size > 0 ? static_cast<gint64>(engine_size) : 0;
+    engine.seekg(0, std::ios::beg);
     config = write_infer_config(branch, model, batch_size);
     if (config.empty()) {
       log_line("", "could not write nvinfer config for branch " + branch.deployment_id);
@@ -2868,12 +2878,28 @@ gboolean stall_tick(gpointer user_data) {
 // this branch's leaky queue is dropping, and only this branch is affected.
 void emit_branch_stats(WorkflowBranch& branch, double elapsed) {
   if (!branch.has_inference) return;
-  const gint64 inferred = branch.models.empty()
-      ? __atomic_load_n(&branch.inferred_buffers, __ATOMIC_RELAXED)
-      : __atomic_load_n(&branch.models.front().inferred_buffers, __ATOMIC_RELAXED);
-  double infer_fps = 0;
-  if (elapsed > 0) infer_fps = (inferred - branch.prev_inferred_buffers) / elapsed;
-  branch.prev_inferred_buffers = inferred;
+  std::vector<gint64> model_totals;
+  std::vector<double> model_fps;
+  std::vector<double> model_duty;
+  model_totals.reserve(branch.models.size());
+  model_fps.reserve(branch.models.size());
+  model_duty.reserve(branch.models.size());
+  for (auto& model : branch.models) {
+    const gint64 total = __atomic_load_n(&model.inferred_buffers, __ATOMIC_RELAXED);
+    model_totals.push_back(total);
+    model_fps.push_back(elapsed > 0 ? (total - model.prev_inferred_buffers) / elapsed : 0.0);
+    const gint64 candidates = model.stage == "primary"
+        ? total
+        : __atomic_load_n(&model.candidate_buffers, __ATOMIC_RELAXED);
+    const gint64 candidate_delta = candidates - model.prev_candidate_buffers;
+    const gint64 inferred_delta = total - model.prev_inferred_buffers;
+    model_duty.push_back(model.stage == "primary" ? 100.0
+        : (candidate_delta > 0 ? std::min(100.0, inferred_delta * 100.0 / candidate_delta) : 0.0));
+    model.prev_inferred_buffers = total;
+    model.prev_candidate_buffers = candidates;
+  }
+  const gint64 inferred = model_totals.empty() ? 0 : model_totals.front();
+  const double infer_fps = model_fps.empty() ? 0.0 : model_fps.front();
 
   JsonBuilder* b = json_builder_new();
   json_builder_begin_object(b);
@@ -2889,6 +2915,39 @@ void emit_branch_stats(WorkflowBranch& branch, double elapsed) {
   json_builder_add_double_value(b, std::round(infer_fps * 10) / 10);
   json_builder_set_member_name(b, "inferred_total");
   json_builder_add_int_value(b, inferred);
+  json_builder_set_member_name(b, "models");
+  json_builder_begin_array(b);
+  const gint64 now = g_get_monotonic_time();
+  for (size_t i = 0; i < branch.models.size(); ++i) {
+    const auto& model = branch.models[i];
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "tool_key");
+    json_builder_add_string_value(b, model.tool_key.c_str());
+    json_builder_set_member_name(b, "task");
+    json_builder_add_string_value(b, model.task.c_str());
+    json_builder_set_member_name(b, "stage");
+    json_builder_add_string_value(b, model.stage.c_str());
+    json_builder_set_member_name(b, "gie_id");
+    json_builder_add_int_value(b, model.gie_id);
+    json_builder_set_member_name(b, "fps");
+    json_builder_add_double_value(b, std::round(model_fps[i] * 10) / 10);
+    json_builder_set_member_name(b, "inferred_total");
+    json_builder_add_int_value(b, model_totals[i]);
+    json_builder_set_member_name(b, "duty_cycle_percent");
+    json_builder_add_double_value(b, std::round(model_duty[i] * 10) / 10);
+    json_builder_set_member_name(b, "engine_bytes");
+    json_builder_add_int_value(b, model.engine_bytes);
+    json_builder_set_member_name(b, "active");
+    json_builder_add_boolean_value(b, model.stage == "primary" || now <= model.active_until_us);
+    json_builder_set_member_name(b, "state");
+    json_builder_add_string_value(b, model.failed ? "failed" : "running");
+    if (!model.last_error.empty()) {
+      json_builder_set_member_name(b, "last_error");
+      json_builder_add_string_value(b, model.last_error.c_str());
+    }
+    json_builder_end_object(b);
+  }
+  json_builder_end_array(b);
   // Zone diagnostics: how many regions this Workflow is evaluating, how many
   // tracks it is currently debouncing, and how many entries it has fired.
   // zones>0 with tracks==0 for a streaming camera means detections are not
@@ -2981,6 +3040,8 @@ void fail_secondary(Manager& manager, WorkflowBranch& branch, BranchModel& model
     gst_bin_remove(GST_BIN(manager.pipeline), e);
   }
   model.queue = model.infer = model.sink = nullptr;
+  model.failed = true;
+  model.last_error = reason;
 }
 
 // evidence_owner_for_message attributes an error (e.g. disk full, a muxer

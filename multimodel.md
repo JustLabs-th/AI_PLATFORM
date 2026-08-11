@@ -73,8 +73,8 @@ Example secondary Model-node configuration:
 
 ## Phase 3 - Product UX and rollout
 
-- [ ] Configure stage/task/trigger in Model node UI with model compatibility filtering.
-- [ ] Show per-model engine, FPS, activation duty cycle, errors, and memory in deploy logs/heartbeat.
+- [x] Configure stage/task/trigger in Model node UI with model compatibility filtering.
+- [x] Show per-model engine size, FPS, activation duty cycle, errors, and state in heartbeat.
 - [ ] Verify deterministic cascade, one RTSP/camera, model-only replacement, and failure isolation.
 - [ ] Canary on Jetson 8 GB and measure primary-only versus activated-pose resource usage.
 

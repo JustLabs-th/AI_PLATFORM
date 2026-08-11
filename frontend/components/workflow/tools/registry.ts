@@ -174,11 +174,30 @@ const toolDefinitions: Record<string, ToolDefinition> = {
     category: 'AI',
     icon: 'cpu',
     defaultConfig: () => ({
+      stage: 'primary',
+      task: 'detect',
+      track: true,
       confidence: 0.5,
       device: 'auto',
     }),
-    normalizeConfig: (config: Record<string, any>) => ({ ...config }),
-    validate: (): ToolValidationResult => ({ valid: true, errors: {} }),
+    normalizeConfig: (config: Record<string, any>) => ({
+      ...config,
+      stage: config.stage || 'primary',
+      task: config.task || 'detect',
+      track: (config.stage || 'primary') === 'primary' ? true : Boolean(config.track),
+      ...((config.task === 'pose') ? { operate_on: 'full_frame', max_det: Math.min(10, Number(config.max_det) || 10) } : {}),
+    }),
+    validate: (config: Record<string, any>): ToolValidationResult => {
+      const errors: Record<string, string> = {};
+      const stage = config.stage || 'primary';
+      const task = config.task || 'detect';
+      if (stage === 'primary' && task !== 'detect') errors.task = 'The primary model must use detect task.';
+      if (stage === 'secondary' && !config.trigger_model) errors.trigger_model = 'Select the primary trigger model.';
+      if (stage === 'secondary' && (!Array.isArray(config.trigger_classes) || config.trigger_classes.length === 0)) {
+        errors.trigger_classes = 'Enter at least one trigger class.';
+      }
+      return { valid: Object.keys(errors).length === 0, errors };
+    },
     PropertyEditor: ModelToolProperties,
   },
   logs: {

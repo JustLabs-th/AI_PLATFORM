@@ -330,6 +330,21 @@ func TestModelKeyForNode_EmptyModelKeyMeansLatest(t *testing.T) {
 	}
 }
 
+func TestModelContractForNode_DefaultsDetectAndPreservesPose(t *testing.T) {
+	definition := []byte(`{"nodes":[
+		{"type":"tool","data":{"toolType":"model","tool_key":"legacy","config":{}}},
+		{"type":"tool","data":{"toolType":"model","tool_key":"pose","config":{"model_key":"mv-pose","task":"pose"}}}
+	]}`)
+	key, task, found := modelContractForNode(definition, "legacy")
+	if !found || key != "" || task != "detect" {
+		t.Fatalf("legacy contract = key %q task %q found %v", key, task, found)
+	}
+	key, task, found = modelContractForNode(definition, "pose")
+	if !found || key != "mv-pose" || task != "pose" {
+		t.Fatalf("pose contract = key %q task %q found %v", key, task, found)
+	}
+}
+
 func TestModelKeyForNode_MissingNodeKeyIsNotFound(t *testing.T) {
 	definition := []byte(`{"schema_version": 1, "nodes": []}`)
 	if _, found := modelKeyForNode(definition, "model-1"); found {

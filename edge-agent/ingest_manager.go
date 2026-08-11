@@ -398,7 +398,22 @@ type IngestBranchStatus struct {
 	// InferFPS is this Workflow's own inference rate. Compared against the
 	// camera's FPS it separates "this Workflow cannot keep up" from an ingest
 	// problem — the branch's leaky queue drops frames for that branch alone.
-	InferFPS float64 `json:"infer_fps,omitempty"`
+	InferFPS float64             `json:"infer_fps,omitempty"`
+	Models   []IngestModelStatus `json:"models,omitempty"`
+}
+
+type IngestModelStatus struct {
+	ToolKey       string  `json:"tool_key"`
+	Task          string  `json:"task"`
+	Stage         string  `json:"stage"`
+	GIEID         int     `json:"gie_id"`
+	FPS           float64 `json:"fps"`
+	InferredTotal int64   `json:"inferred_total"`
+	DutyCyclePct  float64 `json:"duty_cycle_percent"`
+	EngineBytes   int64   `json:"engine_bytes"`
+	Active        bool    `json:"active"`
+	State         string  `json:"state"`
+	LastError     string  `json:"last_error,omitempty"`
 }
 
 // writeIngestOps sends the diff to the native process. On any write error the
@@ -424,21 +439,22 @@ func writeIngestOps(w io.Writer, adds []ingestCameraBinding, removes []string) e
 
 // ingestStatusLine is one NDJSON line from the native process's stdout.
 type ingestStatusLine struct {
-	Type           string   `json:"type"`
-	CameraKey      string   `json:"camera_key"`
-	SourceID       int      `json:"source_id"`
-	State          string   `json:"state"`
-	Codec          string   `json:"codec"`
-	FPS            float64  `json:"fps"`
-	KBps           float64  `json:"kbps"`
-	Reconnects     int      `json:"reconnects"`
-	LastFrameAgeMS int64    `json:"last_frame_age_ms"`
-	LastError      string   `json:"last_error"`
-	Reason         string   `json:"reason"`
-	DeploymentID   string   `json:"deployment_id"`
-	BranchToken    string   `json:"branch_token"`
-	Cameras        []string `json:"cameras"`
-	InferFPS       float64  `json:"infer_fps"`
+	Type           string              `json:"type"`
+	CameraKey      string              `json:"camera_key"`
+	SourceID       int                 `json:"source_id"`
+	State          string              `json:"state"`
+	Codec          string              `json:"codec"`
+	FPS            float64             `json:"fps"`
+	KBps           float64             `json:"kbps"`
+	Reconnects     int                 `json:"reconnects"`
+	LastFrameAgeMS int64               `json:"last_frame_age_ms"`
+	LastError      string              `json:"last_error"`
+	Reason         string              `json:"reason"`
+	DeploymentID   string              `json:"deployment_id"`
+	BranchToken    string              `json:"branch_token"`
+	Cameras        []string            `json:"cameras"`
+	InferFPS       float64             `json:"infer_fps"`
+	Models         []IngestModelStatus `json:"models"`
 	// Present only on type:"event" lines — the detection payload, forwarded
 	// to the deployment's sink verbatim so the v1 contract is preserved.
 	Payload json.RawMessage `json:"payload"`
@@ -906,6 +922,7 @@ func (m *IngestManager) applyStatus(line ingestStatusLine) {
 			branch.DeploymentID = line.DeploymentID
 		}
 		branch.InferFPS = line.InferFPS
+		branch.Models = append([]IngestModelStatus(nil), line.Models...)
 		if line.State != "" {
 			branch.State = line.State
 		}

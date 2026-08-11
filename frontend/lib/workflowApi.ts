@@ -13,7 +13,7 @@ export interface WorkflowSession { id: string; status: string; workflow_id?: str
 export interface RuntimeInstallation { id: string; runtime_id: string; edge_id: string; status: string; progress: number; message?: string; error?: string; created_at?: string; updated_at?: string }
 export interface WorkflowDeployment { id: string; workflow_version_id: string; edge_id: string; model_version_id?: string; status: string; progress?: number; message?: string; error?: string; desired_revision?: number; created_at?: string; updated_at?: string }
 export interface EdgeCamera { id: string; edge_id: string; camera_key: string; enabled: boolean; status?: string; last_seen_at?: string }
-export interface ProjectModelVersion { id: string; project_id: string; version_num: number; is_pretrained: boolean; job_id?: string; name?: string; created_at?: string }
+export interface ProjectModelVersion { id: string; project_id: string; version_num: number; is_pretrained: boolean; task_type?: 'detect' | 'pose'; output_metadata?: Record<string, unknown>; job_id?: string; name?: string; created_at?: string }
 export interface WorkflowEdge { id: string; edge_key: string; name: string; status: string; platform?: string; cameras?: EdgeCamera[] }
 export interface WorkflowEvent {
   event_id: string;

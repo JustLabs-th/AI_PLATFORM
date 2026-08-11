@@ -1980,9 +1980,14 @@ func (h *WorkflowHandler) edgeGetWorkflowVersion(w http.ResponseWriter, r *http.
 // latest trained model version). ok is false if no Model node with that
 // nodeKey exists in the definition at all.
 func modelKeyForNode(definitionJSON []byte, nodeKey string) (modelKey string, ok bool) {
+	modelKey, _, ok = modelContractForNode(definitionJSON, nodeKey)
+	return modelKey, ok
+}
+
+func modelContractForNode(definitionJSON []byte, nodeKey string) (modelKey, task string, ok bool) {
 	var generic map[string]any
 	if json.Unmarshal(definitionJSON, &generic) != nil {
-		return "", false
+		return "", "", false
 	}
 	nodes, _ := generic["nodes"].([]any)
 	for _, n := range nodes {
@@ -2001,9 +2006,13 @@ func modelKeyForNode(definitionJSON []byte, nodeKey string) (modelKey string, ok
 			continue
 		}
 		config, _ := data["config"].(map[string]any)
-		return stringField(config, "model_key"), true
+		task = stringField(config, "task")
+		if task == "" {
+			task = "detect"
+		}
+		return stringField(config, "model_key"), task, true
 	}
-	return "", false
+	return "", "", false
 }
 
 func stringField(m map[string]any, key string) string {
@@ -2053,7 +2062,7 @@ func (h *WorkflowHandler) edgeGetDeploymentModel(w http.ResponseWriter, r *http.
 		jsonError(w, "workflow version not found", http.StatusNotFound)
 		return
 	}
-	modelKey, found := modelKeyForNode(version.DefinitionJSON, nodeKey)
+	modelKey, nodeTask, found := modelContractForNode(version.DefinitionJSON, nodeKey)
 	if !found {
 		jsonError(w, "model node not found", http.StatusNotFound)
 		return
@@ -2066,7 +2075,20 @@ func (h *WorkflowHandler) edgeGetDeploymentModel(w http.ResponseWriter, r *http.
 			jsonError(w, "no trained model versions in this project", http.StatusNotFound)
 			return
 		}
-		mv = &versions[0] // ListModelVersions orders by version_num DESC — [0] is latest
+		for i := range versions {
+			artifactTask := versions[i].TaskType
+			if artifactTask == "" {
+				artifactTask = "detect"
+			}
+			if artifactTask == nodeTask {
+				mv = &versions[i]
+				break
+			}
+		}
+		if mv == nil {
+			jsonError(w, "no model version matches node task "+nodeTask, http.StatusNotFound)
+			return
+		}
 	} else if _, uuidErr := uuid.Parse(modelKey); uuidErr != nil {
 		// Not a project model reference at all — an author-typed fixed
 		// value like an Ultralytics built-in name ("yolov8n.pt"). Nothing
