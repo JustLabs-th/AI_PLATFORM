@@ -8,4 +8,4 @@ albumentations==2.0.8
 # Pre-install ONNX export deps so ultralytics doesn't auto-install during a job
 onnx==1.22.0
 onnxruntime==1.28.0
-onnxslim==0.1.95
+onnxslim==0.1.96
