@@ -1,0 +1,69 @@
+name: Deploy Frontend
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frontend-production
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    name: Build and deploy frontend production
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare deployment credentials
+        shell: bash
+        env:
+          REGISTRY_BUILD_KEY: ${{ secrets.FRONTEND_REGISTRY_BUILD_SSH_KEY }}
+          FRONTEND_DEPLOY_KEY: ${{ secrets.FRONTEND_DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.FRONTEND_CD_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          install -d -m 0700 "$HOME/.ssh"
+          printf '%s\n' "$REGISTRY_BUILD_KEY" > "$HOME/.ssh/registry-build"
+          printf '%s\n' "$FRONTEND_DEPLOY_KEY" > "$HOME/.ssh/frontend-deploy"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 0600 "$HOME/.ssh/registry-build" "$HOME/.ssh/frontend-deploy" "$HOME/.ssh/known_hosts"
+
+      - name: Build and publish immutable image
+        shell: bash
+        env:
+          IMAGE: registry.dxfa.srt/sumitomorubber_thailand/ai-frontend:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          {
+            printf '%s\n' "$IMAGE"
+            tar -czf - frontend
+          } | ssh -i "$HOME/.ssh/registry-build" \
+            -o BatchMode=yes -o IdentitiesOnly=yes \
+            jmadmin@192.168.100.24
+
+      - name: Deploy with health check and rollback
+        shell: bash
+        env:
+          IMAGE: registry.dxfa.srt/sumitomorubber_thailand/ai-frontend:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$IMAGE" | ssh -i "$HOME/.ssh/frontend-deploy" \
+            -o BatchMode=yes -o IdentitiesOnly=yes \
+            jmadmin@192.168.100.6
+
+      - name: Verify public route
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error --output /dev/null \
+              https://ai.dxfa.srt/index/ai-initiative; then
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
