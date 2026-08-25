@@ -7,7 +7,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: frontend-production
+  # The host-side deploy script also holds a non-blocking flock. Including the
+  # revision prevents a stale runner task from blocking a corrected release.
+  group: frontend-production-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
