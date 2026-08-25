@@ -395,16 +395,23 @@ export default function PythonPackageRegistryPage() {
                   label={item.version_constraint || 'Any approved version'}
                   sx={{ mt: 1, fontFamily: 'monospace' }}
                 />
-                <Stack direction="row" justifyContent="flex-end" mt={1}>
-                  <IconButton size="small" title="Uploaded files (internal package index)" onClick={() => void openFiles(item)}>
-                    <FolderZipOutlinedIcon fontSize="small" />
-                  </IconButton>
+                <Stack direction="row" justifyContent="space-between" alignItems="center" mt={1} gap={1}>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<FolderZipOutlinedIcon fontSize="small" />}
+                    onClick={() => void openFiles(item)}
+                  >
+                    Add / manage wheels
+                  </Button>
+                  <Stack direction="row">
                   <IconButton size="small" title="Edit package" onClick={() => openEdit(item)}>
                     <EditOutlinedIcon fontSize="small" />
                   </IconButton>
                   <IconButton size="small" color="error" title="Remove package" onClick={() => void removePackage(item)}>
                     <DeleteOutlineIcon fontSize="small" />
                   </IconButton>
+                  </Stack>
                 </Stack>
               </Paper>
             ))}

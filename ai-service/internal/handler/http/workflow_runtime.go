@@ -11,19 +11,9 @@ import (
 	"strings"
 )
 
-// defaultAllowlist is used as a fallback when the DB registry cannot be reached
-// on startup. It mirrors the seed data in migration 018.
-var defaultAllowlist = map[string]bool{
-	"numpy": true, "scipy": true, "pandas": true, "matplotlib": true,
-	"opencv_python": true, "opencv_python_headless": true,
-	"pillow": true, "ultralytics": true, "torch": true, "torchvision": true,
-	"scikit_learn": true, "paho_mqtt": true,
-	"requests": true, "httpx": true, "aiohttp": true, "urllib3": true,
-	"psycopg2_binary": true, "psycopg2": true, "sqlalchemy": true,
-	"boto3": true, "botocore": true, "shapely": true, "pyserial": true,
-	"pydantic": true, "python_dateutil": true, "pytz": true,
-	"tqdm": true, "pyyaml": true, "toml": true, "python_dotenv": true,
-}
+// Fail closed when the DB registry cannot be reached. Packages are admitted
+// only after an administrator uploads and verifies their offline wheel files.
+var defaultAllowlist = map[string]bool{}
 
 // ── Version parsing ───────────────────────────────────────────────────────────
 
@@ -170,6 +160,7 @@ func ResolveRuntime(defJSON []byte, allowlist map[string]bool) domain.ResolveRun
 		Warnings:  []string{},
 	}
 
+	defJSON = normalizeVisionWorkflowRuntime(defJSON)
 	var def fullGraphDef
 	if err := json.Unmarshal(defJSON, &def); err != nil {
 		res.Warnings = append(res.Warnings, "could not parse definition JSON for runtime resolution")

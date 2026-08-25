@@ -5,11 +5,38 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jmoiron/sqlx"
 )
+
+var analyticsFieldPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$`)
+
+func analyticsFieldExpression(field string) (string, error) {
+	switch field {
+	case "event_type":
+		return "event_type", nil
+	case "camera_key":
+		return "payload->>'camera_key'", nil
+	case "edge_key":
+		return "COALESCE((SELECT edge_key FROM edges WHERE id=workflow_events.edge_id),'')", nil
+	case "source.tool_key":
+		return "source->>'tool_key'", nil
+	}
+	field = strings.TrimPrefix(field, "payload.")
+	if !analyticsFieldPattern.MatchString(field) {
+		return "", fmt.Errorf("unsupported analytics field")
+	}
+	parts := strings.Split(field, ".")
+	for i := range parts {
+		parts[i] = strings.ReplaceAll(parts[i], "'", "")
+	}
+	return "payload#>>'{" + strings.Join(parts, ",") + "}'", nil
+}
 
 type postgresEventRepo struct {
 	db *sqlx.DB
@@ -131,6 +158,80 @@ func (r *postgresEventRepo) ListEventEvidence(ctx context.Context, eventID strin
 	var out []domain.EventEvidence
 	err := r.db.SelectContext(ctx, &out, `SELECT id,event_id,kind,status,storage_key,content_type,size_bytes,created_at FROM event_evidence WHERE event_id=$1 ORDER BY kind`, eventID)
 	return out, err
+}
+
+func (r *postgresEventRepo) QueryEventAnalytics(ctx context.Context, projectID string, q domain.EventAnalyticsQuery) ([]domain.EventAnalyticsPoint, error) {
+	args := []any{projectID, q.Start, q.End}
+	where := "project_id=$1 AND occurred_at >= $2 AND occurred_at < $3"
+	if q.EventType != "" {
+		args = append(args, q.EventType)
+		where += " AND event_type=$" + strconv.Itoa(len(args))
+	}
+	if q.SchemaVersion > 0 {
+		args = append(args, q.SchemaVersion)
+		where += " AND schema_version=$" + strconv.Itoa(len(args))
+	}
+	for _, filter := range q.Filters {
+		expr, err := analyticsFieldExpression(filter.Field)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, fmt.Sprint(filter.Value))
+		pos := strconv.Itoa(len(args))
+		switch filter.Operator {
+		case "eq":
+			where += " AND " + expr + "=$" + pos
+		case "ne":
+			where += " AND COALESCE(" + expr + ",'')<>$" + pos
+		case "contains":
+			where += " AND COALESCE(" + expr + ",'') ILIKE '%' || $" + pos + " || '%'"
+		default:
+			return nil, fmt.Errorf("unsupported analytics operator")
+		}
+	}
+
+	keyExpr := "'Total'"
+	if q.TimeBucket != "" {
+		unit := map[string]string{"hour": "hour", "day": "day", "week": "week", "month": "month"}[q.TimeBucket]
+		if unit == "" {
+			return nil, fmt.Errorf("unsupported time bucket")
+		}
+		keyExpr = "to_char(date_trunc('" + unit + "',occurred_at),'YYYY-MM-DD\"T\"HH24:MI:SSOF')"
+	} else if q.Dimension != "" {
+		expr, err := analyticsFieldExpression(q.Dimension)
+		if err != nil {
+			return nil, err
+		}
+		keyExpr = "COALESCE(" + expr + ",'Unknown')"
+	}
+
+	valueExpr := "COUNT(*)::double precision"
+	if q.Measure != "count" {
+		expr, err := analyticsFieldExpression(q.MeasureField)
+		if err != nil {
+			return nil, err
+		}
+		switch q.Measure {
+		case "sum", "avg", "min", "max":
+			valueExpr = strings.ToUpper(q.Measure) + "(NULLIF(" + expr + ",'')::double precision)"
+		case "distinct_count":
+			valueExpr = "COUNT(DISTINCT " + expr + ")::double precision"
+		default:
+			return nil, fmt.Errorf("unsupported analytics measure")
+		}
+	}
+	limit := q.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	args = append(args, limit)
+	query := "SELECT " + keyExpr + " AS key,COALESCE(" + valueExpr + ",0) AS value FROM workflow_events WHERE " + where +
+		" GROUP BY " + keyExpr + " ORDER BY " + keyExpr + " LIMIT $" + strconv.Itoa(len(args))
+	var out []domain.EventAnalyticsPoint
+	if err := r.db.SelectContext(ctx, &out, query, args...); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func nullableJSON(value []byte) any {

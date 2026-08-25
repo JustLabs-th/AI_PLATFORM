@@ -68,13 +68,19 @@ func sanitizeExtraLogic(s string) string {
 type UseCase struct {
 	baseURL string
 	model   string
+	apiKey  string
 	client  *http.Client
 }
 
-func New(baseURL, model string, timeout time.Duration) *UseCase {
+func New(baseURL, model string, timeout time.Duration, apiKey ...string) *UseCase {
+	key := ""
+	if len(apiKey) > 0 {
+		key = strings.TrimSpace(apiKey[0])
+	}
 	return &UseCase{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		model:   model,
+		apiKey:  key,
 		client:  &http.Client{Timeout: timeout},
 	}
 }

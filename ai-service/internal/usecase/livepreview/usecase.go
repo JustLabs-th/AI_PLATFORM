@@ -8,6 +8,7 @@ package livepreview
 import (
 	"ai-service/internal/domain"
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -76,7 +77,11 @@ func (uc *UseCase) PushEdgeSignal(ctx context.Context, id, edgeID string, signal
 	if _, err := uc.getOwnedByEdge(id, edgeID); err != nil {
 		return err
 	}
-	if err := validateSignal(signal, domain.LiveSignalOffer); err != nil {
+	if signal.Kind == domain.LiveSignalOverlay {
+		if len(signal.Metadata) == 0 || len(signal.Metadata) > 128<<10 || !json.Valid(signal.Metadata) {
+			return ErrBadSignal
+		}
+	} else if err := validateSignal(signal, domain.LiveSignalOffer); err != nil {
 		return err
 	}
 	_, err := uc.hub.PushSignal(id, domain.LiveSignalTargetBrowser, signal)
@@ -182,10 +187,29 @@ func (uc *UseCase) frameConfig() FrameConfig {
 	return FrameConfig{FPS: uc.cfg.FPS, MaxWidth: uc.cfg.MaxWidth, JPEGQuality: uc.cfg.JPEGQuality}
 }
 
-// Create starts a new pending live session for camera, owned by edgeID.
+type CreateOptions struct {
+	Mode         string
+	DeploymentID string
+}
+
+// Create starts a raw pending live session for compatibility with existing callers.
 func (uc *UseCase) Create(ctx context.Context, camera *domain.Camera, projectID, requestedBy string) (*domain.LiveSession, error) {
+	return uc.CreateWithOptions(ctx, camera, projectID, requestedBy, CreateOptions{})
+}
+
+func (uc *UseCase) CreateWithOptions(ctx context.Context, camera *domain.Camera, projectID, requestedBy string, options CreateOptions) (*domain.LiveSession, error) {
 	if !camera.Enabled {
 		return nil, ErrCameraDisabled
+	}
+	mode := options.Mode
+	if mode == "" {
+		mode = domain.LivePreviewModeRaw
+	}
+	if mode != domain.LivePreviewModeRaw && mode != domain.LivePreviewModeAI {
+		return nil, ErrBadSignal
+	}
+	if mode == domain.LivePreviewModeAI && options.DeploymentID == "" {
+		return nil, ErrBadSignal
 	}
 	now := uc.now()
 	s := domain.LiveSession{
@@ -194,6 +218,8 @@ func (uc *UseCase) Create(ctx context.Context, camera *domain.Camera, projectID,
 		EdgeID:        camera.EdgeID,
 		CameraID:      camera.ID,
 		CameraKey:     camera.CameraKey,
+		Mode:          mode,
+		DeploymentID:  options.DeploymentID,
 		RequestedBy:   requestedBy,
 		Status:        domain.LiveSessionStatusPending,
 		CreatedAt:     now,

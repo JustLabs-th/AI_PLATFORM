@@ -28,6 +28,11 @@ export interface LiveSessionAccepted {
   expires_at: string;
 }
 
+export interface LivePreviewOptions {
+  mode?: 'raw' | 'ai';
+  deploymentId?: string;
+}
+
 export interface LiveSessionState {
   id: string;
   status: LiveSessionStatus;
@@ -37,10 +42,33 @@ export interface LiveSessionState {
 
 export interface LiveSignal {
   sequence?: number;
-  kind: 'offer' | 'answer' | 'ice';
+  kind: 'offer' | 'answer' | 'ice' | 'overlay';
   sdp?: string;
   candidate?: string;
   mline?: number;
+  metadata?: LiveOverlayMetadata;
+}
+
+export interface LiveOverlayObject {
+  track_id: number;
+  class_id: number;
+  class_name: string;
+  confidence: number;
+  bbox: [number, number, number, number];
+}
+
+export interface LiveOverlayZone {
+  id: string;
+  name: string;
+  polygon: Array<{ x: number; y: number }>;
+}
+
+export interface LiveOverlayMetadata {
+  deployment_id: string;
+  camera_key: string;
+  frame_num: number;
+  objects: LiveOverlayObject[];
+  zones: LiveOverlayZone[];
 }
 
 export interface LiveSignalsResult {
@@ -85,8 +113,11 @@ export const cameraCaptureApi = {
     request<CaptureStatus>(`${project(projectKey)}/capture-requests/${encodeURIComponent(id)}`),
 
   // ── Live preview (plan.md §7.1) ─────────────────────────────────────────
-  createLiveSession: (projectKey: string, cameraId: string) =>
-    request<LiveSessionAccepted>(`${camera(projectKey, cameraId)}/live-sessions`, { method: 'POST' }),
+  createLiveSession: (projectKey: string, cameraId: string, options: LivePreviewOptions = {}) => {
+    const params = new URLSearchParams({ mode: options.mode || 'raw' });
+    if (options.deploymentId) params.set('deployment_id', options.deploymentId);
+    return request<LiveSessionAccepted>(`${camera(projectKey, cameraId)}/live-sessions?${params}`, { method: 'POST' });
+  },
   getLiveSession: (projectKey: string, id: string) =>
     request<LiveSessionState>(`${project(projectKey)}/live-sessions/${encodeURIComponent(id)}`),
   stopLiveSession: (projectKey: string, id: string) =>

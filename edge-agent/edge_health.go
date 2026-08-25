@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -59,6 +61,47 @@ type ToolHealth struct {
 	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
 	ConsecutiveFailures int        `json:"consecutive_failures"`
 	LastError           string     `json:"last_error,omitempty"`
+}
+
+// heartbeatHealthSnapshot keeps expensive filesystem/runtime telemetry off the
+// heartbeat delivery path. A slow NAS, a large evidence spool, or a damaged
+// mount must never make an otherwise healthy Edge appear offline.
+type heartbeatHealthSnapshot struct {
+	Resources  ResourceHealth
+	Runtime    RuntimeHealth
+	Storage    StorageHealth
+	ToolHealth []ToolHealth
+}
+
+var cachedHeartbeatHealth atomic.Pointer[heartbeatHealthSnapshot]
+
+func refreshHeartbeatHealth(cfg *Config) {
+	snapshot := &heartbeatHealthSnapshot{
+		Resources:  collectResourceHealth(cfg.RuntimeDir),
+		Runtime:    collectRuntimeHealth(cfg),
+		Storage:    collectStorageHealth(cfg),
+		ToolHealth: collectToolHealth(cfg),
+	}
+	cachedHeartbeatHealth.Store(snapshot)
+}
+
+// RunHeartbeatHealthCollector refreshes best-effort telemetry independently
+// from heartbeat delivery. The first scan intentionally runs in this worker,
+// not inline in RunHeartbeat; if a filesystem walk stalls, heartbeat identity
+// and camera status continue to reach the backend.
+func RunHeartbeatHealthCollector(ctx context.Context) {
+	for {
+		refreshHeartbeatHealth(gConfig.Load())
+		timer := time.NewTimer(30 * time.Second)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
+			return
+		case <-timer.C:
+		}
+	}
 }
 
 var cpuHealthSampler struct {
@@ -159,7 +202,7 @@ func collectRuntimeHealth(cfg *Config) RuntimeHealth {
 	return RuntimeHealth{RuntimeFingerprint: cfg.RuntimeFingerprint, PipelineMode: pipelineMode,
 		IngestSources: ingestSources, WorkflowBranches: workflowBranches, ActiveDeployments: active,
 		Deployments: snapshot.Deployments, EngineCacheItems: items, EngineCacheBytes: bytes,
-		EngineBuilding: tensorRTEngineBuilding.Load(),
+		EngineBuilding:  tensorRTEngineBuilding.Load(),
 		IngestManagerUp: ingestUp, IngestManagerRestarts: ingestRestarts,
 		IngestCameras: ingestCameras, IngestBranches: ingestBranches}
 }
@@ -188,8 +231,13 @@ func collectStorageHealth(cfg *Config) StorageHealth {
 
 func productionHeartbeat(cfg *Config, cameras []CameraStatus) HeartbeatRequest {
 	host, _ := os.Hostname()
-	return HeartbeatRequest{EdgeKey: cfg.EdgeKey, AppVersion: version, Platform: runtime.GOOS + "/" + runtime.GOARCH,
-		Hostname: host, DeviceType: cfg.DeviceType, Cameras: cameras, Capabilities: RuntimeCapabilities(),
-		Resources: collectResourceHealth(cfg.RuntimeDir), Runtime: collectRuntimeHealth(cfg),
-		ToolHealth: collectToolHealth(cfg), Storage: collectStorageHealth(cfg)}
+	request := HeartbeatRequest{EdgeKey: cfg.EdgeKey, AppVersion: version, Platform: runtime.GOOS + "/" + runtime.GOARCH,
+		Hostname: host, DeviceType: cfg.DeviceType, Cameras: cameras, Capabilities: RuntimeCapabilities()}
+	if health := cachedHeartbeatHealth.Load(); health != nil {
+		request.Resources = health.Resources
+		request.Runtime = health.Runtime
+		request.Storage = health.Storage
+		request.ToolHealth = append([]ToolHealth(nil), health.ToolHealth...)
+	}
+	return request
 }

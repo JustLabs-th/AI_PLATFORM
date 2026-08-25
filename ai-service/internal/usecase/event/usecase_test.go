@@ -15,6 +15,10 @@ type fakeEventRepo struct {
 	clock    func() time.Time     // defaults to time.Now; overridable for purge tests
 }
 
+func (r *fakeEventRepo) QueryEventAnalytics(context.Context, string, domain.EventAnalyticsQuery) ([]domain.EventAnalyticsPoint, error) {
+	return nil, nil
+}
+
 func (r *fakeEventRepo) UpsertEventEvidence(ctx context.Context, evidence *domain.EventEvidence) error {
 	return nil
 }

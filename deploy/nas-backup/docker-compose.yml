@@ -1,0 +1,34 @@
+services:
+  minio-nas-backup:
+    image: registry.dxfa.srt/minio-mc:latest
+    container_name: minio-nas-backup
+    restart: unless-stopped
+    entrypoint: /bin/sh
+    env_file:
+      - /home/jmadmin/.env
+    command:
+      - -ec
+      - |
+        mc alias set source http://minio:9000 "$${MINIO_ACCESS_KEY}" "$${MINIO_SECRET_KEY}"
+        mkdir -p /backup/minio/current
+        exec mc mirror --overwrite --remove --watch --retry --summary \
+          --max-workers 8 --limit-download 200Mi \
+          "source/$${S3_BUCKET_NAME:-ai-bucket}" /backup/minio/current
+    volumes:
+      - nas-ai-data:/backup
+    networks:
+      - ai
+
+networks:
+  ai:
+    external: true
+    name: jmadmin_default
+
+volumes:
+  nas-ai-data:
+    name: nas-ai-data
+    driver: local
+    driver_opts:
+      type: nfs
+      o: addr=192.168.100.10,rw,nfsvers=4
+      device: :/volume1/ai-data

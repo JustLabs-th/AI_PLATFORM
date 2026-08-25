@@ -46,16 +46,9 @@ var toolRegistry = map[string]domain.ToolManifest{
 			{Name: "filter_by_zone", Label: "Filter Detections by Zone", Signature: "filter_by_zone(tool_key: str, zone_name: str, detections: list) -> list", Snippet: `zone_matches = tools.camera.filter_by_zone("{{tool_key}}", "Zone 1", detections)`},
 			{Name: "zone_entries", Label: "Vehicle Zone Entries", Signature: "zone_entries(tool_key: str, zone_name: str, detections: list, classes: list[str]) -> list", Snippet: `entries = tools.camera.zone_entries("{{tool_key}}", "Zone 1", detections, ["car"])`},
 		},
-		Runtime: domain.ToolRuntime{Packages: []domain.RuntimePackageConstraint{
-			{Name: "opencv-python-headless", VersionConstraint: ">=4.8,<5"},
-			{Name: "Pillow", VersionConstraint: ">=10.0"},
-			// Needed by get_zones/in_zone/filter_by_zone (point-in-polygon
-			// checks against this node's own drawn Detection Zones/ROIs).
-			// Previously only declared by the standalone "zone" tool type,
-			// which duplicated this and has been removed — Camera's own
-			// zone functions are the real, actively-used implementation.
-			{Name: "shapely", VersionConstraint: ">=2.0"},
-		}},
+		// Camera ingest, zones and tracking are native DeepStream facilities.
+		// Metadata logic receives their output and needs no Python vision stack.
+		Runtime: domain.ToolRuntime{},
 	},
 	"http": {
 		Type: "http", Name: "HTTP", Category: "Network", Version: 1, Icon: "globe",
@@ -84,9 +77,8 @@ var toolRegistry = map[string]domain.ToolManifest{
 		Functions: []domain.ToolFunction{
 			{Name: "predict", Label: "Run Inference", Signature: "predict(tool_key: str, image: Image, confidence: float = None) -> DetectionResult", Snippet: `result = tools.model.predict("{{tool_key}}", frame)`},
 		},
-		Runtime: domain.ToolRuntime{Packages: []domain.RuntimePackageConstraint{
-			{Name: "ultralytics", VersionConstraint: ">=8.0"},
-		}},
+		// Inference is performed by DeepStream/TensorRT before Python metadata logic.
+		Runtime: domain.ToolRuntime{},
 	},
 	"mqtt": {
 		Type: "mqtt", Name: "MQTT", Category: "Network", Version: 1, Icon: "radio",
@@ -290,6 +282,67 @@ func backfillNodeToolKeys(definitionJSON json.RawMessage) json.RawMessage {
 	}
 	if !changed {
 		return definitionJSON
+	}
+	out, err := json.Marshal(generic)
+	if err != nil {
+		return definitionJSON
+	}
+	return out
+}
+
+// normalizeVisionWorkflowRuntime migrates definitions created while the UI
+// still exposed a Python/DeepStream selector. Camera + Model workflows now
+// always use the hybrid contract: DeepStream owns media/inference and Python
+// receives metadata in main(event). Keeping a stale "python" value would make
+// every Edge reinstall OpenCV/Ultralytics and bypass the native pipeline.
+func normalizeVisionWorkflowRuntime(definitionJSON json.RawMessage) json.RawMessage {
+	var generic map[string]any
+	if json.Unmarshal(definitionJSON, &generic) != nil {
+		return definitionJSON
+	}
+	nodes, _ := generic["nodes"].([]any)
+	hasCamera, hasModel := false, false
+	for _, raw := range nodes {
+		node, _ := raw.(map[string]any)
+		data, _ := node["data"].(map[string]any)
+		topLevelType, _ := node["type"].(string)
+		toolType, _ := data["toolType"].(string)
+		switch graphNodeType(topLevelType, toolType) {
+		case "camera":
+			hasCamera = true
+		case "model":
+			hasModel = true
+			// Definitions created before the primary/secondary pipeline UI may
+			// not contain track at all (or may retain the old false default).
+			// DeepStream zone transitions require stable object IDs, and the
+			// editor now treats tracking as mandatory for every primary model.
+			// Persist that invariant here as well so Validate, Publish, and
+			// deployments all see the same canonical definition.
+			config, _ := data["config"].(map[string]any)
+			if config == nil {
+				config = map[string]any{}
+				data["config"] = config
+			}
+			stage, _ := config["stage"].(string)
+			if stage == "" || stage == "primary" {
+				config["stage"] = "primary"
+				config["task"] = "detect"
+				config["track"] = true
+			}
+		}
+	}
+	if !hasCamera || !hasModel {
+		return definitionJSON
+	}
+	runtimeConfig, _ := generic["runtime"].(map[string]any)
+	if runtimeConfig == nil {
+		runtimeConfig = map[string]any{}
+		generic["runtime"] = runtimeConfig
+	}
+	runtimeConfig["backend"] = "deepstream"
+	runtimeConfig["packages"] = []any{}
+	if _, ok := runtimeConfig["python_version"]; !ok {
+		runtimeConfig["python_version"] = "3.12"
 	}
 	out, err := json.Marshal(generic)
 	if err != nil {
@@ -799,7 +852,9 @@ type GenerateQuickSetupCodeOutput struct {
 }
 
 type GenerateQuickSetupCodeData struct {
-	Code string `json:"code"`
+	Code        string   `json:"code"`
+	Explanation string   `json:"explanation,omitempty"`
+	Warnings    []string `json:"warnings"`
 }
 
 func (h *WorkflowHandler) generateQuickSetupCode(ctx context.Context, input *GenerateQuickSetupCodeInput) (*GenerateQuickSetupCodeOutput, error) {
@@ -807,25 +862,48 @@ func (h *WorkflowHandler) generateQuickSetupCode(ctx context.Context, input *Gen
 	if err != nil {
 		return nil, err
 	}
-	if _, _, err := h.resolveWorkflow(ctx, input.ProjectKey, input.WorkflowKey, caller); err != nil {
+	_, workflow, err := h.resolveWorkflow(ctx, input.ProjectKey, input.WorkflowKey, caller)
+	if err != nil {
 		return nil, err
 	}
 
-	zones := make([]quicksetupuc.ZoneInput, 0, len(input.Body.Zones))
-	for _, z := range input.Body.Zones {
-		zones = append(zones, quicksetupuc.ZoneInput{Name: z.Name})
+	installed := parseDraftPackages(workflow.DraftJSON)
+	packageContext := quicksetupuc.PackageContext{Installed: make([]quicksetupuc.LogicPackage, 0, len(installed))}
+	for _, pkg := range installed {
+		packageContext.Installed = append(packageContext.Installed, quicksetupuc.LogicPackage{Name: pkg.Name, Version: pkg.Version})
+	}
+	registryPackages, listErr := h.packageUC.ListPackages(ctx)
+	packageFiles, filesErr := h.packageUC.ListPackagesWithFiles(ctx)
+	if listErr != nil || filesErr != nil {
+		return nil, huma.Error500InternalServerError("failed to load Python Package Registry capabilities")
+	}
+	withFiles := make(map[string]bool, len(packageFiles))
+	for _, name := range packageFiles {
+		withFiles[normName(name)] = true
+	}
+	for _, pkg := range registryPackages {
+		if pkg.Allowed && withFiles[normName(pkg.Name)] {
+			packageContext.Available = append(packageContext.Available, quicksetupuc.LogicPackage{
+				Name: pkg.Name, Version: pkg.VersionConstraint,
+			})
+		}
 	}
 
-	code, err := h.quicksetupUC.GenerateQuickSetupCode(ctx, zones, input.Body.ExtraLogic)
+	generated, err := h.quicksetupUC.GenerateLogicCode(ctx, workflow.DraftJSON, packageContext, input.Body.ExtraLogic)
 	if err != nil {
-		if errors.Is(err, quicksetupuc.ErrNotConfigured) || errors.Is(err, quicksetupuc.ErrInvalidGeneration) {
-			return nil, huma.Error503ServiceUnavailable("quick setup code generation is unavailable")
+		if errors.Is(err, quicksetupuc.ErrNotConfigured) {
+			return nil, huma.Error503ServiceUnavailable("logic code generation is not configured")
+		}
+		if errors.Is(err, quicksetupuc.ErrInvalidGeneration) {
+			return nil, huma.Error422UnprocessableEntity(err.Error())
 		}
 		return nil, huma.Error502BadGateway("failed to reach generation service")
 	}
 
 	out := &GenerateQuickSetupCodeOutput{}
-	out.Body.Data.Code = code
+	out.Body.Data.Code = generated.Code
+	out.Body.Data.Explanation = generated.Explanation
+	out.Body.Data.Warnings = generated.Warnings
 	return out, nil
 }
 
@@ -1568,6 +1646,7 @@ func (h *WorkflowHandler) saveDraft(ctx context.Context, input *SaveDraftInput) 
 	if err := h.projectUC.Authorize(ctx, p.ID, caller, domain.ProjectActionUpdate); err != nil {
 		return nil, huma.Error403Forbidden("access denied")
 	}
+	input.Body.DraftJSON = normalizeVisionWorkflowRuntime(input.Body.DraftJSON)
 	if securityErrors := validateDraftSecrets([]byte(input.Body.DraftJSON)); len(securityErrors) > 0 {
 		detail, _ := json.Marshal(securityErrors)
 		return nil, huma.Error422UnprocessableEntity("workflow draft contains plaintext credentials: " + string(detail))
@@ -1593,6 +1672,7 @@ func (h *WorkflowHandler) validateWorkflow(ctx context.Context, input *ValidateI
 		return nil, err
 	}
 	input.Body.DefinitionJSON = backfillNodeToolKeys(input.Body.DefinitionJSON)
+	input.Body.DefinitionJSON = normalizeVisionWorkflowRuntime(input.Body.DefinitionJSON)
 	result := validateWorkflowGraph([]byte(input.Body.DefinitionJSON))
 	out := &ValidateOutput{}
 	out.Body.Data = result
@@ -1616,6 +1696,7 @@ func (h *WorkflowHandler) publishVersion(ctx context.Context, input *PublishVers
 
 	// 1. Validate graph structure.
 	input.Body.DefinitionJSON = backfillNodeToolKeys(input.Body.DefinitionJSON)
+	input.Body.DefinitionJSON = normalizeVisionWorkflowRuntime(input.Body.DefinitionJSON)
 	graphResult := validateWorkflowGraph([]byte(input.Body.DefinitionJSON))
 	if !graphResult.Valid {
 		errDetail, _ := json.Marshal(graphResult.Errors)

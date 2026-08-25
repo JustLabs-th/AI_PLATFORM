@@ -18,39 +18,10 @@ CREATE TABLE IF NOT EXISTS python_package_settings (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Seed from built-in allowlist (canonical names, de-duped)
-INSERT INTO python_package_registry (name, display_name, description) VALUES
-    ('numpy',                   'numpy',                   'Numerical computing'),
-    ('scipy',                   'scipy',                   'Scientific computing'),
-    ('pandas',                  'pandas',                  'Data analysis'),
-    ('matplotlib',              'matplotlib',              'Plotting'),
-    ('opencv-python',           'opencv-python',           'Computer vision (with GUI)'),
-    ('opencv-python-headless',  'opencv-python-headless',  'Computer vision (no GUI)'),
-    ('Pillow',                  'Pillow',                  'Image processing'),
-    ('ultralytics',             'ultralytics',             'YOLOv8 object detection'),
-    ('torch',                   'torch',                   'PyTorch deep learning'),
-    ('torchvision',             'torchvision',             'PyTorch vision utils'),
-    ('scikit-learn',            'scikit-learn',            'Machine learning'),
-    ('paho-mqtt',               'paho-mqtt',               'MQTT client'),
-    ('requests',                'requests',                'HTTP client'),
-    ('httpx',                   'httpx',                   'Async HTTP client'),
-    ('aiohttp',                 'aiohttp',                 'Async HTTP framework'),
-    ('urllib3',                 'urllib3',                 'HTTP library'),
-    ('psycopg2-binary',         'psycopg2-binary',         'PostgreSQL adapter (precompiled)'),
-    ('psycopg2',                'psycopg2',                'PostgreSQL adapter'),
-    ('sqlalchemy',              'SQLAlchemy',              'SQL toolkit and ORM'),
-    ('boto3',                   'boto3',                   'AWS SDK'),
-    ('botocore',                'botocore',                'AWS SDK core'),
-    ('shapely',                 'shapely',                 'Geometric operations'),
-    ('pyserial',                'pyserial',                'Serial port access'),
-    ('pydantic',                'pydantic',                'Data validation'),
-    ('python-dateutil',         'python-dateutil',         'Date utilities'),
-    ('pytz',                    'pytz',                    'Timezone definitions'),
-    ('tqdm',                    'tqdm',                    'Progress bars'),
-    ('PyYAML',                  'PyYAML',                  'YAML parser'),
-    ('toml',                    'toml',                    'TOML parser'),
-    ('python-dotenv',           'python-dotenv',           'Load .env files')
-ON CONFLICT (name) DO NOTHING;
+-- Intentionally empty. Packages are admitted by an administrator only after
+-- their offline wheels have been uploaded and verified. Camera capture and
+-- model inference are provided by the native DeepStream runtime, so Python ML
+-- packages must not be seeded into Workflow metadata environments.
 
 -- Default settings
 INSERT INTO python_package_settings (key, value) VALUES

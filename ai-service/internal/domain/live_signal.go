@@ -1,11 +1,15 @@
 package domain
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 const (
-	LiveSignalOffer  = "offer"
-	LiveSignalAnswer = "answer"
-	LiveSignalICE    = "ice"
+	LiveSignalOffer   = "offer"
+	LiveSignalAnswer  = "answer"
+	LiveSignalICE     = "ice"
+	LiveSignalOverlay = "overlay"
 
 	LiveSignalTargetEdge    = "edge"
 	LiveSignalTargetBrowser = "browser"
@@ -15,10 +19,11 @@ const (
 // LivePreviewHub memory for the lifetime of a live session; media never uses
 // this path and SDP/candidates are never persisted or logged.
 type LiveSignal struct {
-	Sequence  uint64    `json:"sequence"`
-	Kind      string    `json:"kind"`
-	SDP       string    `json:"sdp,omitempty"`
-	Candidate string    `json:"candidate,omitempty"`
-	MLine     int       `json:"mline,omitempty"`
-	CreatedAt time.Time `json:"-"`
+	Sequence  uint64          `json:"sequence"`
+	Kind      string          `json:"kind"`
+	SDP       string          `json:"sdp,omitempty"`
+	Candidate string          `json:"candidate,omitempty"`
+	MLine     int             `json:"mline,omitempty"`
+	Metadata  json.RawMessage `json:"metadata,omitempty"`
+	CreatedAt time.Time       `json:"-"`
 }

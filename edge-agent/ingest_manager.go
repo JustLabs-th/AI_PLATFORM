@@ -218,6 +218,7 @@ type ingestControlOp struct {
 	ZoneConfig   *ingestZoneConfig    `json:"zone_config,omitempty"`
 	BranchToken  string               `json:"branch_token,omitempty"`
 	SessionID    string               `json:"session_id,omitempty"`
+	PreviewMode  string               `json:"preview_mode,omitempty"`
 	SDP          string               `json:"sdp,omitempty"`
 	Candidate    string               `json:"candidate,omitempty"`
 	MLine        int                  `json:"mline,omitempty"`
@@ -462,11 +463,12 @@ type ingestStatusLine struct {
 	// written to disk by the native side. Alongside Payload rather than inside
 	// it, because it is transport between the two processes and must not reach
 	// ai-service or user Python.
-	SnapshotPath string `json:"snapshot_path"`
-	SessionID    string `json:"session_id"`
-	SDP          string `json:"sdp"`
-	Candidate    string `json:"candidate"`
-	MLine        int    `json:"mline"`
+	SnapshotPath string          `json:"snapshot_path"`
+	SessionID    string          `json:"session_id"`
+	SDP          string          `json:"sdp"`
+	Candidate    string          `json:"candidate"`
+	MLine        int             `json:"mline"`
+	Metadata     json.RawMessage `json:"metadata"`
 }
 
 func parseIngestStatusLine(line []byte) (ingestStatusLine, bool) {
@@ -476,7 +478,7 @@ func parseIngestStatusLine(line []byte) (ingestStatusLine, bool) {
 	}
 	switch status.Type {
 	case "ready", "ingest_state", "ingest_stats", "branch_state", "branch_stats", "event",
-		"preview_offer", "preview_ice", "preview_state":
+		"preview_offer", "preview_ice", "preview_state", "preview_overlay":
 		return status, true
 	}
 	return ingestStatusLine{}, false
@@ -527,6 +529,10 @@ func (m *IngestManager) UnregisterEventSink(deploymentID string) {
 }
 
 func (m *IngestManager) StartPreview(ctx context.Context, sessionID, cameraKey string) (<-chan ingestStatusLine, error) {
+	return m.StartPreviewMode(ctx, sessionID, cameraKey, "raw", "")
+}
+
+func (m *IngestManager) StartPreviewMode(ctx context.Context, sessionID, cameraKey, mode, deploymentID string) (<-chan ingestStatusLine, error) {
 	if sessionID == "" || cameraKey == "" {
 		return nil, fmt.Errorf("preview session_id and camera_key are required")
 	}
@@ -571,7 +577,14 @@ func (m *IngestManager) StartPreview(ctx context.Context, sessionID, cameraKey s
 		case <-tick.C:
 		}
 	}
-	if err := m.sendControl(ctx, ingestControlOp{Op: "start_preview", SessionID: sessionID, CameraKey: cameraKey}); err != nil {
+	if mode == "" {
+		mode = "raw"
+	}
+	if mode == "ai" && deploymentID == "" {
+		m.releasePreview(sessionID, cameraKey)
+		return nil, fmt.Errorf("AI preview requires deployment_id")
+	}
+	if err := m.sendControl(ctx, ingestControlOp{Op: "start_preview", SessionID: sessionID, CameraKey: cameraKey, PreviewMode: mode, DeploymentID: deploymentID}); err != nil {
 		m.releasePreview(sessionID, cameraKey)
 		return nil, err
 	}

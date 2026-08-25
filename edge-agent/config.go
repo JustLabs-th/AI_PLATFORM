@@ -76,7 +76,7 @@ func loadConfig() *Config {
 
 	// Read JSON config (may not exist on first boot)
 	fc := FileConfig{
-		ServerURL:         getEnv("SERVER_URL", "https://192.168.89.15/api/ai"),
+		ServerURL:         getEnv("SERVER_URL", "https://ai.dxfa.srt/api/ai"),
 		ProjectKey:        getEnv("PROJECT_KEY", ""),
 		EdgeKey:           getEnv("EDGE_KEY", ""),
 		EdgeName:          getEnv("EDGE_NAME", ""),
