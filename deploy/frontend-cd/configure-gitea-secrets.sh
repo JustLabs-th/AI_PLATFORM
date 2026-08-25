@@ -23,7 +23,7 @@ trap cleanup EXIT
 
 install -m 0600 /tmp/frontend-registry-build-key "${work_dir}/registry-key"
 install -m 0600 /tmp/frontend-deploy-key "${work_dir}/deploy-key"
-ssh-keyscan -T 10 192.168.100.24 192.168.100.6 2>/dev/null >"${work_dir}/known-hosts"
+ssh-keyscan -T 10 192.168.100.25 192.168.100.6 2>/dev/null >"${work_dir}/known-hosts"
 test -s "${work_dir}/known-hosts"
 
 token="$(docker exec --user git "${gitea_container}" gitea admin user generate-access-token \

@@ -43,7 +43,7 @@ jobs:
             tar -czf - frontend
           } | ssh -i "$HOME/.ssh/registry-build" \
             -o BatchMode=yes -o IdentitiesOnly=yes \
-            jmadmin@192.168.100.24
+            worker@192.168.100.25
 
       - name: Deploy with health check and rollback
         shell: bash

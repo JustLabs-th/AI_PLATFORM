@@ -1,7 +1,8 @@
 # Frontend CD
 
-The manual Gitea workflow builds the immutable frontend image on the registry host and deploys it
-to the frontend host through two separate forced-command SSH keys. Neither key provides an
+The manual Gitea workflow builds the immutable frontend image on the CI worker, pushes it to the
+internal registry, and deploys it to the frontend host through two separate forced-command SSH
+keys. Neither key provides an
 interactive shell. The production deploy performs a local health check and restores the previous
 image automatically when the new container does not become healthy.
 
