@@ -19,7 +19,7 @@ Before starting implementation:
 ## System Boundaries
 
 - Frontend and backend are separate applications.
-- The AI backend is reached through the configured gateway. The current environment uses `192.168.89.15`; do not remove or replace this address unless explicitly requested.
+- The AI backend is reached through the configured gateway at `https://ai.dxfa.srt`; do not replace this endpoint unless explicitly requested.
 - Do not add Next.js internal API routes for AI-service operations.
 - Browser requests to the AI backend must use the shared authenticated client in `lib/aiAuth.ts`.
 - Domain-specific API paths, payloads, response unwrapping, and types belong in a dedicated API module such as `lib/workflowApi.ts`.

@@ -44,6 +44,18 @@ export interface EventCatalogEntry {
   last_seen: string;
   fields: EventField[];
 }
+export type DashboardWidgetType = 'kpi' | 'line' | 'bar' | 'pie' | 'table' | 'latest_evidence';
+export interface DashboardFilter { field: string; operator: 'eq' | 'ne' | 'contains'; value: unknown }
+export interface DashboardWidget {
+  id: string; type: DashboardWidgetType; title: string; event_type?: string; schema_version?: number;
+  measure: 'count' | 'sum' | 'avg' | 'min' | 'max' | 'distinct_count'; measure_field?: string;
+  dimension?: string; time_bucket?: 'hour' | 'day' | 'week' | 'month'; filters?: DashboardFilter[];
+  width: 3 | 4 | 6 | 8 | 12; height?: number;
+}
+export interface DashboardDefinition { schema_version: 1; global_filters: { time_range: string }; widgets: DashboardWidget[] }
+export interface ProjectDashboard { id: string; project_id: string; name: string; description: string; definition: DashboardDefinition; created_at: string; updated_at: string }
+export interface EventAnalyticsPoint { key: string; value: number }
+export interface EventAnalyticsResult { points: EventAnalyticsPoint[]; start: string; end: string }
 
 export class WorkflowApiError extends Error {
   constructor(message: string, public status: number) {
@@ -103,7 +115,7 @@ export const workflowApi = {
     request<{ valid: boolean; errors?: unknown[]; warnings?: unknown[] }>(
       `${workflow(projectKey, workflowKey)}/validate`, { method: 'POST', body: { definition_json: definition } }),
   generateQuickSetupCode: (projectKey: string, workflowKey: string, zones: Array<{ name: string }>, extraLogic: string) =>
-    request<{ code: string }>(`${workflow(projectKey, workflowKey)}/quick-setup/generate-code`, {
+    request<{ code: string; explanation?: string; warnings?: string[] }>(`${workflow(projectKey, workflowKey)}/quick-setup/generate-code`, {
       method: 'POST', body: { zones, extra_logic: extraLogic },
     }),
   publish: (projectKey: string, workflowKey: string, definition: WorkflowJson, changeNote = '') =>
@@ -190,4 +202,13 @@ export const workflowApi = {
     request<{ fields: EventField[] }>(
       `${project(projectKey)}/events/catalog/${encodeURIComponent(eventType)}/fields?schema_version=${schemaVersion}`,
     ),
+  listDashboards: (projectKey: string) => request<ProjectDashboard[]>(`${project(projectKey)}/dashboards`),
+  createDashboard: (projectKey: string, body: { name: string; description?: string; definition: DashboardDefinition }) =>
+    request<ProjectDashboard>(`${project(projectKey)}/dashboards`, { method: 'POST', body }),
+  updateDashboard: (projectKey: string, dashboardId: string, body: { name: string; description?: string; definition: DashboardDefinition }) =>
+    request<ProjectDashboard>(`${project(projectKey)}/dashboards/${encodeURIComponent(dashboardId)}`, { method: 'PUT', body }),
+  deleteDashboard: (projectKey: string, dashboardId: string) =>
+    request<void>(`${project(projectKey)}/dashboards/${encodeURIComponent(dashboardId)}`, { method: 'DELETE' }),
+  queryEventAnalytics: (projectKey: string, body: Record<string, unknown>) =>
+    request<EventAnalyticsResult>(`${project(projectKey)}/events/analytics`, { method: 'POST', body }),
 };

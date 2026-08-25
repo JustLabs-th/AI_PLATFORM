@@ -22,8 +22,10 @@ import (
 // ── DTOs ─────────────────────────────────────────────────────────────────────
 
 type CreateLiveSessionInput struct {
-	ProjectKey string `path:"project_key"`
-	CameraID   string `path:"camera_id"`
+	ProjectKey   string `path:"project_key"`
+	CameraID     string `path:"camera_id"`
+	Mode         string `query:"mode" default:"raw" enum:"raw,ai"`
+	DeploymentID string `query:"deployment_id"`
 }
 
 type liveSessionAcceptedDTO struct {
@@ -248,7 +250,9 @@ func (h *LivePreviewHandler) createLiveSession(ctx context.Context, input *Creat
 		return nil, huma.Error403Forbidden("access denied")
 	}
 
-	s, err := h.uc.Create(ctx, camera, p.ID, caller.UserID)
+	s, err := h.uc.CreateWithOptions(ctx, camera, p.ID, caller.UserID, livepreviewuc.CreateOptions{
+		Mode: input.Mode, DeploymentID: input.DeploymentID,
+	})
 	if err != nil {
 		return nil, livePreviewErr(err)
 	}
@@ -380,11 +384,13 @@ func (h *LivePreviewHandler) pollLiveSessions(w http.ResponseWriter, r *http.Req
 		return
 	}
 	jsonOK(w, map[string]any{"data": map[string]any{
-		"id":           s.ID,
-		"camera_key":   s.CameraKey,
-		"max_width":    cfg.MaxWidth,
-		"fps":          cfg.FPS,
-		"jpeg_quality": cfg.JPEGQuality,
+		"id":            s.ID,
+		"camera_key":    s.CameraKey,
+		"mode":          s.Mode,
+		"deployment_id": s.DeploymentID,
+		"max_width":     cfg.MaxWidth,
+		"fps":           cfg.FPS,
+		"jpeg_quality":  cfg.JPEGQuality,
 	}})
 }
 

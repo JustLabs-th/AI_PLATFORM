@@ -5,6 +5,75 @@ import (
 	"testing"
 )
 
+func TestNormalizeVisionWorkflowRuntimeMigratesStalePythonBackend(t *testing.T) {
+	definition := []byte(`{
+		"runtime":{"backend":"python","packages":[{"name":"opencv-python-headless","version":"4.10.0"}]},
+		"nodes":[
+			{"id":"camera1","type":"tool","data":{"toolType":"camera"}},
+			{"id":"model1","type":"tool","data":{"toolType":"model"}}
+		]
+	}`)
+	var normalized fullGraphDef
+	if err := json.Unmarshal(normalizeVisionWorkflowRuntime(definition), &normalized); err != nil {
+		t.Fatal(err)
+	}
+	if normalized.Runtime.Backend != "deepstream" {
+		t.Fatalf("expected deepstream migration, got %q", normalized.Runtime.Backend)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(normalizeVisionWorkflowRuntime(definition), &raw); err != nil {
+		t.Fatal(err)
+	}
+	nodes := raw["nodes"].([]any)
+	modelData := nodes[1].(map[string]any)["data"].(map[string]any)
+	modelConfig := modelData["config"].(map[string]any)
+	if track, _ := modelConfig["track"].(bool); !track {
+		t.Fatalf("expected legacy primary model tracking to be enabled, got %#v", modelConfig)
+	}
+	result := ResolveRuntime(definition, testAllowlist())
+	if !result.Valid || len(result.Packages) != 0 {
+		t.Fatalf("expected no Python packages after migration, got %#v", result)
+	}
+}
+
+func TestNormalizeVisionWorkflowRuntimePreservesSecondaryTrackingPolicy(t *testing.T) {
+	definition := []byte(`{
+		"runtime":{"backend":"deepstream"},
+		"nodes":[
+			{"id":"camera1","type":"tool","data":{"toolType":"camera"}},
+			{"id":"primary","type":"tool","data":{"toolType":"model","config":{"stage":"primary","track":false}}},
+			{"id":"secondary","type":"tool","data":{"toolType":"model","config":{"stage":"secondary","task":"pose","track":false}}}
+		]
+	}`)
+	var raw map[string]any
+	if err := json.Unmarshal(normalizeVisionWorkflowRuntime(definition), &raw); err != nil {
+		t.Fatal(err)
+	}
+	nodes := raw["nodes"].([]any)
+	primary := nodes[1].(map[string]any)["data"].(map[string]any)["config"].(map[string]any)
+	secondary := nodes[2].(map[string]any)["data"].(map[string]any)["config"].(map[string]any)
+	if primary["track"] != true {
+		t.Fatalf("expected primary tracking to be canonicalized, got %#v", primary)
+	}
+	if secondary["track"] != false || secondary["task"] != "pose" {
+		t.Fatalf("expected secondary config to remain unchanged, got %#v", secondary)
+	}
+}
+
+func TestNormalizeVisionWorkflowRuntimePreservesNonVisionPythonWorkflow(t *testing.T) {
+	definition := []byte(`{
+		"runtime":{"backend":"python"},
+		"nodes":[{"id":"http1","type":"tool","data":{"toolType":"http"}}]
+	}`)
+	var normalized fullGraphDef
+	if err := json.Unmarshal(normalizeVisionWorkflowRuntime(definition), &normalized); err != nil {
+		t.Fatal(err)
+	}
+	if normalized.Runtime.Backend != "python" {
+		t.Fatalf("expected non-vision workflow to remain python, got %q", normalized.Runtime.Backend)
+	}
+}
+
 func testAllowlist() map[string]bool {
 	return map[string]bool{
 		"opencv_python_headless": true,
@@ -29,15 +98,7 @@ func TestResolveRuntime_DeepStreamSkipsPythonPackages(t *testing.T) {
 	}
 }
 
-// Regression: the real Workflow editor never creates a "tool_binding" edge
-// from a tool node to the main node — nodes are referenced purely by
-// tool_key inside the Python code text, with no graph-edge gating at
-// runtime either (configure_workflow() binds any node with a non-empty
-// tool_key). ResolveRuntime used to require exactly that edge shape to
-// consider a node "connected", so it resolved zero packages for every real
-// UI-authored workflow — meaning RuntimeManager never installed anything a
-// real tool actually needed (e.g. ultralytics for a Model node).
-func TestResolveRuntime_ResolvesPackagesWithoutToolBindingEdges(t *testing.T) {
+func TestResolveRuntime_ModelNodeNeedsNoPythonVisionPackages(t *testing.T) {
 	definition := []byte(`{
 		"schema_version": 1,
 		"main_node_id": "main1",
@@ -52,22 +113,12 @@ func TestResolveRuntime_ResolvesPackagesWithoutToolBindingEdges(t *testing.T) {
 		encoded, _ := json.Marshal(result.Conflicts)
 		t.Fatalf("expected a valid resolution, got conflicts: %s", encoded)
 	}
-	found := false
-	for _, p := range result.Packages {
-		if p.Name == "ultralytics" {
-			found = true
-		}
-	}
-	if !found {
-		encoded, _ := json.Marshal(result.Packages)
-		t.Fatalf("expected ultralytics to be resolved from the Model node's declared runtime packages, got: %s", encoded)
+	if len(result.Packages) != 0 {
+		t.Fatalf("expected native DeepStream model inference to require no Python packages, got: %#v", result.Packages)
 	}
 }
 
-// Regression guard for the other resolution direction: a hand-authored
-// definition that sets the specific type directly at the top level (no
-// data.toolType) must still resolve that type's packages.
-func TestResolveRuntime_StillResolvesHandAuthoredTypeShape(t *testing.T) {
+func TestResolveRuntime_HandAuthoredModelNeedsNoPythonVisionPackages(t *testing.T) {
 	definition := []byte(`{
 		"schema_version": 1,
 		"main_node_id": "main1",
@@ -82,14 +133,8 @@ func TestResolveRuntime_StillResolvesHandAuthoredTypeShape(t *testing.T) {
 		encoded, _ := json.Marshal(result.Conflicts)
 		t.Fatalf("expected a valid resolution, got conflicts: %s", encoded)
 	}
-	found := false
-	for _, p := range result.Packages {
-		if p.Name == "ultralytics" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("expected ultralytics to be resolved for a hand-authored type-shape node")
+	if len(result.Packages) != 0 {
+		t.Fatalf("expected native DeepStream model inference to require no Python packages, got: %#v", result.Packages)
 	}
 }
 

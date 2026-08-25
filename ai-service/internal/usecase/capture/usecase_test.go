@@ -6,6 +6,7 @@ import (
 	mediauc "ai-service/internal/usecase/media"
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,7 +15,11 @@ import (
 
 // ── fakes ────────────────────────────────────────────────────────────────────
 
+// CreateDirect ทำงานต่อใน goroutine เบื้องหลัง เทสต์จึงอ่าน rows พร้อมกับที่
+// goroutine นั้นเขียนผ่าน MarkFailed/MarkSucceeded* — fake ตัวนี้ต้องกันเอง
+// (repository ตัวจริงเป็น DB ที่มี locking ของมันอยู่แล้ว)
 type fakeCaptureRepo struct {
+	mu   sync.Mutex
 	rows map[string]*domain.CaptureRequest
 }
 
@@ -23,6 +28,8 @@ func newFakeCaptureRepo() *fakeCaptureRepo {
 }
 
 func (r *fakeCaptureRepo) Create(_ context.Context, cr *domain.CaptureRequest) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	cr.ID = uuid.NewString()
 	cr.CreatedAt = time.Now()
 	cr.UpdatedAt = cr.CreatedAt
@@ -32,6 +39,8 @@ func (r *fakeCaptureRepo) Create(_ context.Context, cr *domain.CaptureRequest) e
 }
 
 func (r *fakeCaptureRepo) GetByID(_ context.Context, id string) (*domain.CaptureRequest, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	cr, ok := r.rows[id]
 	if !ok {
 		return nil, nil
@@ -41,6 +50,8 @@ func (r *fakeCaptureRepo) GetByID(_ context.Context, id string) (*domain.Capture
 }
 
 func (r *fakeCaptureRepo) ClaimNextPending(_ context.Context, edgeID string, now time.Time) (*domain.CaptureRequest, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	var oldest *domain.CaptureRequest
 	for _, cr := range r.rows {
 		if cr.EdgeID == nil || *cr.EdgeID != edgeID || cr.Status != domain.CaptureStatusPending {
@@ -62,6 +73,8 @@ func (r *fakeCaptureRepo) ClaimNextPending(_ context.Context, edgeID string, now
 }
 
 func (r *fakeCaptureRepo) MarkSucceededImage(_ context.Context, id, imageID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	cr, ok := r.rows[id]
 	if !ok {
 		return errors.New("not found")
@@ -72,6 +85,8 @@ func (r *fakeCaptureRepo) MarkSucceededImage(_ context.Context, id, imageID stri
 }
 
 func (r *fakeCaptureRepo) MarkSucceededSnapshot(_ context.Context, id, storageKey string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	cr, ok := r.rows[id]
 	if !ok {
 		return errors.New("not found")
@@ -82,6 +97,8 @@ func (r *fakeCaptureRepo) MarkSucceededSnapshot(_ context.Context, id, storageKe
 }
 
 func (r *fakeCaptureRepo) MarkFailed(_ context.Context, id, code, message string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	cr, ok := r.rows[id]
 	if !ok {
 		return errors.New("not found")
@@ -93,6 +110,8 @@ func (r *fakeCaptureRepo) MarkFailed(_ context.Context, id, code, message string
 }
 
 func (r *fakeCaptureRepo) MarkTimeoutIfExpired(_ context.Context, id string, now time.Time) (*domain.CaptureRequest, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	cr, ok := r.rows[id]
 	if !ok {
 		return nil, nil

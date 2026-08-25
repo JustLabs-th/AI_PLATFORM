@@ -167,11 +167,13 @@ type EventIngestResponse struct {
 // long-poll — mirrors ai-service's edge-facing GET /v1/edge/live-sessions
 // response (plan.md §7.1).
 type LiveSessionDTO struct {
-	ID          string `json:"id"`
-	CameraKey   string `json:"camera_key"`
-	MaxWidth    int    `json:"max_width"`
-	FPS         int    `json:"fps"`
-	JPEGQuality int    `json:"jpeg_quality"`
+	ID           string `json:"id"`
+	CameraKey    string `json:"camera_key"`
+	Mode         string `json:"mode"`
+	DeploymentID string `json:"deployment_id"`
+	MaxWidth     int    `json:"max_width"`
+	FPS          int    `json:"fps"`
+	JPEGQuality  int    `json:"jpeg_quality"`
 }
 
 type liveSessionPollResponse struct {
@@ -185,11 +187,12 @@ type liveFramePostResponse struct {
 }
 
 type LiveSignalDTO struct {
-	Sequence  uint64 `json:"sequence,omitempty"`
-	Kind      string `json:"kind"`
-	SDP       string `json:"sdp,omitempty"`
-	Candidate string `json:"candidate,omitempty"`
-	MLine     int    `json:"mline,omitempty"`
+	Sequence  uint64          `json:"sequence,omitempty"`
+	Kind      string          `json:"kind"`
+	SDP       string          `json:"sdp,omitempty"`
+	Candidate string          `json:"candidate,omitempty"`
+	MLine     int             `json:"mline,omitempty"`
+	Metadata  json.RawMessage `json:"metadata,omitempty"`
 }
 
 type liveSignalsResponse struct {

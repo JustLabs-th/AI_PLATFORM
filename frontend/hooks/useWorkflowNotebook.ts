@@ -3,7 +3,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type { Node } from '@xyflow/react';
 import { workflowApi } from '@/lib/workflowApi';
-import { generateQuickSetupCode, isCameraType } from '@/components/workflow/definition';
+import { isCameraType } from '@/components/workflow/definition';
 import type { CodeBlock, FlowData, ToolManifest, Workflow } from '@/components/workflow/types';
 
 // Owns the "Generate Code" tab's Python-notebook state: the code blocks
@@ -31,6 +31,8 @@ export function useWorkflowNotebook(params: {
   const [activeBlockId, setActiveBlockId] = useState('');
   const [quickSetupSource, setQuickSetupSource] = useState<'llm' | 'fallback' | null>(null);
   const [quickSetupGenerating, setQuickSetupGenerating] = useState(false);
+  const [quickSetupError, setQuickSetupError] = useState('');
+  const [quickSetupExplanation, setQuickSetupExplanation] = useState('');
   const [showConnectedFunctions, setShowConnectedFunctions] = useState(false);
   const quickSetupRequestId = useRef(0);
 
@@ -72,14 +74,6 @@ export function useWorkflowNotebook(params: {
     () => nodes.find((node) => node.data.kind === 'tool' && isCameraType(node.data.toolType)),
     [nodes],
   );
-  const quickSetupModelNode = useMemo(
-    () => nodes.find((node) => node.data.kind === 'tool' && node.data.toolType === 'model'),
-    [nodes],
-  );
-  const quickSetupEventNode = useMemo(
-    () => nodes.find((node) => node.data.kind === 'tool' && node.data.toolType === 'event'),
-    [nodes],
-  );
   const quickSetupCameraConfig = quickSetupCameraNode?.data.config;
   const quickSetupZones = useMemo(() => {
     const zones = quickSetupCameraConfig?.zones;
@@ -102,48 +96,25 @@ export function useWorkflowNotebook(params: {
 
   const generateQuickSetupCodeNow = useCallback(() => {
     if (!selected) return;
-    // Vehicle zone-entry is deterministic and stateful (track transition,
-    // not one event per frame). Keep this safety-critical first use case out
-    // of the older count-per-frame LLM grammar until that validator grows a
-    // dedicated zone_entries contract.
-    if (quickSetupCameraNode && quickSetupModelNode && quickSetupEventNode
-      && quickSetupZones.length === 1 && !quickSetupExtraLogic.trim()) {
-      applyQuickSetupCode(
-        generateQuickSetupCode({
-          cameraKey: quickSetupCameraNode.data.nodeKey,
-          modelKey: quickSetupModelNode.data.nodeKey,
-          eventKey: quickSetupEventNode.data.nodeKey,
-          cameraConfig: quickSetupCameraConfig,
-        }),
-        'fallback',
-      );
-      return;
-    }
     const requestId = ++quickSetupRequestId.current;
     setQuickSetupGenerating(true);
+    setQuickSetupError('');
+    setQuickSetupExplanation('');
     workflowApi.generateQuickSetupCode(projectKey, selected.workflow_key, quickSetupZones, quickSetupExtraLogic)
       .then((result) => {
         if (quickSetupRequestId.current !== requestId) return;
         applyQuickSetupCode(result.code, 'llm');
+        setQuickSetupExplanation(result.explanation || 'Generated code passed the platform safety validator.');
       })
-      .catch(() => {
+      .catch((error) => {
         if (quickSetupRequestId.current !== requestId) return;
-        applyQuickSetupCode(
-          generateQuickSetupCode({
-            cameraKey: quickSetupCameraNode?.data.nodeKey,
-            modelKey: quickSetupModelNode?.data.nodeKey,
-            eventKey: quickSetupEventNode?.data.nodeKey,
-            cameraConfig: quickSetupCameraConfig,
-          }),
-          'fallback',
-        );
+        setQuickSetupError(error instanceof Error ? error.message : 'Logic generation failed.');
       })
       .finally(() => {
         if (quickSetupRequestId.current === requestId) setQuickSetupGenerating(false);
       });
   }, [
-    selected, projectKey, quickSetupZones, quickSetupExtraLogic, quickSetupCameraConfig,
-    quickSetupCameraNode, quickSetupModelNode, quickSetupEventNode, applyQuickSetupCode,
+    selected, projectKey, quickSetupZones, quickSetupExtraLogic, applyQuickSetupCode,
   ]);
 
   return {
@@ -158,6 +129,8 @@ export function useWorkflowNotebook(params: {
     setQuickSetupExtraLogic,
     quickSetupSource,
     quickSetupGenerating,
+    quickSetupError,
+    quickSetupExplanation,
     showConnectedFunctions,
     setShowConnectedFunctions,
     generateQuickSetupCodeNow,

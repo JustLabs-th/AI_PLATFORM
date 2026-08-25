@@ -110,6 +110,19 @@ class Evidence(dict):
             video_after_sec=max(0, min(int(video_after_sec), 30)),
         )
 
+
+# Compatibility for complete files produced by external coding assistants or
+# older editor prompts. EventLog and Evidence are runtime-provided symbols, so
+# an import is unnecessary, but importing them from python_tools
+# should remain harmless instead of preventing the metadata process from
+# starting before main(event) is reached.
+import sys as _sys
+import types as _types
+_python_tools_compat = _types.ModuleType("python_tools")
+_python_tools_compat.EventLog = EventLog
+_python_tools_compat.Evidence = Evidence
+_sys.modules.setdefault("python_tools", _python_tools_compat)
+
 `
 
 func startPythonMetadataFilter(ctx context.Context, pythonExecutable, workDir, healthDir, userSource string) (*pythonMetadataFilter, error) {

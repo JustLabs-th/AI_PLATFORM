@@ -414,6 +414,12 @@ struct WorkflowBranch {
 // pointer, and its destructor runs in main() where the type is complete.
 struct PreviewSession;
 
+struct OverlaySubscription {
+  std::string camera_key;
+  std::string deployment_id;
+  gint64 last_emit_us{};
+};
+
 struct Manager {
   GstElement* pipeline{};
   GMainLoop* loop{};
@@ -423,6 +429,10 @@ struct Manager {
   // camera because several viewers may watch one camera, and each is an
   // independent peer connection.
   std::map<std::string, std::unique_ptr<PreviewSession>> previews;
+  // Preview sessions are created on the GLib main loop while overlay
+  // subscriptions are read/throttled from the inference streaming thread.
+  std::mutex preview_mutex;
+  std::map<std::string, OverlaySubscription> overlay_subscriptions;
   guint64 bin_seq{};
   guint gie_seq{};
   bool shutting_down{};
@@ -1445,6 +1455,8 @@ constexpr int kPreviewMaxLifetimeSec = 30 * 60;
 struct PreviewSession {
   std::string session_id;
   std::string camera_key;
+  std::string mode{"raw"};
+  std::string deployment_id;
   GstElement* queue{};
   GstElement* parse{};
   GstElement* pay{};
@@ -1454,6 +1466,7 @@ struct PreviewSession {
   GstElement* tee{};       // the tee the pad came from (not owned)
   std::string state{"connecting"};
   gint64 started_us{};
+  gint64 last_overlay_us{};
 };
 
 // Signal handlers run on webrtcbin's own threads, where the PreviewSession may
@@ -2331,6 +2344,98 @@ GstPadProbeReturn secondary_output_probe(GstPad*, GstPadProbeInfo* info, gpointe
   return GST_PAD_PROBE_OK;
 }
 
+void emit_preview_overlays(const WorkflowBranch& branch, const NvDsFrameMeta* frame) {
+  if (!g_manager || !frame) return;
+  const int source_id = static_cast<int>(frame->source_id);
+  auto camera = branch.camera_keys.find(source_id);
+  if (camera == branch.camera_keys.end()) return;
+  const gint64 now = g_get_monotonic_time();
+  std::vector<std::string> sessions;
+  {
+    std::lock_guard<std::mutex> lock(g_manager->preview_mutex);
+    for (auto& [session_id, subscription] : g_manager->overlay_subscriptions) {
+      if (subscription.deployment_id != branch.deployment_id ||
+          subscription.camera_key != camera->second ||
+          now - subscription.last_emit_us < 200000) continue;  // max 5 fps
+      subscription.last_emit_us = now;
+      sessions.push_back(session_id);
+    }
+  }
+  if (sessions.empty()) return;
+
+  for (const auto& session_id : sessions) {
+    JsonBuilder* b = json_builder_new();
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "type");
+    json_builder_add_string_value(b, "preview_overlay");
+    json_builder_set_member_name(b, "session_id");
+    json_builder_add_string_value(b, session_id.c_str());
+    json_builder_set_member_name(b, "metadata");
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "deployment_id");
+    json_builder_add_string_value(b, branch.deployment_id.c_str());
+    json_builder_set_member_name(b, "camera_key");
+    json_builder_add_string_value(b, camera->second.c_str());
+    json_builder_set_member_name(b, "frame_num");
+    json_builder_add_int_value(b, frame->frame_num);
+    json_builder_set_member_name(b, "objects");
+    json_builder_begin_array(b);
+    int object_count = 0;
+    const int primary_gie = branch.models.empty() ? -1 : branch.models.front().gie_id;
+    for (NvDsMetaList* items = frame->obj_meta_list; items && object_count < 100; items = items->next) {
+      auto* object = static_cast<NvDsObjectMeta*>(items->data);
+      if (!object || (primary_gie >= 0 && static_cast<int>(object->unique_component_id) != primary_gie)) continue;
+      json_builder_begin_object(b);
+      json_builder_set_member_name(b, "track_id");
+      json_builder_add_int_value(b, static_cast<gint64>(object->object_id));
+      json_builder_set_member_name(b, "class_id");
+      json_builder_add_int_value(b, object->class_id);
+      json_builder_set_member_name(b, "class_name");
+      json_builder_add_string_value(b, object->obj_label[0] ? object->obj_label : branch.class_name.c_str());
+      json_builder_set_member_name(b, "confidence");
+      json_builder_add_double_value(b, object->confidence);
+      json_builder_set_member_name(b, "bbox");
+      json_builder_begin_array(b);
+      json_builder_add_double_value(b, object->rect_params.left / std::max(1, branch.mux_width));
+      json_builder_add_double_value(b, object->rect_params.top / std::max(1, branch.mux_height));
+      json_builder_add_double_value(b, object->rect_params.width / std::max(1, branch.mux_width));
+      json_builder_add_double_value(b, object->rect_params.height / std::max(1, branch.mux_height));
+      json_builder_end_array(b);
+      json_builder_end_object(b);
+      object_count++;
+    }
+    json_builder_end_array(b);
+    json_builder_set_member_name(b, "zones");
+    json_builder_begin_array(b);
+    auto zones = branch.zones.find(source_id);
+    if (zones != branch.zones.end()) {
+      for (const auto& zone : zones->second) {
+        json_builder_begin_object(b);
+        json_builder_set_member_name(b, "id");
+        json_builder_add_string_value(b, zone.id.c_str());
+        json_builder_set_member_name(b, "name");
+        json_builder_add_string_value(b, zone.name.c_str());
+        json_builder_set_member_name(b, "polygon");
+        json_builder_begin_array(b);
+        for (const auto& point : zone.polygon) {
+          json_builder_begin_object(b);
+          json_builder_set_member_name(b, "x");
+          json_builder_add_double_value(b, point.x);
+          json_builder_set_member_name(b, "y");
+          json_builder_add_double_value(b, point.y);
+          json_builder_end_object(b);
+        }
+        json_builder_end_array(b);
+        json_builder_end_object(b);
+      }
+    }
+    json_builder_end_array(b);
+    json_builder_end_object(b);
+    json_builder_end_object(b);
+    emit_json(b);
+  }
+}
+
 // branch_zone_probe evaluates this Workflow's zones against the batch's
 // detections. It runs on the tracker's src pad, so object_id is a stable track
 // rather than a per-frame detection index.
@@ -2343,10 +2448,14 @@ GstPadProbeReturn secondary_output_probe(GstPad*, GstPadProbeInfo* info, gpointe
 GstPadProbeReturn branch_zone_probe(GstPad*, GstPadProbeInfo* info, gpointer user_data) {
   auto& branch = *static_cast<WorkflowBranch*>(user_data);
   if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER)) return GST_PAD_PROBE_OK;
-  if (branch.zones.empty()) return GST_PAD_PROBE_OK;
   GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
   NvDsBatchMeta* batch = gst_buffer_get_nvds_batch_meta(buffer);
   if (!batch) return GST_PAD_PROBE_OK;
+
+  for (NvDsMetaList* frames = batch->frame_meta_list; frames; frames = frames->next) {
+    emit_preview_overlays(branch, static_cast<NvDsFrameMeta*>(frames->data));
+  }
+  if (branch.zones.empty()) return GST_PAD_PROBE_OK;
 
   for (NvDsMetaList* frames = batch->frame_meta_list; frames; frames = frames->next) {
     auto* frame = static_cast<NvDsFrameMeta*>(frames->data);
@@ -3533,6 +3642,10 @@ void handle_remove_camera(Manager& manager, JsonObject* obj) {
     const std::string session_id = preview->second->session_id;
     teardown_preview(manager, *preview->second);
     preview = manager.previews.erase(preview);
+    {
+      std::lock_guard<std::mutex> lock(manager.preview_mutex);
+      manager.overlay_subscriptions.erase(session_id);
+    }
     emit_preview_state(session_id, "closed", "camera removed");
   }
   // Then the snapshot ring, preview transcode, decode and evidence — the first
@@ -3561,6 +3674,10 @@ void stop_preview_session(Manager& manager, const std::string& session_id,
   const std::string camera_key = it->second->camera_key;
   teardown_preview(manager, *it->second);
   manager.previews.erase(it);
+  {
+    std::lock_guard<std::mutex> lock(manager.preview_mutex);
+    manager.overlay_subscriptions.erase(session_id);
+  }
   emit_preview_state(session_id, "closed", reason);
 
   // The last viewer of an H.265 camera should hand back its encoder and — if no
@@ -3578,6 +3695,10 @@ void handle_start_preview(Manager& manager, JsonObject* obj) {
       json_object_has_member(obj, "session_id") ? json_object_get_string_member(obj, "session_id") : "";
   const std::string camera_key =
       json_object_has_member(obj, "camera_key") ? json_object_get_string_member(obj, "camera_key") : "";
+  const std::string preview_mode =
+      json_object_has_member(obj, "preview_mode") ? json_object_get_string_member(obj, "preview_mode") : "raw";
+  const std::string deployment_id =
+      json_object_has_member(obj, "deployment_id") ? json_object_get_string_member(obj, "deployment_id") : "";
   if (session_id.empty() || camera_key.empty()) {
     log_line("", "start_preview rejected: session_id and camera_key are required");
     return;
@@ -3592,15 +3713,35 @@ void handle_start_preview(Manager& manager, JsonObject* obj) {
     emit_preview_state(session_id, "failed", "camera is not configured on this Edge");
     return;
   }
+  if (preview_mode != "raw" && preview_mode != "ai") {
+    emit_preview_state(session_id, "failed", "unsupported preview mode");
+    return;
+  }
+  if (preview_mode == "ai") {
+    auto branch = manager.branches.find(deployment_id);
+    if (deployment_id.empty() || branch == manager.branches.end() ||
+        (!branch->second.camera_keys.empty() &&
+         std::none_of(branch->second.camera_keys.begin(), branch->second.camera_keys.end(),
+                      [&](const auto& item) { return item.second == camera_key; }))) {
+      emit_preview_state(session_id, "failed", "AI preview Workflow is not running for this camera");
+      return;
+    }
+  }
 
   auto session = std::make_unique<PreviewSession>();
   session->session_id = session_id;
   session->camera_key = camera_key;
+  session->mode = preview_mode;
+  session->deployment_id = deployment_id;
   if (!build_preview_session(manager, *source->second, *session)) {
     // build_preview_session has already reported why and cleaned up.
     return;
   }
   manager.previews[session_id] = std::move(session);
+  if (preview_mode == "ai") {
+    std::lock_guard<std::mutex> lock(manager.preview_mutex);
+    manager.overlay_subscriptions[session_id] = OverlaySubscription{camera_key, deployment_id, 0};
+  }
 }
 
 void handle_preview_answer(Manager& manager, JsonObject* obj) {

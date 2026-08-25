@@ -12,6 +12,7 @@ import KeyIcon from '@mui/icons-material/Key';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import MemoryIcon from '@mui/icons-material/Memory';
 import VideocamIcon from '@mui/icons-material/Videocam';
+import MoreVertIcon from '@mui/icons-material/MoreVert';
 import { aiFetch } from '@/lib/aiAuth';
 import { workflowApi, type EdgeCamera } from '@/lib/workflowApi';
 import { CenteredSpinner } from '@/components/CenteredSpinner';
@@ -68,6 +69,14 @@ export default function EdgeTab({ projectKey, visible }: { projectKey: string; v
   const [deviceType, setDeviceType] = useState('computer_runtime');
   const [saving, setSaving] = useState(false);
   const [issuedToken, setIssuedToken] = useState('');
+  const [propertiesEdge, setPropertiesEdge] = useState<EdgeDevice | null>(null);
+  const [serverUrl, setServerUrl] = useState('/api/ai');
+
+  useEffect(() => {
+    setServerUrl(`${window.location.origin}/api/ai`);
+  }, []);
+
+  const copyValue = (value: string) => navigator.clipboard.writeText(value);
 
   const fetchEdges = useCallback(async () => {
     try {
@@ -197,7 +206,17 @@ export default function EdgeTab({ projectKey, visible }: { projectKey: string; v
                           <Typography variant="caption" color="text.secondary">{edge.edge_key}</Typography>
                         </Box>
                       </Stack>
-                      <Chip size="small" label={online ? 'Online' : edge.status || 'Offline'} color={online ? 'success' : 'default'} />
+                      <Stack direction="row" spacing={0.25} alignItems="center">
+                        <Chip size="small" label={online ? 'Online' : edge.status || 'Offline'} color={online ? 'success' : 'default'} />
+                        <IconButton
+                          size="small"
+                          title="Edge properties"
+                          aria-label={`Properties for ${edge.name}`}
+                          onClick={() => setPropertiesEdge(edge)}
+                        >
+                          <MoreVertIcon fontSize="small" />
+                        </IconButton>
+                      </Stack>
                     </Stack>
                     <Stack direction="row" spacing={0.75} sx={{ mt: 2, mb: 1 }}>
                       <Chip size="small" variant="outlined" label={edge.device_type || 'computer_runtime'} />
@@ -302,6 +321,65 @@ export default function EdgeTab({ projectKey, visible }: { projectKey: string; v
           <Button variant="contained" onClick={createEdge} disabled={saving || !edgeKey.trim() || !name.trim()}>
             Register
           </Button>
+        </DialogActions>
+      </Dialog>
+      <Dialog open={Boolean(propertiesEdge)} onClose={() => setPropertiesEdge(null)} maxWidth="sm" fullWidth>
+        <DialogTitle>Edge Properties</DialogTitle>
+        <DialogContent sx={{ pt: '12px !important' }}>
+          {propertiesEdge && (
+            <Stack spacing={2}>
+              {[
+                ['Server URL', serverUrl],
+                ['Project Key', projectKey],
+                ['Edge Name', propertiesEdge.name],
+                ['Edge Key', propertiesEdge.edge_key],
+              ].map(([label, value]) => (
+                <Stack key={label} direction="row" spacing={1} alignItems="center">
+                  <TextField
+                    label={label}
+                    value={value}
+                    fullWidth
+                    size="small"
+                    slotProps={{ input: { readOnly: true } }}
+                    sx={{ '& input': { fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace' } }}
+                  />
+                  <IconButton title={`Copy ${label}`} aria-label={`Copy ${label}`} onClick={() => copyValue(value)}>
+                    <ContentCopyIcon fontSize="small" />
+                  </IconButton>
+                </Stack>
+              ))}
+              <TextField
+                label="API Token"
+                value="**************"
+                fullWidth
+                size="small"
+                helperText="Tokens are write-only and cannot be displayed again. Rotate it to issue a new token."
+                slotProps={{ input: { readOnly: true } }}
+              />
+              <TextField
+                label="Heartbeat Interval"
+                value="30 seconds"
+                fullWidth
+                size="small"
+                slotProps={{ input: { readOnly: true } }}
+              />
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button
+            color="warning"
+            startIcon={<RefreshIcon />}
+            onClick={() => {
+              if (!propertiesEdge) return;
+              const edge = propertiesEdge;
+              setPropertiesEdge(null);
+              void rotateToken(edge);
+            }}
+          >
+            Rotate Token
+          </Button>
+          <Button variant="contained" onClick={() => setPropertiesEdge(null)}>Close</Button>
         </DialogActions>
       </Dialog>
       <Dialog open={Boolean(issuedToken)} onClose={() => setIssuedToken('')} maxWidth="sm" fullWidth>

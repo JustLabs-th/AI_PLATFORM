@@ -17,7 +17,7 @@ Copy-Item .env.example .env.local
 
 Set `NEXT_PUBLIC_AI_API_BASE_URL` to the browser-facing gateway prefix. Local development through
 the supplied proxy uses `http://localhost:8080/api/ai`; the current internal production gateway is
-`https://192.168.89.15/api/ai`.
+`https://ai.dxfa.srt/api/ai`.
 
 ## Develop
 

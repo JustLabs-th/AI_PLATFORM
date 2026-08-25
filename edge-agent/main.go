@@ -9,7 +9,7 @@ import (
 	"syscall"
 )
 
-const version = "1.9.0"
+const version = "1.9.3"
 
 var gRuntimeManager *RuntimeManager
 var gPythonToolsDir string
@@ -84,6 +84,7 @@ func main() {
 	defer cancel()
 	gEvidenceManager = NewEvidenceManager(cfg, client)
 	go gEvidenceManager.Run(ctx)
+	go RunHeartbeatHealthCollector(ctx)
 
 	if gIngestManager != nil {
 		go gIngestManager.Run(ctx)

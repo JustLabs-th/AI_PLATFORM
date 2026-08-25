@@ -80,7 +80,13 @@ func (uc *UseCase) Heartbeat(ctx context.Context, tokenHash, ip string, payload 
 		cam, err := uc.repo.GetCameraByKey(ctx, e.ID, cs.CameraKey)
 		now := time.Now()
 		if err != nil {
-			// Camera doesn't exist, create it
+			// Camera status is supplementary health data. Do not reject an
+			// otherwise valid heartbeat when its camera lookup fails.
+			continue
+		}
+		if cam == nil {
+			// Repository not-found semantics are (nil, nil). Create the
+			// heartbeat-bound camera so it becomes selectable by Workflows.
 			newCam := &domain.Camera{
 				EdgeID:         e.ID,
 				CameraKey:      cs.CameraKey,
@@ -91,7 +97,7 @@ func (uc *UseCase) Heartbeat(ctx context.Context, tokenHash, ip string, payload 
 				LastVerifiedAt: &now,
 			}
 			_ = uc.repo.CreateCamera(ctx, newCam)
-		} else if cam != nil {
+		} else {
 			// Camera exists, update status, RTSP URL and last seen time
 			cam.Status = &cs.Status
 			if cs.Status == "connected" || cs.Status == "streaming" {

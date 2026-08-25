@@ -1,22 +1,32 @@
 @{
-    Registry  = "192.168.89.12:5000"
+    Registry  = "registry.dxfa.srt"
     Namespace = "sumitomorubber_thailand"
 
-    # Host running ai-service + frontend docker-compose.prod.yml.
+    # Host running ai-service.
     Platform = @{
-        Host      = "192.168.89.15"
-        User      = "deploy"
-        RemoteDir = "/opt/ai-platform"
-        ApiBaseUrl = "https://192.168.89.15/api/ai"
-        HealthUrl = "https://192.168.89.15/api/ai/health"
-        FrontendUrl = "https://192.168.89.15/"
+        Host      = "192.168.100.5"
+        User      = "jmadmin"
+        RemoteDir = "/home/jmadmin"
+        ApiBaseUrl = "https://ai.dxfa.srt/api/ai"
+        HealthUrl = "https://ai.dxfa.srt/api/ai/health"
     }
 
-    # GPU worker host.
-    Worker = @{
-        Host      = "192.168.89.14"
-        User      = "worker"
-        RemoteDir = "/opt/ai-worker"
+    Frontend = @{
+        Host       = "192.168.100.6"
+        User       = "jmadmin"
+        RemoteDir  = "/home/jmadmin/ai-frontend-cd"
+        FrontendUrl = "https://ai.dxfa.srt/"
     }
+
+    # GPU worker hosts. Worker-2 (192.168.100.26) is reserved for LLM workloads
+    # and must not be added here unless its role changes explicitly.
+    Workers = @(
+        @{
+            Name      = "worker-1"
+            Host      = "192.168.100.25"
+            User      = "worker"
+            RemoteDir = "/opt/ai-worker"
+        }
+    )
 
 }

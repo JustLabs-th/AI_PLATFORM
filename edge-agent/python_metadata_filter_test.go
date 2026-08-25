@@ -128,3 +128,24 @@ func TestPythonMetadataFilterCanImportEmbeddedTools(t *testing.T) {
 	}
 	filter.close()
 }
+
+func TestPythonMetadataFilterAcceptsLegacyRuntimeTypeImport(t *testing.T) {
+	python, err := exec.LookPath("python")
+	if err != nil {
+		t.Skip("python is not installed")
+	}
+	source := `from python_tools import EventLog, Evidence
+
+def main(event):
+    return EventLog(payload=event.to_dict(), evidence=Evidence(snapshot=True))
+`
+	filter, err := startPythonMetadataFilter(context.Background(), python, t.TempDir(), t.TempDir(), source)
+	if err != nil {
+		t.Fatalf("legacy runtime type import prevented startup: %v", err)
+	}
+	defer filter.close()
+	_, _, evidence, emit, err := filter.apply(json.RawMessage(`{"track_id":7}`), "default")
+	if err != nil || !emit || evidence == nil || !evidence.Snapshot {
+		t.Fatalf("legacy import did not emit evidence: emit=%v evidence=%+v err=%v", emit, evidence, err)
+	}
+}

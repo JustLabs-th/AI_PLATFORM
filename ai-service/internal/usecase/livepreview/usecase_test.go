@@ -3,6 +3,7 @@ package livepreview
 import (
 	"ai-service/internal/domain"
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -158,6 +159,20 @@ func TestCreate_RejectsDisabledCamera(t *testing.T) {
 	_, err := uc.Create(context.Background(), disabled, "project-1", "user-1")
 	if !errors.Is(err, ErrCameraDisabled) {
 		t.Fatalf("expected ErrCameraDisabled, got %v", err)
+	}
+}
+
+func TestCreateAIRequiresDeploymentAndPreservesSelection(t *testing.T) {
+	uc := newTestUseCase(newFakeHub(), time.Now())
+	if _, err := uc.CreateWithOptions(context.Background(), testCamera, "project-1", "user-1", CreateOptions{Mode: domain.LivePreviewModeAI}); !errors.Is(err, ErrBadSignal) {
+		t.Fatalf("expected missing AI deployment to be rejected, got %v", err)
+	}
+	session, err := uc.CreateWithOptions(context.Background(), testCamera, "project-1", "user-1", CreateOptions{Mode: domain.LivePreviewModeAI, DeploymentID: "deployment-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.Mode != domain.LivePreviewModeAI || session.DeploymentID != "deployment-1" {
+		t.Fatalf("AI preview selection was not preserved: %+v", session)
 	}
 }
 
@@ -373,5 +388,22 @@ func TestWebRTCSignalsValidateOwnershipKindAndDirection(t *testing.T) {
 	signals, _, err := uc.PollBrowserSignals(context.Background(), session.ID, "project-1", 0)
 	if err != nil || len(signals) != 1 || signals[0].Kind != domain.LiveSignalOffer {
 		t.Fatalf("unexpected browser signals: %v err=%v", signals, err)
+	}
+}
+
+func TestEdgeCanRelayBoundedOverlayMetadata(t *testing.T) {
+	h := newFakeHub()
+	uc := newTestUseCase(h, time.Now())
+	session, err := uc.Create(context.Background(), testCamera, "project-1", "user-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := json.RawMessage(`{"deployment_id":"deployment-1","objects":[]}`)
+	if err := uc.PushEdgeSignal(context.Background(), session.ID, "edge-1", domain.LiveSignal{Kind: domain.LiveSignalOverlay, Metadata: metadata}); err != nil {
+		t.Fatal(err)
+	}
+	signals, _, err := uc.PollBrowserSignals(context.Background(), session.ID, "project-1", 0)
+	if err != nil || len(signals) != 1 || string(signals[0].Metadata) != string(metadata) {
+		t.Fatalf("unexpected overlay relay: %v err=%v", signals, err)
 	}
 }

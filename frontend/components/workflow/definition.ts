@@ -275,7 +275,14 @@ export const parseWorkflowDefinition = (
         };
       }),
       code_blocks: codeBlocks,
-      runtime: parsed.runtime && typeof parsed.runtime === 'object'
+      runtime: normalizedNodes.some((node) => node.data?.toolType === 'camera')
+        && normalizedNodes.some((node) => node.data?.toolType === 'model')
+        ? {
+          backend: 'deepstream',
+          python_version: String(parsed.runtime?.python_version || '3.12'),
+          packages: [],
+        }
+        : parsed.runtime && typeof parsed.runtime === 'object'
         ? {
           backend: parsed.runtime.backend === 'deepstream' ? 'deepstream' : 'python',
           python_version: String(parsed.runtime.python_version || '3.12'),
