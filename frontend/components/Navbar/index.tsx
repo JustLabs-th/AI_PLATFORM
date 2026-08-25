@@ -121,7 +121,7 @@ const ResponsiveAppBar: React.FC<ResponsiveAppBarProps> = ({
     markLoggingOut();
     const refreshToken = localStorage.getItem("userRefreshToken");
     if (refreshToken) {
-      fetch(`${process.env.NEXT_PUBLIC_AI_API_BASE_URL || "https://192.168.89.15/api/ai"}/v1/auth/logout`, {
+      fetch(`${process.env.NEXT_PUBLIC_AI_API_BASE_URL || "https://ai.dxfa.srt/api/ai"}/v1/auth/logout`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ refresh_token: refreshToken }),

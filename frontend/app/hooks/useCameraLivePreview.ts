@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { cameraCaptureApi, CameraCaptureApiError, type LiveSessionStatus } from '@/lib/cameraCaptureApi';
+import { cameraCaptureApi, CameraCaptureApiError, type LiveOverlayMetadata, type LivePreviewOptions, type LiveSessionStatus } from '@/lib/cameraCaptureApi';
 
 const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
@@ -11,6 +11,7 @@ export function useCameraLivePreview(projectKey: string) {
   const [previewState, setPreviewState] = useState<CameraLivePreviewState>('idle');
   const [previewError, setPreviewError] = useState('');
   const [mediaStream, setMediaStream] = useState<MediaStream | null>(null);
+	const [overlay, setOverlay] = useState<LiveOverlayMetadata | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const peerRef = useRef<RTCPeerConnection | null>(null);
@@ -26,6 +27,7 @@ export function useCameraLivePreview(projectKey: string) {
       stream?.getTracks().forEach((track) => track.stop());
       return null;
     });
+	setOverlay(null);
   }, []);
 
   const cleanupSession = useCallback(async (next: CameraLivePreviewState) => {
@@ -108,12 +110,14 @@ export function useCameraLivePreview(projectKey: string) {
             : null;
           if (remoteDescriptionReady) await peer.addIceCandidate(candidate);
           else pendingICE.push(candidate);
+		} else if (signal.kind === 'overlay' && signal.metadata) {
+		  setOverlay(signal.metadata);
         }
       }
     }
   }, [cleanupSession, projectKey]);
 
-  const startLive = useCallback(async (cameraId: string) => {
+  const startLive = useCallback(async (cameraId: string, options: LivePreviewOptions = {}) => {
     if (!cameraId || activeRef.current) return;
     const generation = ++startGenerationRef.current;
     await cleanupSession('idle');
@@ -127,7 +131,7 @@ export function useCameraLivePreview(projectKey: string) {
       let session: Awaited<ReturnType<typeof cameraCaptureApi.createLiveSession>>;
       for (let attempt = 0; ; attempt += 1) {
         try {
-          session = await cameraCaptureApi.createLiveSession(projectKey, cameraId);
+          session = await cameraCaptureApi.createLiveSession(projectKey, cameraId, options);
           break;
         } catch (cause) {
           const closingPrevious = cause instanceof CameraCaptureApiError && cause.status === 409;
@@ -146,5 +150,5 @@ export function useCameraLivePreview(projectKey: string) {
     }
   }, [projectKey, runWebRTC, cleanupSession]);
 
-  return { previewState, previewError, mediaStream, startLive, stopLive };
+  return { previewState, previewError, mediaStream, overlay, startLive, stopLive };
 }

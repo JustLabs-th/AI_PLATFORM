@@ -11,6 +11,7 @@ import {
   DialogTitle,
   Paper,
   Stack,
+  TextField,
   Typography,
 } from '@mui/material';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
@@ -148,6 +149,36 @@ Create an Event Log every time a motortruck enters the configured zone.`;
       <Alert severity="info" sx={{ mb: 1.5 }}>
         Implement <code>main(event)</code>. Return an Event Log payload or <code>None</code>. The runtime calls it once for each DeepStream metadata event.
       </Alert>
+
+      <Paper variant="outlined" sx={{ p: 1.5, mb: 1.5 }}>
+        <Stack gap={1.25}>
+          <TextField
+            label="Describe the event logic"
+            placeholder="Example: Create an NG Event Log when chemical is detected inside the configured ROI. Include snapshot and object crop evidence."
+            value={notebook.quickSetupExtraLogic}
+            onChange={(event) => notebook.setQuickSetupExtraLogic(event.target.value)}
+            multiline
+            minRows={3}
+            inputProps={{ maxLength: 2000 }}
+            helperText={`${notebook.quickSetupExtraLogic.length}/2000 · The generator only uses this Workflow's existing metadata and capabilities.`}
+          />
+          <Stack direction={{ xs: 'column', sm: 'row' }} gap={1} alignItems={{ sm: 'center' }}>
+            <Button
+              variant="contained"
+              startIcon={<AutoAwesomeIcon />}
+              disabled={notebook.quickSetupGenerating || !notebook.quickSetupExtraLogic.trim()}
+              onClick={notebook.generateQuickSetupCodeNow}
+            >
+              {notebook.quickSetupGenerating ? 'Generating…' : 'Generate Logic'}
+            </Button>
+            <Typography variant="caption" color="text.secondary">
+              No packages are installed and generated code is validated before it reaches the editor.
+            </Typography>
+          </Stack>
+          {notebook.quickSetupError && <Alert severity="error">{notebook.quickSetupError}</Alert>}
+          {notebook.quickSetupExplanation && <Alert severity="success">{notebook.quickSetupExplanation}</Alert>}
+        </Stack>
+      </Paper>
 
       <Paper variant="outlined" sx={{ overflow: 'hidden', bgcolor: '#1a1b26' }}>
         <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ px: 1.5, py: 1, bgcolor: 'background.paper' }}>

@@ -71,6 +71,14 @@ jobs:
       PGPASSWORD: ci
     steps:
       - uses: actions/checkout@v4
+      - name: Install PostgreSQL client
+        # runner-images:ubuntu-latest ไม่มี psql ติดมา และ step รันเป็น root อยู่แล้ว
+        # ถ้าต้องใช้ sudo ต้องเป็น sudo -E เพราะ sudo ปกติจะตัด http_proxy ทิ้ง
+        run: |
+          SUDO=""
+          if [ "$(id -u)" -ne 0 ]; then SUDO="sudo -E"; fi
+          $SUDO apt-get update
+          $SUDO apt-get install -y --no-install-recommends postgresql-client
       - name: Apply migrations in lexical order
         run: |
           set -euo pipefail
@@ -99,7 +107,7 @@ jobs:
       - run: go build ./...
       - name: Build Linux ARM64 artifact
         run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o edge-agent-linux-arm64 .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v3
         with:
           name: edge-agent-linux-arm64
           path: edge-agent/edge-agent-linux-arm64

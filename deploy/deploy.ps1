@@ -2,7 +2,7 @@
 param(
     [ValidateSet("all", "ai-service", "frontend", "ai-worker", "edge-agent")]
     [string]$Component = "all",
-    [string]$Config = "$PSScriptRoot/config.psd1",
+    [string]$Config,
     [string]$Version,
     [switch]$Execute,
     [switch]$SkipBuild,
@@ -10,6 +10,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$Config = if ($Config) { $Config } else { Join-Path $PSScriptRoot "config.psd1" }
 $workspace = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
 if (-not (Test-Path -LiteralPath $Config)) {
@@ -126,21 +127,39 @@ function Deploy-PlatformService([string]$Service) {
     Invoke-Step -Title "deploy $Service" -File "ssh" -Arguments @($target, $remote) -Mutates
 }
 
-function Deploy-Worker {
-    $target = "$($settings.Worker.User)@$($settings.Worker.Host)"
-    Require-Setting $settings.Worker.Host "Worker.Host"
-    Require-Setting $settings.Worker.User "Worker.User"
-    Require-Setting $settings.Worker.RemoteDir "Worker.RemoteDir"
+function Deploy-FrontendService {
+    $target = "$($settings.Frontend.User)@$($settings.Frontend.Host)"
+    Require-Setting $settings.Frontend.Host "Frontend.Host"
+    Require-Setting $settings.Frontend.User "Frontend.User"
+    Require-Setting $settings.Frontend.RemoteDir "Frontend.RemoteDir"
 
-    Invoke-Step -Title "prepare worker directory" -File "ssh" -Arguments @(
-        $target, "mkdir -p '$($settings.Worker.RemoteDir)'"
-    ) -Mutates
-    Invoke-Step -Title "upload worker compose" -File "scp" -Arguments @(
-        (Join-Path $workspace "ai-worker/python-worker/docker-compose.yml"),
-        "${target}:$($settings.Worker.RemoteDir)/docker-compose.yml"
-    ) -Mutates
-    $remote = "cd '$($settings.Worker.RemoteDir)' && WORKER_IMAGE='$($images["ai-worker"])' docker compose pull python-worker && WORKER_IMAGE='$($images["ai-worker"])' docker compose up -d --no-deps python-worker"
-    Invoke-Step -Title "deploy ai-worker" -File "ssh" -Arguments @($target, $remote) -Mutates
+    $remote = "cd '$($settings.Frontend.RemoteDir)' && FRONTEND_IMAGE='$($images["frontend"])' docker compose pull frontend && FRONTEND_IMAGE='$($images["frontend"])' docker compose up -d frontend"
+    Invoke-Step -Title "deploy frontend" -File "ssh" -Arguments @($target, $remote) -Mutates
+}
+
+function Deploy-Worker {
+    $workers = if ($settings.Workers) { @($settings.Workers) } elseif ($settings.Worker) { @($settings.Worker) } else { @() }
+    if ($workers.Count -eq 0) {
+        throw "Missing deployment setting: Workers"
+    }
+
+    foreach ($worker in $workers) {
+        $name = if ($worker.Name) { [string]$worker.Name } else { [string]$worker.Host }
+        $target = "$($worker.User)@$($worker.Host)"
+        Require-Setting $worker.Host "Workers[$name].Host"
+        Require-Setting $worker.User "Workers[$name].User"
+        Require-Setting $worker.RemoteDir "Workers[$name].RemoteDir"
+
+        Invoke-Step -Title "prepare worker directory ($name)" -File "ssh" -Arguments @(
+            $target, "mkdir -p '$($worker.RemoteDir)'"
+        ) -Mutates
+        Invoke-Step -Title "upload worker compose ($name)" -File "scp" -Arguments @(
+            (Join-Path $workspace "ai-worker/python-worker/docker-compose.yml"),
+            "${target}:$($worker.RemoteDir)/docker-compose.yml"
+        ) -Mutates
+        $remote = "cd '$($worker.RemoteDir)' && WORKER_IMAGE='$($images["ai-worker"])' docker compose pull python-worker && WORKER_IMAGE='$($images["ai-worker"])' docker compose up -d --no-deps python-worker"
+        Invoke-Step -Title "deploy ai-worker ($name)" -File "ssh" -Arguments @($target, $remote) -Mutates
+    }
 }
 
 function Build-EdgeArtifact {
@@ -194,15 +213,15 @@ if ("frontend" -in $selected) {
     Require-Setting $settings.Platform.ApiBaseUrl "Platform.ApiBaseUrl"
     $apiBase = $settings.Platform.ApiBaseUrl
     Build-And-Push "frontend" "frontend" @("--build-arg", "NEXT_PUBLIC_AI_API_BASE_URL=$apiBase")
-    Deploy-PlatformService "frontend"
+    Deploy-FrontendService
 }
 
 if ($Execute) {
     if ("ai-service" -in $selected -and $settings.Platform.HealthUrl) {
         Invoke-Step -Title "AI Service health" -File "curl.exe" -Arguments @("-k", "-f", "-sS", $settings.Platform.HealthUrl)
     }
-    if ("frontend" -in $selected -and $settings.Platform.FrontendUrl) {
-        $target = "$($settings.Platform.User)@$($settings.Platform.Host)"
+    if ("frontend" -in $selected -and $settings.Frontend.FrontendUrl) {
+        $target = "$($settings.Frontend.User)@$($settings.Frontend.Host)"
         $healthCommand = 'for attempt in $(seq 1 30); do curl -f -sS -o /dev/null http://127.0.0.1:3001/index/ai-initiative && exit 0; sleep 1; done; exit 1'
         Invoke-Step -Title "frontend upstream health" -File "ssh" -Arguments @(
             $target, $healthCommand

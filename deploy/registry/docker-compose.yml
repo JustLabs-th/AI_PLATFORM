@@ -1,0 +1,17 @@
+services:
+  registry-tls:
+    image: nginx:alpine
+    container_name: registry-tls
+    restart: unless-stopped
+    ports:
+      - "443:443"
+    networks:
+      - registry
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./tls:/etc/nginx/tls:ro
+
+networks:
+  registry:
+    external: true
+    name: jmadmin_default

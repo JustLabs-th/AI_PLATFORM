@@ -30,6 +30,7 @@ import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
 interface EventHistoryTabProps {
   projectKey: string;
   visible?: boolean;
+  initialFilter?: { eventType?: string; cameraKey?: string; edgeKey?: string; requestId?: number };
 }
 
 function formatDateTime(iso: string): string {
@@ -147,7 +148,7 @@ const EventRow: React.FC<{ event: WorkflowEvent; projectKey: string }> = ({ even
   );
 };
 
-const EventHistoryTab: React.FC<EventHistoryTabProps> = ({ projectKey, visible }) => {
+const EventHistoryTab: React.FC<EventHistoryTabProps> = ({ projectKey, visible, initialFilter }) => {
   const { showAlert, dialog: alertDialogEl } = useAlertDialog();
 
   const [events, setEvents] = useState<WorkflowEvent[]>([]);
@@ -173,8 +174,8 @@ const EventHistoryTab: React.FC<EventHistoryTabProps> = ({ projectKey, visible }
         limit: nextRowsPerPage,
         offset: nextPage * nextRowsPerPage,
       });
-      setEvents(result.data);
-      setTotal(result.total);
+      setEvents(Array.isArray(result?.data) ? result.data : []);
+      setTotal(Number.isFinite(result?.total) ? result.total : 0);
     } catch (error: any) {
       console.error('Fetch events error:', error);
       await showAlert(error?.message || 'Failed to load Events.');
@@ -186,7 +187,7 @@ const EventHistoryTab: React.FC<EventHistoryTabProps> = ({ projectKey, visible }
   const fetchCatalog = async () => {
     try {
       const entries = await workflowApi.getEventCatalog(projectKey);
-      setCatalog(entries);
+      setCatalog(Array.isArray(entries) ? entries : []);
     } catch (error: any) {
       console.error('Fetch event catalog error:', error);
     }
@@ -195,8 +196,9 @@ const EventHistoryTab: React.FC<EventHistoryTabProps> = ({ projectKey, visible }
   const fetchEdgesAndCameras = async () => {
     try {
       const result = await workflowApi.listEdges(projectKey);
-      setEdges(result.map(({ edge_key, name }) => ({ edge_key, name })));
-      const keys = result.flatMap((edge) => edge.cameras || []).map((camera) => camera.camera_key);
+      const edgeRows = Array.isArray(result) ? result : [];
+      setEdges(edgeRows.map(({ edge_key, name }) => ({ edge_key, name })));
+      const keys = edgeRows.flatMap((edge) => edge.cameras || []).map((camera) => camera.camera_key);
       setCameraKeys(Array.from(new Set(keys)).sort());
     } catch (error) { console.error('Fetch Edges and cameras error:', error); }
   };
@@ -204,14 +206,17 @@ const EventHistoryTab: React.FC<EventHistoryTabProps> = ({ projectKey, visible }
   useEffect(() => {
     if (visible === false) return;
     setPage(0);
-    setEventType('');
-    setCameraKey('');
-    setEdgeKey('');
+    const initialEventType = initialFilter?.eventType || '';
+    const initialCameraKey = initialFilter?.cameraKey || '';
+    const initialEdgeKey = initialFilter?.edgeKey || '';
+    setEventType(initialEventType);
+    setCameraKey(initialCameraKey);
+    setEdgeKey(initialEdgeKey);
     fetchCatalog();
     fetchEdgesAndCameras();
-    fetchEvents(0, rowsPerPage, '', '', '');
+    fetchEvents(0, rowsPerPage, initialEventType, initialCameraKey, initialEdgeKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectKey, visible]);
+  }, [projectKey, visible, initialFilter?.requestId]);
 
   const handleChangePage = (_e: unknown, newPage: number) => {
     setPage(newPage);

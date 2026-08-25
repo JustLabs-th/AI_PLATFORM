@@ -160,7 +160,7 @@ func runWebRTCLiveSession(ctx context.Context, client *Client, cfg *Config, sess
 		reportLiveFailure(client, cfg, session.ID, "webrtc_failed", "shared ingest runtime is unavailable")
 		return
 	}
-	nativeSignals, err := gIngestManager.StartPreview(ctx, session.ID, session.CameraKey)
+	nativeSignals, err := gIngestManager.StartPreviewMode(ctx, session.ID, session.CameraKey, session.Mode, session.DeploymentID)
 	if err != nil {
 		reportLiveFailure(client, cfg, session.ID, "camera_unreachable", err.Error())
 		return
@@ -235,6 +235,8 @@ func runWebRTCLiveSession(ctx context.Context, client *Client, cfg *Config, sess
 				err = postLiveSignalWithRetry(ctx, client, cfg, session.ID, LiveSignalDTO{Kind: "offer", SDP: signal.SDP})
 			case "preview_ice":
 				err = postLiveSignalWithRetry(ctx, client, cfg, session.ID, LiveSignalDTO{Kind: "ice", Candidate: signal.Candidate, MLine: signal.MLine})
+			case "preview_overlay":
+				err = postLiveSignalWithRetry(ctx, client, cfg, session.ID, LiveSignalDTO{Kind: "overlay", Metadata: signal.Metadata})
 			case "preview_state":
 				switch signal.State {
 				case "streaming":

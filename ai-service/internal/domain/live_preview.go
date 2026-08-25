@@ -15,6 +15,8 @@ type LiveSession struct {
 	EdgeID        string
 	CameraID      string
 	CameraKey     string
+	Mode          string // raw | ai
+	DeploymentID  string // required for ai mode; selects one Workflow overlay
 	RequestedBy   string
 	Status        string
 	ErrorCode     *string
@@ -26,6 +28,9 @@ type LiveSession struct {
 }
 
 const (
+	LivePreviewModeRaw = "raw"
+	LivePreviewModeAI  = "ai"
+
 	LiveSessionStatusPending = "pending"
 	LiveSessionStatusActive  = "active"
 	LiveSessionStatusFailed  = "failed"

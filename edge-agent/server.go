@@ -329,7 +329,7 @@ input:focus,select:focus{border-color:#1A1A1A}
         <div class="form-grid">
           <div class="form-group span-2">
             <label for="cfgServer">Server URL</label>
-            <input id="cfgServer" type="text" placeholder="https://192.168.89.15/api/ai" autocomplete="url">
+            <input id="cfgServer" type="text" placeholder="https://ai.dxfa.srt/api/ai" autocomplete="url">
           </div>
           <div class="form-group">
             <label for="cfgInterval">Heartbeat Interval (seconds)</label>

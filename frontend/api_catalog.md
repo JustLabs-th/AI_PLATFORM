@@ -1,6 +1,6 @@
 # AI Service — API Reference
 
-**Base URL**: `https://192.168.89.15/api/ai`  
+**Base URL**: `https://ai.dxfa.srt/api/ai`
 **Auth**: `Authorization: Bearer <access_token>` (ยกเว้น route ที่ระบุว่า public)  
 **Content-Type**: `application/json` (ยกเว้น multipart route)
 

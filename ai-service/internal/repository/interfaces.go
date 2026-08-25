@@ -84,6 +84,15 @@ type EventRepository interface {
 	PurgeExpiredEvents(ctx context.Context) (int64, error)
 	UpsertEventEvidence(ctx context.Context, evidence *domain.EventEvidence) error
 	ListEventEvidence(ctx context.Context, eventID string) ([]domain.EventEvidence, error)
+	QueryEventAnalytics(ctx context.Context, projectID string, query domain.EventAnalyticsQuery) ([]domain.EventAnalyticsPoint, error)
+}
+
+type DashboardRepository interface {
+	CreateDashboard(ctx context.Context, dashboard *domain.ProjectDashboard) error
+	GetDashboard(ctx context.Context, projectID, id string) (*domain.ProjectDashboard, error)
+	ListDashboards(ctx context.Context, projectID string) ([]domain.ProjectDashboard, error)
+	UpdateDashboard(ctx context.Context, dashboard *domain.ProjectDashboard) error
+	DeleteDashboard(ctx context.Context, projectID, id string) error
 }
 
 // EdgeRepository handles edge nodes and cameras.

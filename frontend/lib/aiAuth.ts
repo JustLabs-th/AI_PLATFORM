@@ -22,7 +22,7 @@ interface AiTokens {
 
 const REFRESH_SKEW_MS = 30_000; // refresh a little early rather than right at the deadline
 export const AI_API_BASE =
-  process.env.NEXT_PUBLIC_AI_API_BASE_URL || "https://192.168.89.15/api/ai";
+  process.env.NEXT_PUBLIC_AI_API_BASE_URL || "https://ai.dxfa.srt/api/ai";
 
 /**
  * Persists a fresh login/refresh result. `userTokenExpires` is computed from

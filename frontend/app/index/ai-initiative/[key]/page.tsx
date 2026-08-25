@@ -13,6 +13,9 @@ import ModelVersionsTab from '../ModelVersionsTab';
 import EdgeTab from '../EdgeTab';
 import WorkflowTab from '../WorkflowTab';
 import EventHistoryTab from '../EventHistoryTab';
+import LiveAIMonitorTab from '../LiveAIMonitorTab';
+import ProjectPropertiesTab from '../ProjectPropertiesTab';
+import ProjectDashboardsTab from '../ProjectDashboardsTab';
 import { useAlertDialog } from '@/components/AlertDialog';
 import {
   Box,
@@ -38,6 +41,9 @@ import StorageIcon from '@mui/icons-material/Storage';
 import ModelTrainingIcon from '@mui/icons-material/ModelTraining';
 import MemoryIcon from '@mui/icons-material/Memory';
 import HistoryIcon from '@mui/icons-material/History';
+import SettingsIcon from '@mui/icons-material/Settings';
+import MonitorHeartIcon from '@mui/icons-material/MonitorHeart';
+import DashboardCustomizeOutlinedIcon from '@mui/icons-material/DashboardCustomizeOutlined';
 import { BrainCircuit, GitBranch, Tag } from 'lucide-react';
 
 interface Project {
@@ -87,6 +93,7 @@ const ProjectDetailPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState(0);
   const [activeModelTab, setActiveModelTab] = useState(0);
+  const [eventHistoryFilter, setEventHistoryFilter] = useState<{ eventType?: string; requestId: number }>({ requestId: 0 });
   const [labelingTarget, setLabelingTarget] = useState<{
     datasetId: string;
     datasetName: string;
@@ -239,6 +246,9 @@ const ProjectDetailPage: React.FC = () => {
               <Tab icon={<MemoryIcon sx={{ fontSize: 17 }} />} iconPosition="start" label="Edge" />
               <Tab icon={<GitBranch size={17} />} iconPosition="start" label="Automation" />
               <Tab icon={<HistoryIcon sx={{ fontSize: 17 }} />} iconPosition="start" label="Event History" />
+              <Tab icon={<DashboardCustomizeOutlinedIcon sx={{ fontSize: 17 }} />} iconPosition="start" label="Dashboards" />
+              <Tab icon={<MonitorHeartIcon sx={{ fontSize: 17 }} />} iconPosition="start" label="Live AI Monitor" />
+              <Tab icon={<SettingsIcon sx={{ fontSize: 17 }} />} iconPosition="start" label="Project Properties" />
             </Tabs>
 
           {/* Panels use the exact same unchanged components as the old
@@ -317,7 +327,21 @@ const ProjectDetailPage: React.FC = () => {
             <WorkflowTab key={projectKey} projectKey={projectKey} visible={activeTab === 4} />
           </Box>
           <Box sx={{ display: activeTab === 5 ? 'block' : 'none' }}>
-            <EventHistoryTab key={projectKey} projectKey={projectKey} visible={activeTab === 5} />
+            <EventHistoryTab key={projectKey} projectKey={projectKey} visible={activeTab === 5} initialFilter={eventHistoryFilter} />
+          </Box>
+          <Box sx={{ display: activeTab === 6 ? 'block' : 'none' }}>
+            <ProjectDashboardsTab key={projectKey} projectKey={projectKey} visible={activeTab === 6} onDrillDown={(filter) => { setEventHistoryFilter({ ...filter, requestId: Date.now() }); setActiveTab(5); }} />
+          </Box>
+          <Box sx={{ display: activeTab === 7 ? 'block' : 'none' }}>
+            <LiveAIMonitorTab key={projectKey} projectKey={projectKey} visible={activeTab === 7} />
+          </Box>
+          <Box sx={{ display: activeTab === 8 ? 'block' : 'none' }}>
+            <ProjectPropertiesTab
+              key={projectKey}
+              projectKey={projectKey}
+              projectName={project.name}
+              onOpenEdgeTab={() => setActiveTab(3)}
+            />
           </Box>
         </>
       )}
