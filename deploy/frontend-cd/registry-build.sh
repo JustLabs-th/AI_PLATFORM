@@ -22,24 +22,13 @@ while IFS= read -r member; do
 done < <(tar -tzf "${archive}")
 tar -xzf "${archive}" -C "${work_dir}" --no-same-owner --no-same-permissions
 rm -f -- "${archive}"
-test -f "${work_dir}/frontend/Dockerfile"
+test -f "${work_dir}/frontend/Dockerfile.runtime"
 test -f "${work_dir}/frontend/package-lock.json"
-
-if [[ -r "${HOME}/.proxyrc" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  source "${HOME}/.proxyrc"
-  set +a
-fi
-: "${HTTP_PROXY:?HTTP_PROXY is required for the frontend dependency build}"
-HTTPS_PROXY="${HTTPS_PROXY:-${HTTP_PROXY}}"
-NO_PROXY="${NO_PROXY:-localhost,127.0.0.1,.dxfa.srt,192.168.100.0/24,192.168.89.0/24}"
+test -d "${work_dir}/frontend/node_modules"
+test -f "${work_dir}/frontend/.next/BUILD_ID"
 
 docker build \
-  --build-arg HTTP_PROXY \
-  --build-arg HTTPS_PROXY \
-  --build-arg NO_PROXY \
-  --build-arg NEXT_PUBLIC_AI_API_BASE_URL=https://ai.dxfa.srt/api/ai \
+  --file "${work_dir}/frontend/Dockerfile.runtime" \
   --label "org.opencontainers.image.revision=${image##*:}" \
   --tag "${image}" \
   "${work_dir}/frontend"

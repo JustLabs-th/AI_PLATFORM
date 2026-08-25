@@ -1,0 +1,10 @@
+*
+!package.json
+!package-lock.json
+!node_modules/**
+!.next/**
+!public/**
+!server.ts
+!lib/
+!lib/workerLogRelay.ts
+!next.config.js

@@ -18,6 +18,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build verified frontend runtime
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_AI_API_BASE_URL: https://ai.dxfa.srt/api/ai
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund
+          npm run build
+
       - name: Prepare deployment credentials
         shell: bash
         env:
@@ -40,7 +54,13 @@ jobs:
           set -euo pipefail
           {
             printf '%s\n' "$IMAGE"
-            tar -czf - frontend
+            tar -czf - \
+              frontend/Dockerfile.runtime \
+              frontend/Dockerfile.runtime.dockerignore \
+              frontend/package.json frontend/package-lock.json \
+              frontend/node_modules frontend/.next frontend/public \
+              frontend/server.ts frontend/lib/workerLogRelay.ts \
+              frontend/next.config.js
           } | ssh -i "$HOME/.ssh/registry-build" \
             -o BatchMode=yes -o IdentitiesOnly=yes \
             worker@192.168.100.25
