@@ -19,6 +19,7 @@ import AddIcon from '@mui/icons-material/Add';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
+import RefreshIcon from '@mui/icons-material/Refresh';
 import type { Node } from '@xyflow/react';
 import { getToolDefinition, isCameraType } from '@/components/workflow/tools';
 import { workflowApi, type WorkflowEdge } from '@/lib/workflowApi';
@@ -72,10 +73,7 @@ export default function NodeSetupPanel({
   const [edgesList, setEdgesList] = useState<WorkflowEdge[]>([]);
   const [edgeDetails, setEdgeDetails] = useState<Record<string, WorkflowEdge>>({});
   const [loadingEdgeIds, setLoadingEdgeIds] = useState<Set<string>>(new Set());
-
-  useEffect(() => {
-    workflowApi.listEdges(projectKey).then(setEdgesList).catch(() => setEdgesList([]));
-  }, [projectKey]);
+  const [refreshingCameras, setRefreshingCameras] = useState(false);
 
   const neededEdgeIds = useMemo(() => {
     const ids = new Set<string>();
@@ -88,30 +86,38 @@ export default function NodeSetupPanel({
     return ids;
   }, [toolSections]);
 
+  const refreshEdgeCameras = React.useCallback(async () => {
+    setRefreshingCameras(true);
+    setLoadingEdgeIds(new Set(neededEdgeIds));
+    try {
+      const edges = await workflowApi.listEdges(projectKey);
+      setEdgesList(edges);
+      const details = await Promise.all([...neededEdgeIds].map(async (edgeId) => {
+        const edge = edges.find((item) => item.id === edgeId);
+        if (!edge) return null;
+        try {
+          return [edgeId, await workflowApi.getEdge(projectKey, edge.edge_key)] as const;
+        } catch {
+          return null;
+        }
+      }));
+      setEdgeDetails((current) => ({
+        ...current,
+        ...Object.fromEntries(details.filter((entry): entry is readonly [string, WorkflowEdge] => entry !== null)),
+      }));
+    } catch {
+      // Preserve the last known list during a transient API failure.
+    } finally {
+      setLoadingEdgeIds(new Set());
+      setRefreshingCameras(false);
+    }
+  }, [neededEdgeIds, projectKey]);
+
   useEffect(() => {
-    const missing = [...neededEdgeIds].filter((id) => !edgeDetails[id] && !loadingEdgeIds.has(id));
-    if (missing.length === 0) return;
-    setLoadingEdgeIds((current) => new Set([...current, ...missing]));
-    missing.forEach((edgeId) => {
-      const edge = edgesList.find((item) => item.id === edgeId);
-      if (!edge) {
-        setLoadingEdgeIds((current) => {
-          const next = new Set(current);
-          next.delete(edgeId);
-          return next;
-        });
-        return;
-      }
-      workflowApi.getEdge(projectKey, edge.edge_key)
-        .then((detail) => setEdgeDetails((current) => ({ ...current, [edgeId]: detail })))
-        .catch(() => {})
-        .finally(() => setLoadingEdgeIds((current) => {
-          const next = new Set(current);
-          next.delete(edgeId);
-          return next;
-        }));
-    });
-  }, [neededEdgeIds, edgeDetails, loadingEdgeIds, edgesList, projectKey]);
+    void refreshEdgeCameras();
+    const timer = window.setInterval(() => void refreshEdgeCameras(), 15_000);
+    return () => window.clearInterval(timer);
+  }, [refreshEdgeCameras]);
 
   const [addMenuAnchor, setAddMenuAnchor] = useState<null | HTMLElement>(null);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
@@ -123,6 +129,16 @@ export default function NodeSetupPanel({
           Configure each node below. Nothing is required — leave any node unconfigured if this
           automation doesn&apos;t need it.
         </Typography>
+        <Button
+          size="small"
+          variant="text"
+          startIcon={<RefreshIcon />}
+          disabled={refreshingCameras}
+          onClick={() => void refreshEdgeCameras()}
+          sx={{ flexShrink: 0 }}
+        >
+          {refreshingCameras ? 'Refreshing...' : 'Refresh Cameras'}
+        </Button>
         <Button
           size="small"
           variant="outlined"

@@ -244,6 +244,7 @@ struct BranchInference {
   double iou{0.45};
   int max_objects{300};
   int num_classes{1};
+  std::vector<std::string> class_names;
 };
 
 struct WorkflowBranch;
@@ -300,6 +301,7 @@ struct Zone {
   std::string id;
   std::string name;
   std::vector<Point> polygon;
+  std::string trigger_mode{"entry"};
 };
 
 struct TrackState {
@@ -1971,6 +1973,14 @@ std::string write_infer_config(const WorkflowBranch& branch, BranchModel& model,
     // frame; this must never crop pose input to the pallet detection.
     out << "network-type=100\nprocess-mode=1\noutput-tensor-meta=1\n";
   } else {
+	const std::string labels_path = "/tmp/ai-edge-labels-" + branch.runtime_id + "-" +
+	                                std::to_string(model.gie_id) + ".txt";
+	if (!model.inference.class_names.empty()) {
+	  std::ofstream labels(labels_path, std::ios::trunc);
+	  for (const auto& name : model.inference.class_names) labels << name << "\n";
+	  if (!labels) return "";
+	  out << "labelfile-path=" << labels_path << "\n";
+	}
     out << "num-detected-classes=" << model.inference.num_classes << "\n"
         << "network-type=0\ncluster-mode=2\n"
         << "custom-lib-path=" << parser << "\n"
@@ -2140,7 +2150,7 @@ GstPadProbeReturn secondary_gate_probe(GstPad*, GstPadProbeInfo* info, gpointer 
 void emit_zone_event(const WorkflowBranch& branch, int source_id, const std::string& camera_key,
                      const Zone& zone, const NvDsObjectMeta* object,
                      double frame_width, double frame_height,
-                     const std::string& snapshot_path) {
+                     const std::string& snapshot_path, const char* transition) {
   JsonBuilder* b = json_builder_new();
   json_builder_begin_object(b);
   json_builder_set_member_name(b, "type");
@@ -2166,7 +2176,7 @@ void emit_zone_event(const WorkflowBranch& branch, int source_id, const std::str
   json_builder_set_member_name(b, "class_id");
   json_builder_add_int_value(b, object->class_id);
   json_builder_set_member_name(b, "class_name");
-  json_builder_add_string_value(b, branch.class_name.c_str());
+  json_builder_add_string_value(b, object->obj_label[0] ? object->obj_label : branch.class_name.c_str());
   json_builder_set_member_name(b, "confidence");
   json_builder_add_double_value(b, object->confidence);
   json_builder_set_member_name(b, "zone_id");
@@ -2174,9 +2184,9 @@ void emit_zone_event(const WorkflowBranch& branch, int source_id, const std::str
   json_builder_set_member_name(b, "zone_name");
   json_builder_add_string_value(b, zone.name.c_str());
   json_builder_set_member_name(b, "inside");
-  json_builder_add_boolean_value(b, TRUE);
+  json_builder_add_boolean_value(b, std::string(transition) == "entered");
   json_builder_set_member_name(b, "transition");
-  json_builder_add_string_value(b, "entered");
+  json_builder_add_string_value(b, transition);
   json_builder_set_member_name(b, "bbox");
   json_builder_begin_array(b);
   json_builder_add_double_value(b, object->rect_params.left / frame_width);
@@ -2480,7 +2490,10 @@ GstPadProbeReturn branch_zone_probe(GstPad*, GstPadProbeInfo* info, gpointer use
 
     for (NvDsMetaList* objects = frame->obj_meta_list; objects; objects = objects->next) {
       auto* object = static_cast<NvDsObjectMeta*>(objects->data);
-      if (object->class_id != 0 || object->object_id == UNTRACKED_OBJECT_ID) continue;
+      // Every class declared by the model contract reaches metadata logic.
+      // The previous class_id == 0 filter was a traffic-demo assumption and
+      // silently discarded all non-zero classes in custom models.
+      if (object->object_id == UNTRACKED_OBJECT_ID) continue;
       // Bottom-centre of the box: where the object meets the ground, which is
       // what a floor-plane zone is drawn against.
       const Point anchor{
@@ -2498,7 +2511,8 @@ GstPadProbeReturn branch_zone_probe(GstPad*, GstPadProbeInfo* info, gpointer use
         if (now_inside) {
           state.consecutive_inside++;
           state.consecutive_outside = 0;
-          if (state.armed && !state.inside && state.consecutive_inside >= min_frames) {
+          if (!state.inside && (state.armed || zone.trigger_mode == "occupancy") &&
+              state.consecutive_inside >= min_frames) {
             state.inside = true;
             state.armed = false;
             // Capture the frame that actually produced this detection, matched
@@ -2510,7 +2524,7 @@ GstPadProbeReturn branch_zone_probe(GstPad*, GstPadProbeInfo* info, gpointer use
               snapshot_path = write_snapshot_for_pts(*snapshot_source->second, frame->buf_pts);
             }
             emit_zone_event(branch, source_id, camera_key, zone, object,
-                            frame_width, frame_height, snapshot_path);
+                            frame_width, frame_height, snapshot_path, "entered");
             __atomic_add_fetch(&branch.events_emitted, 1, __ATOMIC_RELAXED);
           }
         } else if (now_outside) {
@@ -2519,6 +2533,9 @@ GstPadProbeReturn branch_zone_probe(GstPad*, GstPadProbeInfo* info, gpointer use
           if (state.inside) {
             const int exit_frames = std::max(min_frames, kMinimumExitFrames);
             if (state.consecutive_outside >= exit_frames) {
+              emit_zone_event(branch, source_id, camera_key, zone, object,
+                              frame_width, frame_height, "", "exited");
+              __atomic_add_fetch(&branch.events_emitted, 1, __ATOMIC_RELAXED);
               state.inside = false;
               state.armed = true;
             }
@@ -3187,7 +3204,28 @@ CameraSource* evidence_owner_for_message(Manager& manager, GstMessage* message) 
 // to a reported failure — the same gap Phase 6 exists to close for branches.
 void fail_evidence(Manager& manager, CameraSource& source, const std::string& reason) {
   log_line(source.spec.camera_key, "evidence recording failed: " + reason);
-  teardown_evidence(manager, source);
+  // Do not drive a failed splitmuxsink to NULL synchronously from the bus
+  // callback. Some muxer timestamp failures make that state change wait for
+  // finalisation forever, blocking the GLib main loop (stats, reconnects and
+  // every camera on this Edge). Cut the upstream leg immediately and leave
+  // the inert sink owned by the pipeline until process shutdown instead.
+  if (source.evidence_tee_pad) {
+    GstPad* queue_sink = gst_element_get_static_pad(source.evidence_queue, "sink");
+    gst_pad_unlink(source.evidence_tee_pad, queue_sink);
+    gst_object_unref(queue_sink);
+    if (source.tee) gst_element_release_request_pad(source.tee, source.evidence_tee_pad);
+    gst_object_unref(source.evidence_tee_pad);
+    source.evidence_tee_pad = nullptr;
+  }
+  if (source.evidence_queue) {
+    gst_element_set_state(source.evidence_queue, GST_STATE_NULL);
+    gst_bin_remove(GST_BIN(manager.pipeline), source.evidence_queue);
+    source.evidence_queue = nullptr;
+  }
+  // Empty prevents a reconcile from attempting another recorder during this
+  // process lifetime. Exact-frame JPEG snapshots remain available.
+  source.evidence_dir.clear();
+  log_line(source.spec.camera_key, "evidence recording disabled; inference remains active");
 }
 
 // fail_branch tears a broken Workflow down to nothing, releasing the decoders
@@ -3420,6 +3458,15 @@ void handle_add_branch(Manager& manager, JsonObject* obj) {
     if (json_object_has_member(inf, "iou")) cfg.iou = json_object_get_double_member(inf, "iou");
     if (json_object_has_member(inf, "max_objects")) cfg.max_objects = static_cast<int>(json_object_get_int_member(inf, "max_objects"));
     if (json_object_has_member(inf, "num_classes")) cfg.num_classes = static_cast<int>(json_object_get_int_member(inf, "num_classes"));
+    if (json_object_has_member(inf, "class_names")) {
+      JsonArray* names = json_object_get_array_member(inf, "class_names");
+      cfg.class_names.clear();
+      for (guint i = 0; i < json_array_get_length(names); ++i) {
+        const char* name = json_array_get_string_element(names, i);
+        if (name && *name) cfg.class_names.emplace_back(name);
+      }
+      if (!cfg.class_names.empty()) cfg.num_classes = static_cast<int>(cfg.class_names.size());
+    }
   };
 
   if (json_object_has_member(obj, "models")) {
@@ -3505,6 +3552,7 @@ void handle_add_branch(Manager& manager, JsonObject* obj) {
         Zone zone;
         if (json_object_has_member(zone_json, "id")) zone.id = json_object_get_string_member(zone_json, "id");
         if (json_object_has_member(zone_json, "name")) zone.name = json_object_get_string_member(zone_json, "name");
+        if (json_object_has_member(zone_json, "trigger_mode")) zone.trigger_mode = json_object_get_string_member(zone_json, "trigger_mode");
         if (json_object_has_member(zone_json, "polygon")) {
           JsonArray* polygon = json_object_get_array_member(zone_json, "polygon");
           for (guint p = 0; p < json_array_get_length(polygon); ++p) {

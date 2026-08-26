@@ -40,13 +40,14 @@ type DeepStreamSource struct {
 }
 
 type DeepStreamInference struct {
-	ToolKey    string  `json:"tool_key"`
-	ModelPath  string  `json:"model_path"`
-	EnginePath string  `json:"engine_path"`
-	Precision  string  `json:"precision"`
-	Confidence float64 `json:"confidence"`
-	IoU        float64 `json:"iou"`
-	MaxObjects int     `json:"max_objects"`
+	ToolKey    string   `json:"tool_key"`
+	ModelPath  string   `json:"model_path"`
+	EnginePath string   `json:"engine_path"`
+	Precision  string   `json:"precision"`
+	Confidence float64  `json:"confidence"`
+	IoU        float64  `json:"iou"`
+	MaxObjects int      `json:"max_objects"`
+	ClassNames []string `json:"class_names,omitempty"`
 }
 
 type DeepStreamModel struct {
@@ -66,9 +67,10 @@ type DeepStreamTracker struct {
 }
 
 type DeepStreamZone struct {
-	ID      string      `json:"id"`
-	Name    string      `json:"name"`
-	Polygon [][]float64 `json:"polygon"`
+	ID          string      `json:"id"`
+	Name        string      `json:"name"`
+	Polygon     [][]float64 `json:"polygon"`
+	TriggerMode string      `json:"trigger_mode,omitempty"`
 }
 
 type DeepStreamEvent struct {
@@ -162,9 +164,13 @@ func compileDeepStreamManifest(definitionJSON []byte, deployment DeploymentDTO, 
 				return DeepStreamManifest{}, fmt.Errorf("DeepStream primary model %q requires tracking enabled", toolKey)
 			}
 		}
+		classNames := stringSliceValue(modelCfg["class_names"])
+		if task == "detect" && len(classNames) == 0 {
+			classNames = []string{"object"}
+		}
 		inference := DeepStreamInference{ToolKey: toolKey, ModelPath: modelPath,
 			EnginePath: strings.TrimSuffix(modelPath, filepath.Ext(modelPath)) + fmt.Sprintf(".batch%d.fp16.engine", len(sources)),
-			Precision:  "fp16", Confidence: floatValue(modelCfg["confidence"], .5), IoU: floatValue(modelCfg["iou"], .45), MaxObjects: intValue(modelCfg["max_det"], 300)}
+			Precision:  "fp16", Confidence: floatValue(modelCfg["confidence"], .5), IoU: floatValue(modelCfg["iou"], .45), MaxObjects: intValue(modelCfg["max_det"], 300), ClassNames: classNames}
 		model := DeepStreamModel{DeepStreamInference: inference, Task: task, Stage: stage,
 			OperateOn: stringValue(modelCfg["operate_on"]), TriggerModel: stringValue(modelCfg["trigger_model"]),
 			TriggerClasses: stringSliceValue(modelCfg["trigger_classes"]), ActivationMS: intValue(modelCfg["activation_ms"], 5000)}
@@ -193,7 +199,7 @@ func compileDeepStreamManifest(definitionJSON []byte, deployment DeploymentDTO, 
 		Inference:     primary,
 		Models:        models,
 		Tracker:       DeepStreamTracker{Enabled: true, MinTrackFrames: primaryMinTrackFrames, StaleTrackFrames: 90},
-		Event:         DeepStreamEvent{NodeID: stringValue(eventNode["id"]), ToolKey: nodeToolKey(eventData), EventType: eventType, SchemaVersion: intValue(eventCfg["schema_version"], 1), PersistenceMode: persistence, Classes: []string{"motortruck"}},
+		Event:         DeepStreamEvent{NodeID: stringValue(eventNode["id"]), ToolKey: nodeToolKey(eventData), EventType: eventType, SchemaVersion: intValue(eventCfg["schema_version"], 1), PersistenceMode: persistence, Classes: append([]string(nil), primary.ClassNames...)},
 		WebRTC:        DeepStreamWebRTC{Enabled: true, Codec: "h264", Width: 1280, Height: 720, FPS: 15, BitrateKbps: 2000},
 	}, nil
 }
@@ -237,7 +243,14 @@ func parseDeepStreamZones(value any) ([]DeepStreamZone, error) {
 		if id == "" {
 			id = fmt.Sprintf("zone-%d", i+1)
 		}
-		zones = append(zones, DeepStreamZone{ID: id, Name: name, Polygon: polygon})
+		triggerMode := stringValue(zone["trigger_mode"])
+		if triggerMode == "" {
+			triggerMode = "entry"
+		}
+		if triggerMode != "entry" && triggerMode != "occupancy" {
+			return nil, fmt.Errorf("DeepStream zone %d has invalid trigger_mode %q", i+1, triggerMode)
+		}
+		zones = append(zones, DeepStreamZone{ID: id, Name: name, Polygon: polygon, TriggerMode: triggerMode})
 	}
 	return zones, nil
 }

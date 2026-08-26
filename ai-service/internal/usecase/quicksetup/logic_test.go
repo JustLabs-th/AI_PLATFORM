@@ -3,8 +3,10 @@ package quicksetup
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -45,6 +47,41 @@ func TestGenerateLogicCodeOpenAICompatible(t *testing.T) {
 	}
 }
 
+func TestGenerateLogicCodeRetriesAfterValidationFailure(t *testing.T) {
+	attempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		var request chatRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		if attempts == 2 {
+			if len(request.Messages) != 4 || !strings.Contains(request.Messages[3].Content, "unsupported operation: while") {
+				t.Fatalf("retry did not include validator feedback: %+v", request.Messages)
+			}
+		}
+		code := "def main(event):\n    while True:\n        pass"
+		if attempts == 2 {
+			code = "def main(event):\n    if event.class_name != \"chemical\":\n        return None\n    return EventLog(payload=event.to_dict())"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{
+			"message": map[string]any{"role": "assistant", "content": fmt.Sprintf(`{"code":%q,"warnings":[]}`, code)},
+		}}})
+	}))
+	defer server.Close()
+
+	draft := json.RawMessage(`{"nodes":[{"id":"camera","type":"tool","data":{"toolType":"camera","nodeKey":"camera-1","config":{"camera_key":"cam1"}}}]}`)
+	uc := New(server.URL+"/v1", "qwen3.8-27b", 5*time.Second, "")
+	generated, err := uc.GenerateLogicCode(context.Background(), draft, PackageContext{}, "detect chemicals in ROI")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 || strings.Contains(generated.Code, "while") {
+		t.Fatalf("unexpected retry result attempts=%d code=%q", attempts, generated.Code)
+	}
+}
+
 func TestValidateMetadataLogicRejectsUnsafeCode(t *testing.T) {
 	unsafe := []string{
 		"import os\n\ndef main(event):\n    return None",
@@ -73,5 +110,36 @@ func TestMetadataLogicImportsFollowRuntimeLock(t *testing.T) {
 	installed := PackageContext{Installed: []LogicPackage{{Name: "opencv-python-headless", Version: "4.10.0"}}}
 	if reason := metadataLogicValidationError(thirdParty, allowedImportRoots(installed.Installed)); reason != "" {
 		t.Fatalf("installed package import rejected: %s", reason)
+	}
+}
+
+func TestLogicRequirementValidationRejectsConfidenceForClassCounts(t *testing.T) {
+	prompt := "จับ object ภายใน ROI: chemical >= 1 ส่ง 1 ไปยัง API และถ้าไม่มี case ให้ส่ง 0"
+	capabilities := []capabilityNode{
+		{NodeKey: "variables-1", ToolType: "variables"},
+		{NodeKey: "http-1", ToolType: "http"},
+	}
+	wrong := `def main(event):
+    if event.class_name == "chemical" and event.confidence >= 1.0:
+        return EventLog(payload={"value": 1})
+    return EventLog(payload={"value": 0})`
+	if reason := logicRequirementValidationError(prompt, wrong, capabilities); !strings.Contains(reason, "distinct objects") {
+		t.Fatalf("expected class-count semantic rejection, got %q", reason)
+	}
+
+	correctShape := `def main(event):
+    state_name = "tracks:" + event.camera_key
+    tracks = tools.variables.get("variables-1", state_name, {})
+    track_id = str(event.track_id)
+    if event.transition == "entered":
+        tracks[track_id] = event.class_name
+    elif event.transition == "exited":
+        tracks.pop(track_id, None)
+    tools.variables.set("variables-1", state_name, tracks)
+    value = 1 if len(tracks) >= 1 else 0
+    tools.http.post("http-1", "/", json={"value": value})
+    return None`
+	if reason := logicRequirementValidationError(prompt, correctShape, capabilities); reason != "" {
+		t.Fatalf("valid count/state shape rejected: %s", reason)
 	}
 }

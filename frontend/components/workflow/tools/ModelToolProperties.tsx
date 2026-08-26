@@ -74,6 +74,16 @@ export const ModelToolProperties: React.FC<ToolPropertyEditorProps> = ({
         <MenuItem value="secondary">Secondary — conditional inference</MenuItem>
       </TextField>
 
+      {task === 'detect' && (
+        <TextField
+          size="small"
+          label="Class Names (class ID order)"
+          value={Array.isArray(safeConfig.class_names) ? safeConfig.class_names.join(', ') : ''}
+          onChange={(event) => setField('class_names', event.target.value.split(',').map((value) => value.trim()).filter(Boolean))}
+          helperText="Required for custom models. Example: chemical, chemical-powder, powder"
+        />
+      )}
+
       <TextField
         select
         size="small"

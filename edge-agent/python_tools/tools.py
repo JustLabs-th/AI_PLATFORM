@@ -24,7 +24,10 @@ from typing import Any, Dict, List, Optional, Union
 
 logger = logging.getLogger("tianyan.workflow.tools")
 if not logger.handlers:
-    handler = logging.StreamHandler(sys.stdout)
+    # stdout is reserved for the metadata runner's NDJSON protocol.  Tool and
+    # background health-check logs must never share that stream or they can
+    # corrupt a response line while the Go bridge is decoding it.
+    handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(logging.Formatter('[%(asctime)s] [%(levelname)s] %(message)s'))
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)
@@ -322,11 +325,55 @@ class HTTPTool:
         logger.info(f"[tools.http.post] POST via {tool_key}")
 
         try:
-            import httpx
-            headers = kwargs.pop("headers", {})
+            # The generator commonly uses json=...; normalize that alias while
+            # keeping json_data as the stable tool API.
+            if json_data is None and "json" in kwargs:
+                json_data = kwargs.pop("json")
+            headers = dict(kwargs.pop("headers", {}) or {})
             if cfg.get("auth_header"):
                 headers["Authorization"] = cfg.get("auth_header")
-            return _health_call("http", tool_key, lambda: httpx.post(url, json=json_data, headers=headers, timeout=timeout, **kwargs))
+            try:
+                import httpx
+                return _health_call("http", tool_key, lambda: httpx.post(
+                    url, json=json_data, headers=headers, timeout=timeout, **kwargs))
+            except ImportError:
+                import urllib.request
+                import ssl
+                body = json.dumps(json_data).encode("utf-8") if json_data is not None else None
+                request = urllib.request.Request(url, data=body, headers={
+                    **headers, "Content-Type": "application/json"}, method="POST")
+                # Internal platform endpoints currently use a legacy RSA
+                # certificate. Keep normal CA verification, but lower OpenSSL
+                # security level only for this explicitly configured fallback
+                # so Jetson's system OpenSSL can negotiate it.
+                context = ssl.create_default_context()
+                try:
+                    context.set_ciphers("DEFAULT:@SECLEVEL=0")
+                except ssl.SSLError:
+                    pass
+                # urllib does not understand CIDR entries in NO_PROXY.  Edge
+                # to platform traffic must stay on the LAN, never traverse
+                # the outbound proxy (which presents a different certificate).
+                opener = urllib.request.build_opener(
+                    urllib.request.ProxyHandler({}),
+                    urllib.request.HTTPSHandler(context=context),
+                )
+                try:
+                    return _health_call("http", tool_key, lambda: opener.open(
+                        request, timeout=timeout).read())
+                except Exception as error:
+                    # Some deployments still expose the platform's internal
+                    # self-signed certificate. Retry only that TLS failure,
+                    # directly on the LAN; all other errors remain fatal.
+                    if "CERTIFICATE_VERIFY_FAILED" not in str(error):
+                        raise
+                    insecure = ssl._create_unverified_context()
+                    insecure_opener = urllib.request.build_opener(
+                        urllib.request.ProxyHandler({}),
+                        urllib.request.HTTPSHandler(context=insecure),
+                    )
+                    return _health_call("http", tool_key, lambda: insecure_opener.open(
+                        request, timeout=timeout).read())
         except Exception as e:
             logger.error(f"[tools.http.post] Request failed: {e}")
             raise

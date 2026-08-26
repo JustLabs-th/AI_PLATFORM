@@ -291,6 +291,38 @@ func TestInjectModelKeysIfUnset_EmptyMapIsNoop(t *testing.T) {
 	}
 }
 
+func TestInjectModelClassNamesFromArtifactMetadata(t *testing.T) {
+	def := modelNodeDefinition(`{"confidence": 0.5}`)
+	got, err := injectModelClassNames(def, map[string]*ModelDownloadInfo{
+		"model_1": {OutputMetadata: json.RawMessage(`{"class_names":["chemical","chemical-powder","powder"]}`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(got, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	cfg := parsed["nodes"].([]any)[0].(map[string]any)["data"].(map[string]any)["config"].(map[string]any)
+	names := cfg["class_names"].([]any)
+	if len(names) != 3 || names[2] != "powder" {
+		t.Fatalf("unexpected class names: %+v", names)
+	}
+}
+
+func TestInjectModelClassNamesPreservesAuthorOverride(t *testing.T) {
+	def := modelNodeDefinition(`{"class_names":["custom"]}`)
+	got, err := injectModelClassNames(def, map[string]*ModelDownloadInfo{
+		"model_1": {OutputMetadata: json.RawMessage(`{"class_names":["artifact"]}`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(def) {
+		t.Fatal("author class_names must win over artifact metadata")
+	}
+}
+
 func TestInjectEdgeCameraURLs_ResolvesLocalCameraWithoutPersistingItInWorkflow(t *testing.T) {
 	def := []byte(`{"nodes":[{"id":"camera-node","type":"tool","data":{"toolType":"camera","tool_key":"camera-1","config":{"connection_mode":"edge_camera","edge_id":"edge-1","camera_key":"cam1"}}}]}`)
 	got, err := injectEdgeCameraURLs(def, "edge-1", []CameraConfig{{Key: "cam1", RtspURL: "rtsp://user:pass@camera.local/stream"}})

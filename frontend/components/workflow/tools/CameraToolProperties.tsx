@@ -31,6 +31,7 @@ export interface CameraZone {
   color?: string;
   polygon: number[][]; // [[x1, y1], [x2, y2], ...]
   min_dwell_sec?: number;
+  trigger_mode?: 'entry' | 'occupancy';
 }
 
 const ZONE_COLORS = ['#ef4444', '#10b981', '#3b82f6', '#f59e0b', '#8b5cf6', '#ec4899'];
@@ -97,6 +98,7 @@ export const CameraToolProperties: React.FC<ToolPropertyEditorProps> = ({
         [0.1, 0.9],
       ],
       min_dwell_sec: 1.0,
+      trigger_mode: 'entry',
     };
     setField('zones', [...zones, newZone]);
   };
@@ -380,6 +382,17 @@ export const CameraToolProperties: React.FC<ToolPropertyEditorProps> = ({
                       inputProps={{ min: 0, max: 3600, step: 0.5 }}
                       sx={{ width: 110 }}
                     />
+                    <TextField
+                      select
+                      size="small"
+                      label="Trigger"
+                      value={zone.trigger_mode || 'entry'}
+                      onChange={(e) => updateZone(idx, { ...zone, trigger_mode: e.target.value as 'entry' | 'occupancy' })}
+                      sx={{ width: 150 }}
+                    >
+                      <MenuItem value="entry">Zone entry</MenuItem>
+                      <MenuItem value="occupancy">Present in ROI</MenuItem>
+                    </TextField>
                     <IconButton size="small" color="error" onClick={() => removeZone(idx)}>
                       <DeleteOutlineIcon fontSize="small" />
                     </IconButton>

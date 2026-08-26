@@ -458,6 +458,7 @@ func (s *DeploymentSupervisor) startDeployment(parentCtx context.Context, client
 		return
 	}
 	modelPaths := map[string]string{}
+	modelInfos := map[string]*ModelDownloadInfo{}
 	for _, nodeSpec := range modelNodeSpecs {
 		nodeKey := nodeSpec.NodeKey
 		report("deploying", "downloading model for "+nodeKey, "", nil)
@@ -478,12 +479,18 @@ func (s *DeploymentSupervisor) startDeployment(parentCtx context.Context, client
 		}
 		if path != "" {
 			modelPaths[nodeKey] = path
+			modelInfos[nodeKey] = modelInfo
 		}
 	}
 
 	definitionJSON, err := mergeConfigOverrides(version.DefinitionJSON, d.ConfigOverrides)
 	if err != nil {
 		fail("invalid_config_overrides", err.Error())
+		return
+	}
+	definitionJSON, err = injectModelClassNames(definitionJSON, modelInfos)
+	if err != nil {
+		fail("invalid_model_metadata", err.Error())
 		return
 	}
 	if backend == "deepstream" {

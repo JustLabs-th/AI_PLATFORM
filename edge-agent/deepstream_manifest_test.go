@@ -9,7 +9,7 @@ import (
 func deepStreamDefinition() []byte {
 	return []byte(`{"schema_version":1,"nodes":[
 		{"id":"camera-node","type":"tool","data":{"toolType":"camera","tool_key":"camera-1","config":{"camera_key":"cam1","rtsp_url":"rtsp://secret@camera/stream","zones":[{"id":"entrance","name":"Entrance","polygon":[[0.1,0.2],[0.9,0.2],[0.8,0.9]]}]}}},
-		{"id":"model-node","type":"tool","data":{"toolType":"model","tool_key":"model-1","config":{"track":true,"confidence":0.6,"iou":0.4,"max_det":100}}},
+		{"id":"model-node","type":"tool","data":{"toolType":"model","tool_key":"model-1","config":{"track":true,"confidence":0.6,"iou":0.4,"max_det":100,"class_names":["chemical","chemical-powder","powder"]}}},
 		{"id":"event-node","type":"tool","data":{"toolType":"event","tool_key":"event-1","config":{"event_type":"traffic.vehicle_entered_zone","schema_version":1,"persistence_mode":"full_payload"}}}
 	]}`)
 }
@@ -25,6 +25,9 @@ func TestCompileDeepStreamManifestProducesNonSecretContract(t *testing.T) {
 	}
 	if manifest.Inference.EnginePath != "/models/model-v1.batch1.fp16.engine" {
 		t.Fatalf("unexpected engine path %q", manifest.Inference.EnginePath)
+	}
+	if len(manifest.Inference.ClassNames) != 3 || manifest.Inference.ClassNames[2] != "powder" || len(manifest.Event.Classes) != 3 {
+		t.Fatalf("model class contract was lost: %+v", manifest.Inference.ClassNames)
 	}
 	encoded, err := json.Marshal(manifest)
 	if err != nil {

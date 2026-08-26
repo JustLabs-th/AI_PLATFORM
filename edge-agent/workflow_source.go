@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // wfDefinition/wfNode mirror ai-service's canonical graphDef shape
@@ -274,6 +275,57 @@ func injectModelKeysIfUnset(definitionJSON []byte, modelPaths map[string]string)
 		config["model_key"] = path
 	}
 	return json.Marshal(generic)
+}
+
+// injectModelClassNames copies the immutable class contract stored with each
+// model artifact into the runtime definition. An author-supplied class_names
+// list wins, which keeps legacy artifacts usable while new artifacts remain
+// self-describing.
+func injectModelClassNames(definitionJSON []byte, modelInfos map[string]*ModelDownloadInfo) ([]byte, error) {
+	if len(modelInfos) == 0 {
+		return definitionJSON, nil
+	}
+	var root map[string]any
+	if err := json.Unmarshal(definitionJSON, &root); err != nil {
+		return nil, fmt.Errorf("parse workflow definition: %w", err)
+	}
+	nodes, _ := root["nodes"].([]any)
+	changed := false
+	for _, raw := range nodes {
+		node, _ := raw.(map[string]any)
+		data, _ := node["data"].(map[string]any)
+		if graphNodeRuntimeType(node, data) != "model" {
+			continue
+		}
+		cfg, _ := data["config"].(map[string]any)
+		if len(stringSliceValue(cfg["class_names"])) > 0 {
+			continue
+		}
+		info := modelInfos[nodeToolKey(data)]
+		if info == nil || len(info.OutputMetadata) == 0 {
+			continue
+		}
+		var metadata struct {
+			ClassNames []string `json:"class_names"`
+		}
+		if err := json.Unmarshal(info.OutputMetadata, &metadata); err != nil || len(metadata.ClassNames) == 0 {
+			continue
+		}
+		items := make([]any, 0, len(metadata.ClassNames))
+		for _, name := range metadata.ClassNames {
+			if name = strings.TrimSpace(name); name != "" {
+				items = append(items, name)
+			}
+		}
+		if len(items) > 0 {
+			cfg["class_names"] = items
+			changed = true
+		}
+	}
+	if !changed {
+		return definitionJSON, nil
+	}
+	return json.Marshal(root)
 }
 
 // injectEdgeCameraURLs resolves camera_key bindings exclusively from this

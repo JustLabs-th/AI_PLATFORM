@@ -150,13 +150,14 @@ func (m *IngestManager) addPreviewCameras(cfg *Config, desired map[string]ingest
 // it. Either config_path (a ready-made nvinfer config) or engine_path plus the
 // thresholds the manager generates a config from.
 type ingestInferenceSpec struct {
-	ConfigPath string  `json:"config_path,omitempty"`
-	EnginePath string  `json:"engine_path,omitempty"`
-	ParserLib  string  `json:"parser_lib,omitempty"`
-	Confidence float64 `json:"confidence,omitempty"`
-	IoU        float64 `json:"iou,omitempty"`
-	MaxObjects int     `json:"max_objects,omitempty"`
-	NumClasses int     `json:"num_classes,omitempty"`
+	ConfigPath string   `json:"config_path,omitempty"`
+	EnginePath string   `json:"engine_path,omitempty"`
+	ParserLib  string   `json:"parser_lib,omitempty"`
+	Confidence float64  `json:"confidence,omitempty"`
+	IoU        float64  `json:"iou,omitempty"`
+	MaxObjects int      `json:"max_objects,omitempty"`
+	NumClasses int      `json:"num_classes,omitempty"`
+	ClassNames []string `json:"class_names,omitempty"`
 }
 
 type ingestModelSpec struct {
@@ -284,6 +285,8 @@ func branchInferenceSpec(branch EdgeWorkflowBranch) *ingestInferenceSpec {
 		Confidence: branch.Inference.Confidence,
 		IoU:        branch.Inference.IoU,
 		MaxObjects: branch.Inference.MaxObjects,
+		NumClasses: len(branch.Inference.ClassNames),
+		ClassNames: append([]string(nil), branch.Inference.ClassNames...),
 	}
 }
 
@@ -309,7 +312,8 @@ func branchModelSpecs(branch EdgeWorkflowBranch) []ingestModelSpec {
 		}
 		result = append(result, ingestModelSpec{ToolKey: model.ToolKey, Task: model.Task, Stage: model.Stage,
 			OperateOn: model.OperateOn, TriggerModel: model.TriggerModel, TriggerClasses: append([]string(nil), model.TriggerClasses...), ActivationMS: model.ActivationMS,
-			Inference: ingestInferenceSpec{EnginePath: engine, Confidence: model.Confidence, IoU: model.IoU, MaxObjects: model.MaxObjects}})
+			Inference: ingestInferenceSpec{EnginePath: engine, Confidence: model.Confidence, IoU: model.IoU, MaxObjects: model.MaxObjects,
+				NumClasses: len(model.ClassNames), ClassNames: append([]string(nil), model.ClassNames...)}})
 	}
 	return result
 }
@@ -334,7 +338,7 @@ func desiredIngestBranches(topology EdgeIngestTopology, bound map[string]ingestC
 		}
 		sort.Strings(keys)
 		sort.Slice(sources, func(i, j int) bool { return sources[i].SourceID < sources[j].SourceID })
-		className := "motortruck"
+		className := "object"
 		if len(branch.Event.Classes) > 0 && strings.TrimSpace(branch.Event.Classes[0]) != "" {
 			className = branch.Event.Classes[0]
 		}
@@ -399,8 +403,13 @@ type IngestBranchStatus struct {
 	// InferFPS is this Workflow's own inference rate. Compared against the
 	// camera's FPS it separates "this Workflow cannot keep up" from an ingest
 	// problem — the branch's leaky queue drops frames for that branch alone.
-	InferFPS float64             `json:"infer_fps,omitempty"`
-	Models   []IngestModelStatus `json:"models,omitempty"`
+	InferFPS    float64             `json:"infer_fps,omitempty"`
+	Models      []IngestModelStatus `json:"models,omitempty"`
+	Zones       int                 `json:"zones,omitempty"`
+	Tracked     int64               `json:"tracked,omitempty"`
+	Armed       int64               `json:"armed,omitempty"`
+	Inside      int64               `json:"inside,omitempty"`
+	EventsTotal int64               `json:"events_total,omitempty"`
 }
 
 type IngestModelStatus struct {
@@ -456,6 +465,11 @@ type ingestStatusLine struct {
 	Cameras        []string            `json:"cameras"`
 	InferFPS       float64             `json:"infer_fps"`
 	Models         []IngestModelStatus `json:"models"`
+	Zones          int                 `json:"zones"`
+	Tracked        int64               `json:"tracked"`
+	Armed          int64               `json:"armed"`
+	Inside         int64               `json:"inside"`
+	EventsTotal    int64               `json:"events_total"`
 	// Present only on type:"event" lines — the detection payload, forwarded
 	// to the deployment's sink verbatim so the v1 contract is preserved.
 	Payload json.RawMessage `json:"payload"`
@@ -936,6 +950,11 @@ func (m *IngestManager) applyStatus(line ingestStatusLine) {
 		}
 		branch.InferFPS = line.InferFPS
 		branch.Models = append([]IngestModelStatus(nil), line.Models...)
+		branch.Zones = line.Zones
+		branch.Tracked = line.Tracked
+		branch.Armed = line.Armed
+		branch.Inside = line.Inside
+		branch.EventsTotal = line.EventsTotal
 		if line.State != "" {
 			branch.State = line.State
 		}

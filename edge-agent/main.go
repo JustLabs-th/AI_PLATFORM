@@ -9,7 +9,7 @@ import (
 	"syscall"
 )
 
-const version = "1.9.3"
+const version = "1.9.4"
 
 var gRuntimeManager *RuntimeManager
 var gPythonToolsDir string
