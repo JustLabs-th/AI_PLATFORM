@@ -1,0 +1,11 @@
+FROM registry.dxfa.srt/sumitomorubber_thailand/ai-frontend:0f31240e2a1fff23fb975b8f181eca54f59826d5
+
+WORKDIR /app
+ENV NODE_ENV=production
+ENV NEXT_PUBLIC_HOST_SERVER_IP=0.0.0.0
+ENV NEXT_PUBLIC_HOST_SERVER_PORT=6789
+
+COPY .next ./.next
+
+EXPOSE 6789
+CMD ["npm", "start"]

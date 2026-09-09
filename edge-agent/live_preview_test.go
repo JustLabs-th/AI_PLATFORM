@@ -216,6 +216,7 @@ func TestLiveFFmpegArgs_ContainsExpectedFlags(t *testing.T) {
 func TestLookupCameraURL_AndCameraKeyKnown(t *testing.T) {
 	cfg := &Config{FileConfig: FileConfig{Cameras: []CameraConfig{
 		{Key: "cam1", RtspURL: "rtsp://cam1.local/stream"},
+		{Key: "gige1", SourceType: "gige_mvs", GigE: &GigECameraConfig{SerialNumber: "DA5231116"}},
 	}}}
 
 	if !cameraKeyKnown(cfg, "cam1") {
@@ -223,6 +224,15 @@ func TestLookupCameraURL_AndCameraKeyKnown(t *testing.T) {
 	}
 	if cameraKeyKnown(cfg, "cam2") {
 		t.Fatal("expected cam2 to be unknown")
+	}
+	if !cameraKeyKnown(cfg, "gige1") {
+		t.Fatal("expected configured GigE camera to be known without an RTSP URL")
+	}
+	if got := lookupCameraURL(cfg, "gige1"); got != "" {
+		t.Fatalf("GigE camera must not expose an RTSP URL, got %q", got)
+	}
+	if got := lookupCamera(cfg, "gige1"); got == nil || got.GigE == nil || got.GigE.SerialNumber != "DA5231116" {
+		t.Fatalf("unexpected GigE lookup result: %#v", got)
 	}
 	if got := lookupCameraURL(cfg, "cam1"); got != "rtsp://cam1.local/stream" {
 		t.Fatalf("unexpected URL: %q", got)

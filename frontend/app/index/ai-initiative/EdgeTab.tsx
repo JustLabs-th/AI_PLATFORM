@@ -3,12 +3,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent,
-  DialogTitle, Grid, IconButton, MenuItem, Stack, TextField, Typography,
+  DialogTitle, Grid, IconButton, Stack, TextField, Typography,
 } from '@mui/material';
-import AddIcon from '@mui/icons-material/Add';
-import DeleteIcon from '@mui/icons-material/Delete';
-import RefreshIcon from '@mui/icons-material/Refresh';
-import KeyIcon from '@mui/icons-material/Key';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import MemoryIcon from '@mui/icons-material/Memory';
 import VideocamIcon from '@mui/icons-material/Videocam';
@@ -50,25 +46,10 @@ const heartbeatMeta = (value: EdgeDevice['last_heartbeat_meta']): any => {
   }
 };
 
-const keyFromName = (value: string) =>
-  value
-    .trim()
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^\p{L}\p{N}]+/gu, '-')
-    .replace(/^-+|-+$/g, '');
-
 export default function EdgeTab({ projectKey, visible }: { projectKey: string; visible?: boolean }) {
-  const { showAlert, showConfirm, dialog: alertDialog } = useAlertDialog();
+  const { showAlert, dialog: alertDialog } = useAlertDialog();
   const [edges, setEdges] = useState<EdgeDevice[]>([]);
   const [loading, setLoading] = useState(true);
-  const [createOpen, setCreateOpen] = useState(false);
-  const [edgeKey, setEdgeKey] = useState('');
-  const [name, setName] = useState('');
-  const [deviceType, setDeviceType] = useState('computer_runtime');
-  const [saving, setSaving] = useState(false);
-  const [issuedToken, setIssuedToken] = useState('');
   const [propertiesEdge, setPropertiesEdge] = useState<EdgeDevice | null>(null);
   const [serverUrl, setServerUrl] = useState('/api/ai');
 
@@ -114,70 +95,21 @@ export default function EdgeTab({ projectKey, visible }: { projectKey: string; v
     return () => window.clearInterval(timer);
   }, [visible, fetchEdges]);
 
-  const openCreate = () => {
-    setEdgeKey('');
-    setName('');
-    setDeviceType('computer_runtime');
-    setCreateOpen(true);
-  };
-
-  const createEdge = async () => {
-    if (!edgeKey.trim() || !name.trim()) return;
-    setSaving(true);
-    try {
-      const res = await aiFetch(`/projects/${projectKey}/edges`, {
-        method: 'POST',
-        body: { edge_key: edgeKey.trim(), name: name.trim(), device_type: deviceType },
-      });
-      const body = await res.json();
-      if (!res.ok) throw new Error(body?.detail || body?.title || 'Failed to register edge');
-      setCreateOpen(false);
-      setIssuedToken(body?.data?.token || body?.token || '');
-      await fetchEdges();
-    } catch (error: any) {
-      await showAlert(error?.message || 'Failed to register edge.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const rotateToken = async (edge: EdgeDevice) => {
-    if (!(await showConfirm(`Rotate token for "${edge.name}"? The current token will stop working immediately.`))) return;
-    const res = await aiFetch(`/projects/${projectKey}/edges/${encodeURIComponent(edge.edge_key)}/rotate-token`, { method: 'POST' });
-    const body = await res.json();
-    if (!res.ok) {
-      await showAlert(body?.detail || body?.title || 'Failed to rotate token.');
-      return;
-    }
-    setIssuedToken(body?.data?.token || body?.token || '');
-  };
-
-  const deleteEdge = async (edge: EdgeDevice) => {
-    if (!(await showConfirm(`Delete "${edge.name}" and all of its cameras? This cannot be undone.`))) return;
-    const res = await aiFetch(`/projects/${projectKey}/edges/${encodeURIComponent(edge.edge_key)}`, { method: 'DELETE' });
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      await showAlert(body?.detail || body?.title || 'Failed to delete edge.');
-      return;
-    }
-    await fetchEdges();
-  };
-
   return (
     <Box>
       <Stack direction="row" justifyContent="space-between" alignItems="center" mb={2}>
         <Box>
           <Typography variant="h6" fontWeight={700}>Edge Devices</Typography>
           <Typography variant="body2" color="text.secondary">
-            Register and monitor devices connected to this project.
+            Monitor Edge devices assigned to this project by a system administrator.
           </Typography>
         </Box>
-        <Button variant="contained" startIcon={<AddIcon />} onClick={openCreate}>Register Edge</Button>
       </Stack>
       {loading ? <CenteredSpinner size={28} /> : edges.length === 0 ? (
         <Box sx={{ py: 10, textAlign: 'center', border: '1px dashed', borderColor: 'divider', borderRadius: 2 }}>
           <MemoryIcon sx={{ fontSize: 48, color: 'text.disabled', mb: 1 }} />
-          <Typography color="text.secondary">No edge devices registered yet.</Typography>
+          <Typography color="text.secondary">No Edge devices are assigned to this project.</Typography>
+          <Typography variant="caption" color="text.disabled">Contact a system administrator to assign one from Edge Registry.</Typography>
         </Box>
       ) : (
         <Grid container spacing={2}>
@@ -278,10 +210,6 @@ export default function EdgeTab({ projectKey, visible }: { projectKey: string; v
                         </Stack>
                       )}
                     </Box>
-                    <Stack direction="row" justifyContent="flex-end" spacing={0.5} mt={1}>
-                      <IconButton title="Rotate token" onClick={() => rotateToken(edge)}><RefreshIcon fontSize="small" /></IconButton>
-                      <IconButton title="Delete edge" color="error" onClick={() => deleteEdge(edge)}><DeleteIcon fontSize="small" /></IconButton>
-                    </Stack>
                   </CardContent>
                 </Card>
               </Grid>
@@ -289,40 +217,6 @@ export default function EdgeTab({ projectKey, visible }: { projectKey: string; v
           })}
         </Grid>
       )}
-      <Dialog open={createOpen} onClose={() => !saving && setCreateOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle>Register Edge Device</DialogTitle>
-        <DialogContent sx={{ pt: '12px !important' }}>
-          <Stack spacing={2}>
-            <TextField
-              label="Name"
-              value={name}
-              onChange={(event) => {
-                const nextName = event.target.value;
-                setName(nextName);
-                setEdgeKey(keyFromName(nextName));
-              }}
-              required
-            />
-            <TextField
-              label="Edge Key"
-              value={edgeKey}
-              required
-              helperText="Generated automatically from the edge name"
-              InputProps={{ readOnly: true }}
-            />
-            <TextField select label="Device Type" value={deviceType} onChange={(e) => setDeviceType(e.target.value)}>
-              <MenuItem value="computer_runtime">Computer Runtime (PC / Jetson / Raspberry Pi)</MenuItem>
-              <MenuItem value="mobile">Mobile (ONNX)</MenuItem>
-            </TextField>
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setCreateOpen(false)} disabled={saving}>Cancel</Button>
-          <Button variant="contained" onClick={createEdge} disabled={saving || !edgeKey.trim() || !name.trim()}>
-            Register
-          </Button>
-        </DialogActions>
-      </Dialog>
       <Dialog open={Boolean(propertiesEdge)} onClose={() => setPropertiesEdge(null)} maxWidth="sm" fullWidth>
         <DialogTitle>Edge Properties</DialogTitle>
         <DialogContent sx={{ pt: '12px !important' }}>
@@ -367,38 +261,7 @@ export default function EdgeTab({ projectKey, visible }: { projectKey: string; v
           )}
         </DialogContent>
         <DialogActions>
-          <Button
-            color="warning"
-            startIcon={<RefreshIcon />}
-            onClick={() => {
-              if (!propertiesEdge) return;
-              const edge = propertiesEdge;
-              setPropertiesEdge(null);
-              void rotateToken(edge);
-            }}
-          >
-            Rotate Token
-          </Button>
           <Button variant="contained" onClick={() => setPropertiesEdge(null)}>Close</Button>
-        </DialogActions>
-      </Dialog>
-      <Dialog open={Boolean(issuedToken)} onClose={() => setIssuedToken('')} maxWidth="sm" fullWidth>
-        <DialogTitle>Edge Token</DialogTitle>
-        <DialogContent>
-          <Typography variant="body2" color="warning.main" mb={2}>
-            This token is shown only once. Store it securely before closing.
-          </Typography>
-          <TextField value={issuedToken} fullWidth multiline InputProps={{ readOnly: true }} />
-          <Typography component="pre" sx={{ mt: 2, p: 1.5, bgcolor: 'action.hover', borderRadius: 1, fontSize: '0.72rem', whiteSpace: 'pre-wrap' }}>
-            {`sudo install -d -m 700 /var/lib/edge-agent
-printf '%s' '<TOKEN>' | sudo tee /var/lib/edge-agent/token >/dev/null
-sudo chmod 600 /var/lib/edge-agent/token
-sudo systemctl restart edge-agent`}
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button startIcon={<ContentCopyIcon />} onClick={() => navigator.clipboard.writeText(issuedToken)}>Copy Token</Button>
-          <Button variant="contained" startIcon={<KeyIcon />} onClick={() => setIssuedToken('')}>Done</Button>
         </DialogActions>
       </Dialog>
       {alertDialog}

@@ -60,7 +60,16 @@ desktop.ini
 
 # Local
 memory.md
+.tmp/
+.tmp-validation/
+**/.tmp/
+.claude/settings.local.json
 deploy/config.psd1
+# Session/working checkpoints — scratch notes; they capture live internal
+# topology, endpoints, PLC tag addresses and payloads. Never commit them.
+SESSION_CHECKPOINT_*.md
+*_CHECKPOINT_*.md
+CHECKPOINT_*.md
 artifacts/
 frontend/frontend-dev.stdout.log
 frontend/frontend-dev.stderr.log

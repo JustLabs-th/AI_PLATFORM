@@ -109,7 +109,11 @@ export default function WorkflowTab({ projectKey, visible }: { projectKey: strin
     () => {
       const order = ['camera', 'model', 'event', 'http', 'plc', 'mqtt', 'database', 'storage'];
       return tools
-        .filter((tool) => !['timer', 'variables', 'logs'].includes(tool.type.toLowerCase()))
+        // Variables is a lightweight in-memory state tool used by stateful
+        // Python logic (counts, debounce, per-track state). Keep utility
+        // timer/logs hidden from the node graph, but expose Variables so a
+        // generated workflow can declare its state dependency explicitly.
+        .filter((tool) => !['timer', 'logs'].includes(tool.type.toLowerCase()))
         .sort((left, right) => {
           const leftIndex = order.indexOf(left.type.toLowerCase());
           const rightIndex = order.indexOf(right.type.toLowerCase());

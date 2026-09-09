@@ -1,4 +1,4 @@
-# TIANYAN Industrial Vision & Edge AI Platform - Workspace Guide
+# SRT Vision Intelligence Platform (S-VIP) - Workspace Guide
 
 This is the workspace-level guide. It covers what is true across the whole platform and points to
 each subsystem's own guide for the details. Read the guide for the subsystem you are working in.
@@ -44,7 +44,8 @@ The platform is four separately deployable systems:
 These hold across the whole platform:
 
 1. Frontend, backend, worker, and Edge runtime are separate deployable systems.
-2. Projects own datasets, labels, models, Edges, Workflows, deployments, and Events.
+2. Projects own datasets, labels, models, Workflows, deployments, and Events. The system owns the
+   central Edge Registry; admins assign an Edge to at most one project at a time.
 3. Workflow drafts are editable; published Workflow versions are immutable.
 4. One Edge may run multiple Workflow deployments; one deployment targets exactly one Edge.
 5. Backend owns authorization, dependency resolution, versioning, and orchestration.

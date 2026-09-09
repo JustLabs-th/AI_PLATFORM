@@ -1519,7 +1519,7 @@ const runAutoLabel = async () => {
           <FatoryMapping />
         </Box>
         {/* ====== Help FAB Button ====== */}
-  <Tooltip title="TIANYAN documentation" placement="left" arrow>
+  <Tooltip title="S-VIP documentation" placement="left" arrow>
     <Fab
       onClick={() => setHelpOpen(true)}
       sx={{
@@ -1562,7 +1562,7 @@ const runAutoLabel = async () => {
       <DialogTitle>
         <Stack direction="row" justifyContent="space-between" alignItems="center">
           <Typography fontWeight={700} variant="h6">
-            TIANYAN Documentation
+            S-VIP Documentation
           </Typography>
           <IconButton onClick={() => setHelpOpen(false)} size="small">
             <X size={20} />

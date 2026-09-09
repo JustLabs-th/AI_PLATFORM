@@ -153,7 +153,7 @@ const About: React.FC = () => {
             fontWeight: 600,
           }}
         >
-          About Us
+          About S-VIP
         </Typography>
       </Box>
       {/* About Section - ใช้ width: 100% เพื่อให้ยืดเต็ม */}
@@ -199,25 +199,22 @@ const About: React.FC = () => {
                   fontSize: { xs: "1.5rem", sm: "2rem", md: "2.5rem" },
                 }}
               >
-                Sumitomorubber Thailand
+                S-VIP
               </Typography>
               <Typography variant="subtitle1" color="text.secondary">
-                Engineer DX-FA Digital transformation
+                SRT Vision Intelligence Platform · by piepie
               </Typography>
             </Box>
           </Box>
 
           <Typography variant="body1" paragraph sx={{ lineHeight: 1.7 }}>
-            We are a technology-driven company specializing in modern web
-            development solutions. Our team focuses on creating robust, scalable
-            applications using cutting-edge technologies and best practices to
-            deliver exceptional user experiences.
+            S-VIP is Sumitomo Rubber Thailand&apos;s internal platform for building,
+            deploying, and monitoring industrial computer-vision solutions.
           </Typography>
 
           <Typography variant="body1" sx={{ lineHeight: 1.7 }}>
-            With expertise in full-stack development, we help businesses
-            transform their digital presence through innovative solutions,
-            efficient database management, and performance optimization.
+            It connects datasets, model training, visual workflows, Edge devices,
+            and production monitoring in one operational workspace.
           </Typography>
         </CardContent>
       </Card>

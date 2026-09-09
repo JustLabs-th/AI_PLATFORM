@@ -62,7 +62,7 @@ func (uc *UseCase) Ingest(ctx context.Context, authenticatedEdge *domain.Edge, e
 	if err != nil {
 		return nil, err
 	}
-	if deployment == nil || deployment.EdgeID != authenticatedEdge.ID || deployment.ProjectID != authenticatedEdge.ProjectID {
+	if deployment == nil || deployment.EdgeID != authenticatedEdge.ID || deployment.ProjectID != authenticatedEdge.AssignedProjectID() {
 		return nil, ErrUnauthorized
 	}
 	if envelope.ProjectID != deployment.ProjectID || envelope.WorkflowVersionID != deployment.WorkflowVersionID {

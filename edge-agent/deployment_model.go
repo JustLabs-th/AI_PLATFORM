@@ -28,7 +28,22 @@ func validateModelArtifactContract(declaredTask string, info *ModelDownloadInfo)
 	if artifactTask != declaredTask {
 		return fmt.Errorf("workflow declares task %q but artifact provides %q", declaredTask, artifactTask)
 	}
-	if declaredTask != "pose" {
+	if declaredTask == "detect" {
+		// A model version trained before output_metadata existed legitimately
+		// has an empty blob. The control plane no longer blocks deploying such
+		// a workflow, so the Edge must not fail the whole deployment here
+		// either — events for that node fall back to numeric class ids. Only a
+		// metadata blob that is present but unparseable is a real contract
+		// break.
+		if len(info.OutputMetadata) == 0 || string(info.OutputMetadata) == "null" {
+			return nil
+		}
+		var metadata struct {
+			ClassNames []string `json:"class_names"`
+		}
+		if json.Unmarshal(info.OutputMetadata, &metadata) != nil {
+			return fmt.Errorf("detect artifact output_metadata is not valid JSON")
+		}
 		return nil
 	}
 	var metadata poseOutputMetadata

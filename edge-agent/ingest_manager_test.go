@@ -879,6 +879,61 @@ func TestWriteIngestOpsCarriesEvidenceFields(t *testing.T) {
 	}
 }
 
+func TestDesiredIngestCamerasBindsGigEWithoutRTSPOrEncodedEvidence(t *testing.T) {
+	gige := &GigECameraConfig{SerialNumber: "DA5231116", DeviceIP: "10.10.10.12", Model: "MV-CA050"}
+	cfg := &Config{FileConfig: FileConfig{Cameras: []CameraConfig{{Key: "line-camera", SourceType: "gige_mvs", GigE: gige}}},
+		EvidenceDir: "/var/lib/edge-agent/evidence", EvidenceMaxFiles: 90}
+	topology := testTopology(EdgeWorkflowBranch{Deployment: DeepStreamDeployment{DeploymentID: "dep-mvs"},
+		Sources: []DeepStreamSource{{SourceID: 2, CameraKey: "line-camera"}}})
+
+	desired, unbound := desiredIngestCameras(cfg, topology)
+	if len(unbound) != 0 {
+		t.Fatalf("GigE camera was reported unbound: %v", unbound)
+	}
+	binding := desired["line-camera"]
+	if binding.SourceKind != "gige_mvs" || binding.URI != "" || binding.GigE.SerialNumber != "DA5231116" || binding.SourceID != 0 {
+		t.Fatalf("unexpected GigE binding: %+v", binding)
+	}
+	if binding.EvidenceDir != "" || binding.EvidenceMaxFiles != 0 {
+		t.Fatalf("raw GigE source must not request encoded evidence: %+v", binding)
+	}
+
+	var output strings.Builder
+	if err := writeIngestOps(&output, []ingestCameraBinding{binding}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var op map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(output.String())), &op); err != nil {
+		t.Fatal(err)
+	}
+	if op["source_kind"] != "gige_mvs" || op["serial_number"] != "DA5231116" || op["device_ip"] != "10.10.10.12" {
+		t.Fatalf("native MVS identity missing from add_camera: %v", op)
+	}
+	if _, exists := op["uri"]; exists {
+		t.Fatalf("MVS add_camera must not serialize an empty RTSP URI: %v", op)
+	}
+}
+
+func TestDiffIngestCamerasReplacesChangedGigEIdentity(t *testing.T) {
+	old := map[string]ingestCameraBinding{"cam": {CameraKey: "cam", SourceKind: "gige_mvs", GigE: GigECameraConfig{SerialNumber: "old", DeviceIP: "10.0.0.1"}}}
+	next := map[string]ingestCameraBinding{"cam": {CameraKey: "cam", SourceKind: "gige_mvs", GigE: GigECameraConfig{SerialNumber: "new", DeviceIP: "10.0.0.2"}}}
+	adds, removes := diffIngestCameras(old, next)
+	if len(adds) != 1 || len(removes) != 1 || removes[0] != "cam" {
+		t.Fatalf("identity change must remove then add: adds=%v removes=%v", adds, removes)
+	}
+}
+
+func TestMVSCameraKeyUsesConfiguredCameraNodeIdentity(t *testing.T) {
+	cam := GigECameraConfig{SerialNumber: "DA5231116", DeviceIP: "10.10.10.2"}
+	cfg := &Config{FileConfig: FileConfig{Cameras: []CameraConfig{{Key: "ocr-line-1", SourceType: "gige_mvs", GigE: &cam}}}}
+	if got := mvsCameraKey(cfg, cam); got != "ocr-line-1" {
+		t.Fatalf("configured MVS key = %q", got)
+	}
+	if got := mvsCameraKey(cfg, GigECameraConfig{SerialNumber: "unsaved"}); got != "mvs:unsaved" {
+		t.Fatalf("unsaved MVS key = %q", got)
+	}
+}
+
 func TestBranchTokenChangesOnlyWithNativeContract(t *testing.T) {
 	spec := ingestBranchSpec{
 		Cameras:   []string{"cam1"},
@@ -912,7 +967,7 @@ func TestWaitForBranchRejectsStaleAttachedStatus(t *testing.T) {
 }
 
 func TestPreviewStatusRoutesOnlyToOwningSession(t *testing.T) {
-	wanted := make(chan ingestStatusLine, 1)
+	wanted := make(chan ingestStatusLine, 2)
 	other := make(chan ingestStatusLine, 1)
 	manager := &IngestManager{preview: map[string]chan ingestStatusLine{
 		"session-a": wanted,
@@ -926,6 +981,16 @@ func TestPreviewStatusRoutesOnlyToOwningSession(t *testing.T) {
 		}
 	default:
 		t.Fatal("preview offer was not routed")
+	}
+	metadata := json.RawMessage(`{"objects":[{"class_id":7}]}`)
+	manager.applyStatus(ingestStatusLine{Type: "preview_overlay", SessionID: "session-a", Metadata: metadata})
+	select {
+	case got := <-wanted:
+		if got.Type != "preview_overlay" || string(got.Metadata) != string(metadata) {
+			t.Fatalf("overlay = type %q metadata %s", got.Type, got.Metadata)
+		}
+	default:
+		t.Fatal("preview overlay was not routed")
 	}
 	select {
 	case <-other:

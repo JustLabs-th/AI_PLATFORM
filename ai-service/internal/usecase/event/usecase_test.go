@@ -135,7 +135,7 @@ func TestIngestAppliesPublishedPersistenceAndIsIdempotent(t *testing.T) {
 			uc.now = func() time.Time { return now }
 			envelope := validEnvelope(now)
 
-			result, err := uc.Ingest(context.Background(), &domain.Edge{ID: "edge-1", ProjectID: "project-1"}, envelope)
+			result, err := uc.Ingest(context.Background(), &domain.Edge{ID: "edge-1", ProjectID: edgeProjectID("project-1")}, envelope)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -150,7 +150,7 @@ func TestIngestAppliesPublishedPersistenceAndIsIdempotent(t *testing.T) {
 				t.Fatal("full_payload mode discarded payload")
 			}
 
-			result, err = uc.Ingest(context.Background(), &domain.Edge{ID: "edge-1", ProjectID: "project-1"}, envelope)
+			result, err = uc.Ingest(context.Background(), &domain.Edge{ID: "edge-1", ProjectID: edgeProjectID("project-1")}, envelope)
 			if err != nil || !result.Duplicate {
 				t.Fatalf("second delivery must be accepted as duplicate: result=%#v err=%v", result, err)
 			}
@@ -171,7 +171,7 @@ func TestIngestRejectsPayloadOutsidePublishedSchema(t *testing.T) {
 	envelope := validEnvelope(now)
 	envelope.Payload = json.RawMessage(`{"confidence":"high"}`)
 
-	if _, err := uc.Ingest(context.Background(), &domain.Edge{ID: "edge-1", ProjectID: "project-1"}, envelope); err == nil {
+	if _, err := uc.Ingest(context.Background(), &domain.Edge{ID: "edge-1", ProjectID: edgeProjectID("project-1")}, envelope); err == nil {
 		t.Fatal("expected payload type validation error")
 	}
 }
@@ -346,14 +346,14 @@ func TestPurgeExpired_RemovesOnlyPastRetentionWindow(t *testing.T) {
 	uc.now = func() time.Time { return now.Add(-31 * 24 * time.Hour) } // occurred 31 days ago
 	expired := validEnvelope(uc.now())
 	expired.EventID = "10000000-0000-4000-8000-000000000002"
-	if _, err := uc.Ingest(context.Background(), &domain.Edge{ID: "edge-1", ProjectID: "project-1"}, expired); err != nil {
+	if _, err := uc.Ingest(context.Background(), &domain.Edge{ID: "edge-1", ProjectID: edgeProjectID("project-1")}, expired); err != nil {
 		t.Fatalf("unexpected error ingesting expired event: %v", err)
 	}
 
 	uc.now = func() time.Time { return now.Add(-1 * time.Hour) } // occurred 1 hour ago, well within 30d retention
 	fresh := validEnvelope(uc.now())
 	fresh.EventID = "10000000-0000-4000-8000-000000000003"
-	if _, err := uc.Ingest(context.Background(), &domain.Edge{ID: "edge-1", ProjectID: "project-1"}, fresh); err != nil {
+	if _, err := uc.Ingest(context.Background(), &domain.Edge{ID: "edge-1", ProjectID: edgeProjectID("project-1")}, fresh); err != nil {
 		t.Fatalf("unexpected error ingesting fresh event: %v", err)
 	}
 
@@ -371,6 +371,8 @@ func TestPurgeExpired_RemovesOnlyPastRetentionWindow(t *testing.T) {
 		t.Fatal("fresh event should not have been purged")
 	}
 }
+
+func edgeProjectID(value string) *string { return &value }
 
 func TestDiscoverFields_ReturnsErrContractMissingForUnknownType(t *testing.T) {
 	repo := &fakeEventRepo{events: map[string]*domain.WorkflowEvent{}}

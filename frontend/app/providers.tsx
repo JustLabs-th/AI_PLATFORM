@@ -9,22 +9,33 @@ import { useRouter, usePathname } from "next/navigation";
 import CircularProgress from "@mui/material/CircularProgress";
 import { Box } from "@mui/material";
 
+import { pageRouterSafety } from "@/router";
+
 type ProvidersProps = {
   children: React.ReactNode;
 };
 
 // Function to check if user can access the route.
-// New AI Service API is a flat 2-tier model (is_system_admin true/false) —
-// the old 3-tier role (1=Superadmin/2=Admin/3=User) collapses here: Admin
-// (2) merges into plain User (3), which was already the most restrictive
-// tier (About-only) — the former dashboard route has been removed.
-// equivalent middle tier at all.
+// New AI Service API is a flat 2-tier model (is_system_admin true/false).
+// `pageRouterSafety` (router/index.tsx) is the single source of truth for
+// navigation: the sidebar shows every item whose `access` is not
+// "system_admin" to any authenticated user, so the route guard must allow
+// exactly those same routes — otherwise a visible menu item bounces the
+// user straight back to About.
+const alwaysPublicRoutes = ["/", "/login"];
+
+const nonAdminRoutePrefixes = pageRouterSafety
+  .filter((item) => item.access !== "system_admin" && item.path !== "#")
+  // strip query strings so "/index/training-ai?tab=factory" style paths match
+  .map((item) => item.path.split("?")[0]);
+
 const canAccessRoute = (pathname: string, isAdmin: boolean | null): boolean => {
-  const publicRoutes = ["/", "/login", "/index/about", "/index/document"];
-  if (publicRoutes.includes(pathname)) return true;
+  if (alwaysPublicRoutes.includes(pathname)) return true;
   if (isAdmin === null) return false;
   if (isAdmin) return true;
-  return pathname === "/index/about";
+  return nonAdminRoutePrefixes.some(
+    (prefix) => pathname === prefix || pathname.startsWith(prefix + "/"),
+  );
 };
 
 export const Providers: React.FC<ProvidersProps> = ({ children }) => {

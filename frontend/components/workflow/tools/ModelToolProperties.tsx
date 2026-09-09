@@ -28,6 +28,15 @@ export const ModelToolProperties: React.FC<ToolPropertyEditorProps> = ({
   const stage = String(safeConfig.stage || 'primary');
   const task = String(safeConfig.task || 'detect');
   const compatibleModels = projectModels.filter((model) => (model.task_type || 'detect') === task);
+  const selectedModel = safeConfig.model_key
+    ? compatibleModels.find((model) => model.id === safeConfig.model_key)
+    : compatibleModels.reduce<ProjectModelVersion | undefined>(
+      (latest, model) => !latest || model.version_num > latest.version_num ? model : latest,
+      undefined,
+    );
+  const modelClassNames = Array.isArray(selectedModel?.output_metadata?.class_names)
+    ? selectedModel.output_metadata.class_names.filter((name): name is string => typeof name === 'string' && Boolean(name.trim()))
+    : [];
   const primaryModels = (workflowNodes || []).filter((node) => {
     const data = node?.data || {};
     const key = String(data.nodeKey || data.tool_key || node.id || '');
@@ -65,7 +74,7 @@ export const ModelToolProperties: React.FC<ToolPropertyEditorProps> = ({
         onChange={(event) => {
           const nextStage = event.target.value;
           patchConfig(nextStage === 'primary'
-            ? { stage: 'primary', task: 'detect', track: true, trigger_model: undefined, trigger_classes: undefined, operate_on: undefined }
+            ? { stage: 'primary', task: 'detect', track: Boolean(safeConfig.track), trigger_model: undefined, trigger_classes: undefined, operate_on: undefined, class_names: undefined }
             : { stage: 'secondary', task: safeConfig.task || 'pose', track: false, operate_on: 'full_frame' });
         }}
         helperText="A Workflow has exactly one primary model and up to three secondary models."
@@ -73,6 +82,21 @@ export const ModelToolProperties: React.FC<ToolPropertyEditorProps> = ({
         <MenuItem value="primary">Primary — continuous detection</MenuItem>
         <MenuItem value="secondary">Secondary — conditional inference</MenuItem>
       </TextField>
+
+      {task === 'detect' && (
+        <TextField
+          size="small"
+          label="Model Classes (read only)"
+          value={modelClassNames.join(', ')}
+          InputProps={{ readOnly: true }}
+          error={Boolean(selectedModel && modelClassNames.length === 0)}
+          helperText={selectedModel
+            ? modelClassNames.length > 0
+              ? `${modelClassNames.length} classes loaded from model version ${selectedModel.version_num}.`
+              : 'This model has no class metadata and cannot be deployed.'
+            : 'Select a model to load its immutable class names.'}
+        />
+      )}
 
       <TextField
         select
@@ -82,7 +106,7 @@ export const ModelToolProperties: React.FC<ToolPropertyEditorProps> = ({
         disabled={stage === 'primary'}
         onChange={(event) => {
           const nextTask = event.target.value;
-          patchConfig({ task: nextTask, model_key: '', track: false,
+          patchConfig({ task: nextTask, model_key: '', track: false, class_names: undefined,
             operate_on: nextTask === 'pose' ? 'full_frame' : safeConfig.operate_on });
         }}
         helperText={stage === 'primary' ? 'The primary model must be object detection.' : 'The selected artifact must have the same task.'}
@@ -96,7 +120,7 @@ export const ModelToolProperties: React.FC<ToolPropertyEditorProps> = ({
         size="small"
         label="Model"
         value={safeConfig.model_key || LATEST_MODEL_VALUE}
-        onChange={(e) => setField('model_key', e.target.value)}
+        onChange={(e) => patchConfig({ model_key: e.target.value, class_names: undefined })}
         error={Boolean(safeErrors.model_key)}
         helperText={
           compatibleModels.length === 0
@@ -193,14 +217,14 @@ export const ModelToolProperties: React.FC<ToolPropertyEditorProps> = ({
       <FormControlLabel
         control={
           <Switch
-            checked={stage === 'primary' ? true : Boolean(safeConfig.track)}
-            disabled={stage === 'primary' || task === 'pose'}
+            checked={Boolean(safeConfig.track)}
+            disabled={task === 'pose'}
             onChange={(e) => setField('track', e.target.checked)}
           />
         }
         label="Enable Object Tracking"
       />
-      {stage === 'primary' && (
+      {stage === 'primary' && Boolean(safeConfig.track) && (
         <>
           <Alert severity="info" sx={{ mt: -1 }}>
             Each detection gets a persistent <code>track_id</code> that follows the same object

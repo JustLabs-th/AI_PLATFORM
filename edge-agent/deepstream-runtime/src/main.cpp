@@ -310,6 +310,7 @@ std::string write_infer_config(const Manifest& manifest, const std::string& mani
   out << "[property]\n"
       << "gpu-id=0\nmodel-engine-file=" << manifest.engine_path << "\n"
       << "batch-size=" << manifest.sources.size() << "\nnetwork-mode=2\n"
+      << "net-scale-factor=0.00392156862745098\n"
       << "num-detected-classes=1\nnetwork-type=0\ncluster-mode=2\n"
       << "gie-unique-id=1\nmaintain-aspect-ratio=1\nsymmetric-padding=1\n"
       << "custom-lib-path=" << parser << "\nparse-bbox-func-name=NvDsInferParseYolo\n"

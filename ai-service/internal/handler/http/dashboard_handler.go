@@ -47,6 +47,33 @@ type ProjectByKeyInput struct {
 	ProjectKey string `path:"project_key"`
 }
 
+type ProjectMembersOutput struct {
+	Body struct {
+		Data []domain.ProjectMember `json:"data"`
+	}
+}
+
+type AddProjectMemberInput struct {
+	ProjectKey string `path:"project_key"`
+	Body       struct {
+		EmployeeID string `json:"employee_id" minLength:"1"`
+		Role       string `json:"role" enum:"owner,member" default:"member"`
+	}
+}
+
+type ProjectMemberInput struct {
+	ProjectKey string `path:"project_key"`
+	UserID     string `path:"user_id"`
+}
+
+type UpdateProjectMemberInput struct {
+	ProjectKey string `path:"project_key"`
+	UserID     string `path:"user_id"`
+	Body       struct {
+		Role string `json:"role" enum:"owner,member"`
+	}
+}
+
 type EdgeListInput struct {
 	ProjectID string `query:"project_id"`
 	Limit     int    `query:"limit"`
@@ -60,8 +87,15 @@ type EdgeListOutput struct {
 
 type AdminEdgeListOutput struct {
 	Body struct {
-		Data []domain.EdgeWithCameras `json:"data"`
+		Data []AdminEdgeDTO `json:"data"`
 	}
+}
+
+type AdminEdgeDTO struct {
+	domain.Edge
+	Cameras     []EdgeCameraDTO `json:"cameras"`
+	ProjectName string          `json:"project_name"`
+	ProjectKey  string          `json:"project_key"`
 }
 
 type UpdateProjectInput struct {
@@ -86,9 +120,40 @@ type ProjectEdgeListOutput struct {
 type RegisterEdgeInput struct {
 	ProjectKey string `path:"project_key"`
 	Body       struct {
-		EdgeKey    string `json:"edge_key"`
-		Name       string `json:"name"`
-		DeviceType string `json:"device_type"`
+		EdgeKey      string `json:"edge_key"`
+		Name         string `json:"name"`
+		DeviceType   string `json:"device_type"`
+		EdgeModel    string `json:"edge_model"`
+		SerialNumber string `json:"serial_number"`
+	}
+}
+
+type AdminRegisterEdgeInput struct {
+	Body struct {
+		EdgeKey      string `json:"edge_key"`
+		Name         string `json:"name"`
+		EdgeModel    string `json:"edge_model"`
+		SerialNumber string `json:"serial_number"`
+		DeviceType   string `json:"device_type"`
+		ProjectKey   string `json:"project_key,omitempty"`
+	}
+}
+
+type AdminEdgeKeyInput struct {
+	EdgeKey string `path:"edge_key"`
+}
+
+type AdminEdgeAssignmentInput struct {
+	EdgeKey string `path:"edge_key"`
+	Body    struct {
+		ProjectKey string `json:"project_key"`
+	}
+}
+
+type AdminEdgeAccessInput struct {
+	EdgeKey string `path:"edge_key"`
+	Body    struct {
+		AccessStatus string `json:"access_status" enum:"active,disabled"`
 	}
 }
 
@@ -243,6 +308,27 @@ Online/offline here is the edge's raw stored ` + "`status`" + ` column, not the 
 		Middlewares: huma.Middlewares{requireAuth},
 	}, h.deleteProject)
 
+	huma.Register(api, huma.Operation{
+		OperationID: "list-project-members", Method: http.MethodGet,
+		Path: "/v1/projects/{project_key}/members", Summary: "List project members",
+		Tags: []string{"Projects"}, Middlewares: huma.Middlewares{requireAuth},
+	}, h.listProjectMembers)
+	huma.Register(api, huma.Operation{
+		OperationID: "add-project-member", Method: http.MethodPost,
+		Path: "/v1/projects/{project_key}/members", Summary: "Add or update a project member",
+		Tags: []string{"Projects"}, Middlewares: huma.Middlewares{requireAuth},
+	}, h.addProjectMember)
+	huma.Register(api, huma.Operation{
+		OperationID: "update-project-member", Method: http.MethodPatch,
+		Path: "/v1/projects/{project_key}/members/{user_id}", Summary: "Change a project member role",
+		Tags: []string{"Projects"}, Middlewares: huma.Middlewares{requireAuth},
+	}, h.updateProjectMember)
+	huma.Register(api, huma.Operation{
+		OperationID: "remove-project-member", Method: http.MethodDelete,
+		Path: "/v1/projects/{project_key}/members/{user_id}", Summary: "Remove a project member",
+		Tags: []string{"Projects"}, Middlewares: huma.Middlewares{requireAuth},
+	}, h.removeProjectMember)
+
 	// ── Per-project edge CRUD ───────────────────────────────────────────────
 
 	huma.Register(api, huma.Operation{
@@ -308,6 +394,60 @@ Online/offline here is the edge's raw stored ` + "`status`" + ` column, not the 
 		Description: `Admin-only, system-wide view: every edge device across every project (not department-scoped), each with its full list of cameras and its parent project's name inlined — built for a global fleet-monitoring screen where an admin needs to see everything at once rather than drilling into one project at a time. ` + "`?limit=`" + ` defaults to 200. Returns 403 for non-admins.`,
 		Middlewares: huma.Middlewares{requireAuth},
 	}, h.adminListEdges)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "admin-register-edge",
+		Method:      http.MethodPost,
+		Path:        "/v1/admin/edges",
+		Summary:     "Register an Edge in the central registry",
+		Tags:        []string{"Edges"},
+		Middlewares: huma.Middlewares{requireAuth},
+	}, h.adminRegisterEdge)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "admin-assign-edge",
+		Method:      http.MethodPut,
+		Path:        "/v1/admin/edges/{edge_key}/assignment",
+		Summary:     "Assign an Edge to a project",
+		Tags:        []string{"Edges"},
+		Middlewares: huma.Middlewares{requireAuth},
+	}, h.adminAssignEdge)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "admin-unassign-edge",
+		Method:      http.MethodDelete,
+		Path:        "/v1/admin/edges/{edge_key}/assignment",
+		Summary:     "Remove an Edge project assignment",
+		Tags:        []string{"Edges"},
+		Middlewares: huma.Middlewares{requireAuth},
+	}, h.adminUnassignEdge)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "admin-set-edge-access",
+		Method:      http.MethodPatch,
+		Path:        "/v1/admin/edges/{edge_key}/access",
+		Summary:     "Enable or disable Edge API access",
+		Tags:        []string{"Edges"},
+		Middlewares: huma.Middlewares{requireAuth},
+	}, h.adminSetEdgeAccess)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "admin-rotate-edge-token",
+		Method:      http.MethodPost,
+		Path:        "/v1/admin/edges/{edge_key}/rotate-token",
+		Summary:     "Rotate an Edge API token",
+		Tags:        []string{"Edges"},
+		Middlewares: huma.Middlewares{requireAuth},
+	}, h.adminRotateEdgeToken)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "admin-delete-edge",
+		Method:      http.MethodDelete,
+		Path:        "/v1/admin/edges/{edge_key}",
+		Summary:     "Delete an Edge from the registry",
+		Tags:        []string{"Edges"},
+		Middlewares: huma.Middlewares{requireAuth},
+	}, h.adminDeleteEdge)
 }
 
 func (h *DashboardHandler) createProject(ctx context.Context, input *CreateProjectInput) (*ProjectOutput, error) {
@@ -383,6 +523,15 @@ func (h *DashboardHandler) listProjects(ctx context.Context, input *ProjectListI
 }
 
 func (h *DashboardHandler) listEdges(ctx context.Context, input *EdgeListInput) (*EdgeListOutput, error) {
+	claims := middleware.ClaimsFrom(ctx)
+	if claims == nil {
+		return nil, huma.Error401Unauthorized("unauthorized")
+	}
+	// The unscoped UUID-based endpoint exposes fleet inventory and is retained
+	// only for admin tooling. Project users use /projects/{project_key}/edges.
+	if !claims.IsAdmin {
+		return nil, huma.Error403Forbidden("admin only")
+	}
 	var (
 		edges []domain.Edge
 		err   error
@@ -491,6 +640,101 @@ func (h *DashboardHandler) deleteProject(ctx context.Context, input *ProjectByKe
 
 // ── Per-project edge CRUD ────────────────────────────────────────────────────
 
+func projectCaller(ctx context.Context) (projectuc.Caller, error) {
+	claims := middleware.ClaimsFrom(ctx)
+	if claims == nil {
+		return projectuc.Caller{}, huma.Error401Unauthorized("unauthorized")
+	}
+	return projectuc.Caller{UserID: claims.UserID, IsAdmin: claims.IsAdmin}, nil
+}
+
+func (h *DashboardHandler) projectForMembers(ctx context.Context, key string, caller projectuc.Caller) (*domain.Project, error) {
+	p, err := h.projectUC.GetByKey(ctx, key, caller)
+	if err == projectuc.ErrForbidden {
+		return nil, huma.Error403Forbidden("access denied")
+	}
+	if err != nil || p == nil {
+		return nil, huma.Error404NotFound("project not found")
+	}
+	return p, nil
+}
+
+func (h *DashboardHandler) listProjectMembers(ctx context.Context, input *ProjectByKeyInput) (*ProjectMembersOutput, error) {
+	caller, err := projectCaller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p, err := h.projectForMembers(ctx, input.ProjectKey, caller)
+	if err != nil {
+		return nil, err
+	}
+	members, err := h.projectUC.ListMembers(ctx, p.ID, caller)
+	if err != nil {
+		return nil, huma.Error403Forbidden("access denied")
+	}
+	out := &ProjectMembersOutput{}
+	out.Body.Data = members
+	return out, nil
+}
+
+func (h *DashboardHandler) addProjectMember(ctx context.Context, input *AddProjectMemberInput) (*struct{}, error) {
+	caller, err := projectCaller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p, err := h.projectForMembers(ctx, input.ProjectKey, caller)
+	if err != nil {
+		return nil, err
+	}
+	role := input.Body.Role
+	if role == "" {
+		role = domain.ProjectRoleMember
+	}
+	if err := h.projectUC.AddMemberByEmployeeID(ctx, p.ID, caller, input.Body.EmployeeID, role); err != nil {
+		if err == projectuc.ErrForbidden {
+			return nil, huma.Error403Forbidden("project owner or admin required")
+		}
+		return nil, huma.Error400BadRequest("active employee not found or role is invalid")
+	}
+	return nil, nil
+}
+
+func (h *DashboardHandler) updateProjectMember(ctx context.Context, input *UpdateProjectMemberInput) (*struct{}, error) {
+	caller, err := projectCaller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p, err := h.projectForMembers(ctx, input.ProjectKey, caller)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.projectUC.UpdateMemberRole(ctx, p.ID, caller, input.UserID, input.Body.Role); err != nil {
+		if err == projectuc.ErrForbidden {
+			return nil, huma.Error403Forbidden("project owner or admin required")
+		}
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	return nil, nil
+}
+
+func (h *DashboardHandler) removeProjectMember(ctx context.Context, input *ProjectMemberInput) (*struct{}, error) {
+	caller, err := projectCaller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p, err := h.projectForMembers(ctx, input.ProjectKey, caller)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.projectUC.RemoveMember(ctx, p.ID, caller, input.UserID); err != nil {
+		if err == projectuc.ErrForbidden {
+			return nil, huma.Error403Forbidden("project owner or admin required")
+		}
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	return nil, nil
+}
+
 func (h *DashboardHandler) listProjectEdges(ctx context.Context, input *ProjectEdgeListInput) (*ProjectEdgeListOutput, error) {
 	claims := middleware.ClaimsFrom(ctx)
 	if claims == nil {
@@ -524,6 +768,9 @@ func (h *DashboardHandler) registerEdge(ctx context.Context, input *RegisterEdge
 	if claims == nil {
 		return nil, huma.Error401Unauthorized("unauthorized")
 	}
+	if !claims.IsAdmin {
+		return nil, huma.Error403Forbidden("admin only")
+	}
 	caller := projectuc.Caller{
 		UserID:  claims.UserID,
 		IsAdmin: claims.IsAdmin,
@@ -542,7 +789,7 @@ func (h *DashboardHandler) registerEdge(ctx context.Context, input *RegisterEdge
 	if deviceType == "" {
 		deviceType = domain.DeviceTypeComputerRuntime
 	}
-	edge, token, err := h.edgeUC.RegisterWithKey(ctx, p.ID, input.Body.EdgeKey, input.Body.Name, deviceType)
+	edge, token, err := h.edgeUC.RegisterInventory(ctx, p.ID, input.Body.EdgeKey, input.Body.Name, input.Body.EdgeModel, input.Body.SerialNumber, deviceType)
 	if err != nil {
 		return nil, huma.Error500InternalServerError("failed to register edge")
 	}
@@ -566,7 +813,7 @@ func (h *DashboardHandler) getEdge(ctx context.Context, input *EdgeKeyInput) (*E
 		return nil, huma.Error404NotFound("project not found")
 	}
 	edge, err := h.edgeUC.GetByKey(ctx, input.EdgeKey)
-	if err != nil || edge == nil || edge.ProjectID != project.ID {
+	if err != nil || edge == nil || edge.AssignedProjectID() != project.ID {
 		return nil, huma.Error404NotFound("edge not found")
 	}
 	cameras, err := h.edgeUC.ListCameras(ctx, edge.ID)
@@ -590,6 +837,9 @@ func (h *DashboardHandler) deleteEdge(ctx context.Context, input *EdgeKeyInput) 
 	if claims == nil {
 		return nil, huma.Error401Unauthorized("unauthorized")
 	}
+	if !claims.IsAdmin {
+		return nil, huma.Error403Forbidden("admin only")
+	}
 	caller := projectuc.Caller{UserID: claims.UserID, IsAdmin: claims.IsAdmin}
 	project, err := h.projectUC.GetByKey(ctx, input.ProjectKey, caller)
 	if err != nil {
@@ -599,12 +849,15 @@ func (h *DashboardHandler) deleteEdge(ctx context.Context, input *EdgeKeyInput) 
 		return nil, huma.Error404NotFound("project not found")
 	}
 	edge, err := h.edgeUC.GetByKey(ctx, input.EdgeKey)
-	if err != nil || edge == nil || edge.ProjectID != project.ID {
+	if err != nil || edge == nil || edge.AssignedProjectID() != project.ID {
 		return nil, huma.Error404NotFound("edge not found")
 	}
 	if err := h.edgeUC.DeleteByKey(ctx, input.EdgeKey); err != nil {
 		if err == edgeuc.ErrNotFound {
 			return nil, huma.Error404NotFound("edge not found")
+		}
+		if err == edgeuc.ErrActiveDeployments {
+			return nil, huma.Error409Conflict("stop active deployments before deleting this edge")
 		}
 		return nil, huma.Error500InternalServerError("failed to delete edge")
 	}
@@ -616,6 +869,9 @@ func (h *DashboardHandler) rotateEdgeToken(ctx context.Context, input *EdgeKeyIn
 	if claims == nil {
 		return nil, huma.Error401Unauthorized("unauthorized")
 	}
+	if !claims.IsAdmin {
+		return nil, huma.Error403Forbidden("admin only")
+	}
 	caller := projectuc.Caller{UserID: claims.UserID, IsAdmin: claims.IsAdmin}
 	project, err := h.projectUC.GetByKey(ctx, input.ProjectKey, caller)
 	if err != nil {
@@ -625,7 +881,7 @@ func (h *DashboardHandler) rotateEdgeToken(ctx context.Context, input *EdgeKeyIn
 		return nil, huma.Error404NotFound("project not found")
 	}
 	existing, err := h.edgeUC.GetByKey(ctx, input.EdgeKey)
-	if err != nil || existing == nil || existing.ProjectID != project.ID {
+	if err != nil || existing == nil || existing.AssignedProjectID() != project.ID {
 		return nil, huma.Error404NotFound("edge not found")
 	}
 	edge, token, err := h.edgeUC.RotateToken(ctx, input.EdgeKey)
@@ -660,8 +916,157 @@ func (h *DashboardHandler) adminListEdges(ctx context.Context, input *EdgeListIn
 		return nil, huma.Error500InternalServerError("failed to list edges")
 	}
 	out := &AdminEdgeListOutput{}
-	out.Body.Data = edges
+	out.Body.Data = make([]AdminEdgeDTO, len(edges))
+	for i, edge := range edges {
+		cameras := make([]EdgeCameraDTO, len(edge.Cameras))
+		for j, camera := range edge.Cameras {
+			cameras[j] = EdgeCameraDTO{
+				ID: camera.ID, EdgeID: camera.EdgeID, CameraKey: camera.CameraKey,
+				Name: camera.Name, Enabled: camera.Enabled, Status: camera.Status,
+			}
+		}
+		out.Body.Data[i] = AdminEdgeDTO{
+			Edge: edge.Edge, Cameras: cameras,
+			ProjectName: edge.ProjectName, ProjectKey: edge.ProjectKey,
+		}
+	}
 	return out, nil
+}
+
+func adminClaims(ctx context.Context) (*domain.TokenClaims, error) {
+	claims := middleware.ClaimsFrom(ctx)
+	if claims == nil {
+		return nil, huma.Error401Unauthorized("unauthorized")
+	}
+	if !claims.IsAdmin {
+		return nil, huma.Error403Forbidden("admin only")
+	}
+	return claims, nil
+}
+
+func (h *DashboardHandler) adminRegisterEdge(ctx context.Context, input *AdminRegisterEdgeInput) (*RegisterEdgeOutput, error) {
+	claims, authErr := adminClaims(ctx)
+	if authErr != nil {
+		return nil, authErr
+	}
+	if input.Body.EdgeKey == "" || input.Body.Name == "" || input.Body.EdgeModel == "" || input.Body.SerialNumber == "" {
+		return nil, huma.Error400BadRequest("edge_key, name, edge_model, and serial_number are required")
+	}
+	projectID := ""
+	if input.Body.ProjectKey != "" {
+		project, err := h.projectUC.GetByKey(ctx, input.Body.ProjectKey, projectuc.Caller{UserID: claims.UserID, IsAdmin: true})
+		if err != nil {
+			return nil, huma.Error404NotFound("project not found")
+		}
+		projectID = project.ID
+	}
+	deviceType := input.Body.DeviceType
+	if deviceType == "" {
+		deviceType = domain.DeviceTypeComputerRuntime
+	}
+	edge, token, err := h.edgeUC.RegisterInventory(ctx, projectID, input.Body.EdgeKey, input.Body.Name, input.Body.EdgeModel, input.Body.SerialNumber, deviceType)
+	if err != nil {
+		return nil, huma.Error409Conflict("edge key or serial number already exists")
+	}
+	if projectID != "" {
+		edge, err = h.edgeUC.AssignToProject(ctx, edge.EdgeKey, projectID, claims.UserID)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to assign edge")
+		}
+	}
+	out := &RegisterEdgeOutput{}
+	out.Body.Data, out.Body.Token = edge, token
+	return out, nil
+}
+
+func (h *DashboardHandler) adminAssignEdge(ctx context.Context, input *AdminEdgeAssignmentInput) (*ProjectOutput, error) {
+	claims, authErr := adminClaims(ctx)
+	if authErr != nil {
+		return nil, authErr
+	}
+	project, err := h.projectUC.GetByKey(ctx, input.Body.ProjectKey, projectuc.Caller{UserID: claims.UserID, IsAdmin: true})
+	if err != nil {
+		return nil, huma.Error404NotFound("project not found")
+	}
+	if _, err := h.edgeUC.AssignToProject(ctx, input.EdgeKey, project.ID, claims.UserID); err != nil {
+		if err == edgeuc.ErrNotFound {
+			return nil, huma.Error404NotFound("edge not found")
+		}
+		if err == edgeuc.ErrActiveDeployments {
+			return nil, huma.Error409Conflict("stop active deployments before reassigning this edge")
+		}
+		return nil, huma.Error500InternalServerError("failed to assign edge")
+	}
+	out := &ProjectOutput{}
+	out.Body.Data = project
+	return out, nil
+}
+
+func (h *DashboardHandler) adminUnassignEdge(ctx context.Context, input *AdminEdgeKeyInput) (*struct{}, error) {
+	if _, err := adminClaims(ctx); err != nil {
+		return nil, err
+	}
+	if _, err := h.edgeUC.UnassignFromProject(ctx, input.EdgeKey); err != nil {
+		if err == edgeuc.ErrNotFound {
+			return nil, huma.Error404NotFound("edge not found")
+		}
+		if err == edgeuc.ErrActiveDeployments {
+			return nil, huma.Error409Conflict("stop active deployments before unassigning this edge")
+		}
+		return nil, huma.Error500InternalServerError("failed to unassign edge")
+	}
+	return nil, nil
+}
+
+func (h *DashboardHandler) adminSetEdgeAccess(ctx context.Context, input *AdminEdgeAccessInput) (*RegisterEdgeOutput, error) {
+	if _, err := adminClaims(ctx); err != nil {
+		return nil, err
+	}
+	edge, err := h.edgeUC.SetAccess(ctx, input.EdgeKey, input.Body.AccessStatus)
+	if err != nil {
+		if err == edgeuc.ErrNotFound {
+			return nil, huma.Error404NotFound("edge not found")
+		}
+		if err == edgeuc.ErrInvalidAccess {
+			return nil, huma.Error400BadRequest("access_status must be active or disabled")
+		}
+		return nil, huma.Error500InternalServerError("failed to update edge access")
+	}
+	out := &RegisterEdgeOutput{}
+	out.Body.Data = edge
+	return out, nil
+}
+
+func (h *DashboardHandler) adminRotateEdgeToken(ctx context.Context, input *AdminEdgeKeyInput) (*RotateTokenOutput, error) {
+	if _, err := adminClaims(ctx); err != nil {
+		return nil, err
+	}
+	edge, token, err := h.edgeUC.RotateToken(ctx, input.EdgeKey)
+	if err != nil {
+		if err == edgeuc.ErrNotFound {
+			return nil, huma.Error404NotFound("edge not found")
+		}
+		return nil, huma.Error500InternalServerError("failed to rotate token")
+	}
+	out := &RotateTokenOutput{}
+	out.Body.Data, out.Body.Token = edge, token
+	return out, nil
+}
+
+func (h *DashboardHandler) adminDeleteEdge(ctx context.Context, input *AdminEdgeKeyInput) (*struct{}, error) {
+	if _, err := adminClaims(ctx); err != nil {
+		return nil, err
+	}
+	if err := h.edgeUC.DeleteByKey(ctx, input.EdgeKey); err != nil {
+		if err == edgeuc.ErrNotFound {
+			return nil, huma.Error404NotFound("edge not found")
+		}
+		if err == edgeuc.ErrActiveDeployments {
+			return nil, huma.Error409Conflict("stop active deployments before deleting this edge")
+		}
+		return nil, huma.Error500InternalServerError("failed to delete edge")
+	}
+	return nil, nil
 }
 
 // requireAuth — Huma middleware ที่ wrap pkg/middleware.Auth

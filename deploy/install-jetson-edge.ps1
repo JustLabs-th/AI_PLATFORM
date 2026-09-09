@@ -22,16 +22,17 @@ if ($IpAddress -notmatch '^[A-Za-z0-9][A-Za-z0-9.:-]*$') {
 $Remote = "${SshUser}@${IpAddress}"
 $DeepStreamDeb = Join-Path $ProjectRoot "edge-agent\sdk\deepstream-7.1_7.1.0-1_arm64.deb"
 $JtopBundle = Join-Path $ProjectRoot "artifacts\jetson-stats"
-$AgentBinary = Join-Path $ProjectRoot "artifacts\edge-agent-linux-arm64-1.9.0"
+$AgentBinary = Join-Path $ProjectRoot "artifacts\edge-agent-linux-arm64-1.9.4"
 $EngineBuilder = Join-Path $ProjectRoot "artifacts\edge-engine-builder-jp62.tar.gz"
 $OfflineDebs = Join-Path $ProjectRoot "artifacts\jetson-edge-debs"
 $DeepStreamPythonWheels = Join-Path $ProjectRoot "artifacts\deepstream-python-wheels"
+$RuntimeDebs = Join-Path $ProjectRoot "artifacts\jetson-edge-runtime-debs"
 $RuntimeSource = Join-Path $ProjectRoot "edge-agent\deepstream-runtime"
 $RemoteInstaller = Join-Path $PSScriptRoot "install-jetson-edge-remote.sh"
 $ServiceFile = Join-Path $PSScriptRoot "edge-agent-production.service"
 $RootCA = Join-Path $env:USERPROFILE ".srt-platform-pki\srt-platform-root-ca.crt"
 
-$required = @($DeepStreamDeb, $JtopBundle, $AgentBinary, $EngineBuilder, $OfflineDebs, $DeepStreamPythonWheels, $RuntimeSource, $RemoteInstaller, $ServiceFile)
+$required = @($DeepStreamDeb, $JtopBundle, $AgentBinary, $EngineBuilder, $OfflineDebs, $DeepStreamPythonWheels, $RuntimeDebs, $RuntimeSource, $RemoteInstaller, $ServiceFile)
 foreach ($path in $required) {
     if (-not (Test-Path -LiteralPath $path)) { throw "Missing required artifact: $path" }
 }
@@ -55,6 +56,7 @@ if (-not $ReuseUploadedBundle) {
     Copy-Item -LiteralPath $EngineBuilder -Destination (Join-Path $Staging "edge-engine-builder-jp62.tar.gz")
     Copy-Item -LiteralPath $OfflineDebs -Destination (Join-Path $Staging "os-debs") -Recurse
     Copy-Item -LiteralPath $DeepStreamPythonWheels -Destination (Join-Path $Staging "deepstream-python-wheels") -Recurse
+    Copy-Item -LiteralPath $RuntimeDebs -Destination (Join-Path $Staging "runtime-debs") -Recurse
     Copy-Item -LiteralPath $RuntimeSource -Destination (Join-Path $Staging "deepstream-runtime") -Recurse
     Copy-Item -LiteralPath $RemoteInstaller -Destination (Join-Path $Staging "install.sh")
     Copy-Item -LiteralPath $ServiceFile -Destination (Join-Path $Staging "edge-agent.service")
@@ -82,7 +84,7 @@ if (-not $ReuseUploadedBundle) {
 } else {
     Write-Host "Reusing /tmp/jetson-edge-install-bundle.tar.gz already uploaded to $Remote" -ForegroundColor Yellow
     Write-Host "Uploading the small offline OS dependency patch ..." -ForegroundColor Cyan
-    & scp -r $OfflineDebs $DeepStreamPythonWheels $RemoteInstaller "${Remote}:/tmp/"
+    & scp -r $OfflineDebs $DeepStreamPythonWheels $RuntimeDebs $RemoteInstaller "${Remote}:/tmp/"
     if ($LASTEXITCODE -ne 0) { throw "Dependency patch upload failed" }
 }
 

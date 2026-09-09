@@ -297,6 +297,11 @@ func (c *Client) Register(cfg *Config) (string, error) {
 	}
 	var resp RegisterResponse
 	if err := c.post("/v1/edge/register", cfg.RegistrationSecret, req, &resp); err != nil {
+		if httpErr, ok := err.(*HTTPError); ok && httpErr.StatusCode == http.StatusNotFound {
+			return "", fmt.Errorf(
+				"device self-registration is no longer available on this server: an administrator must " +
+					"register this Edge in the console and provision its API_TOKEN (REGISTRATION_SECRET is unused)")
+		}
 		return "", err
 	}
 	if resp.Token == "" {

@@ -1,17 +1,114 @@
 package main
 
 import (
+	"fmt"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
 
 type CameraConfig struct {
-	Key     string `json:"key"`
-	RtspURL string `json:"rtsp_url"`
+	Key        string            `json:"key"`
+	SourceType string            `json:"source_type,omitempty"` // rtsp | gige_mvs
+	RtspURL    string            `json:"rtsp_url,omitempty"`
+	GigE       *GigECameraConfig `json:"gige,omitempty"`
+}
+
+// GigEDevice is the non-secret identity returned by MVS discovery. GigE Vision
+// has no discovery credentials; image controls are stored only after the
+// operator picks a device. Discovery/read/apply run in the native
+// ai-edge-ingest-manager process (one owner of the camera handle) — see
+// IngestManager.MVSDiscover / MVSRead / MVSApply.
+type GigEDevice struct {
+	Model        string `json:"model"`
+	DeviceIP     string `json:"device_ip"`
+	SerialNumber string `json:"serial_number"`
+	NICIP        string `json:"nic_ip"`
+}
+
+// gigeApplyResult / gigeReadResult are the native runtime's replies, decoded
+// from the mvs_result NDJSON line's "data" object.
+type gigeApplyResult struct {
+	Applied  []string `json:"applied"`
+	Warnings []string `json:"warnings"`
+}
+
+type gigeReadResult struct {
+	GigECameraConfig
+	// WidthMax/HeightMax are the sensor's full resolution, for the preview crop
+	// tool's pixel readout. Camera facts, not persisted config.
+	WidthMax  int      `json:"width_max"`
+	HeightMax int      `json:"height_max"`
+	Warnings  []string `json:"warnings"`
+}
+
+// GigECameraConfig is deliberately local to the Edge. It identifies a
+// physically-connected MVS camera and stores the desired image controls that
+// the native runtime applies. The workflow continues to refer to
+// CameraConfig.Key, regardless of the source transport.
+type GigECameraConfig struct {
+	DeviceIP         string  `json:"device_ip"`
+	SerialNumber     string  `json:"serial_number"`
+	Model            string  `json:"model,omitempty"`
+	NICIP            string  `json:"nic_ip,omitempty"`
+	ExposureUS       float64 `json:"exposure_us,omitempty"`
+	GainDB           float64 `json:"gain_db,omitempty"`
+	AutoExposure     bool    `json:"auto_exposure,omitempty"`
+	AutoWhiteBalance bool    `json:"auto_white_balance,omitempty"`
+	FrameRate        float64 `json:"frame_rate,omitempty"`
+	PixelFormat      string  `json:"pixel_format,omitempty"`
+	ReverseX         bool    `json:"reverse_x,omitempty"`
+	ReverseY         bool    `json:"reverse_y,omitempty"`
+	OffsetX          int     `json:"offset_x,omitempty"`
+	OffsetY          int     `json:"offset_y,omitempty"`
+	Width            int     `json:"width,omitempty"`
+	Height           int     `json:"height,omitempty"`
+	// Crop* is the authoring representation of the sensor ROI: a rectangle in
+	// normalized [0,1] sensor coordinates that the operator draws on the live
+	// preview. The Edge resolves it against the camera's WidthMax/HeightMax and
+	// alignment increment at apply time, so it stays correct regardless of the
+	// sensor's native resolution. CropW/CropH <= 0 means "full sensor".
+	CropX float64 `json:"crop_x,omitempty"`
+	CropY float64 `json:"crop_y,omitempty"`
+	CropW float64 `json:"crop_w,omitempty"`
+	CropH float64 `json:"crop_h,omitempty"`
+}
+
+func (c CameraConfig) sourceType() string {
+	if c.SourceType == "gige_mvs" {
+		return c.SourceType
+	}
+	return "rtsp"
+}
+
+func validateCameraConfigs(cameras []CameraConfig) error {
+	seen := make(map[string]struct{}, len(cameras))
+	for _, camera := range cameras {
+		key := strings.TrimSpace(camera.Key)
+		if key == "" {
+			return fmt.Errorf("camera key is required")
+		}
+		lower := strings.ToLower(key)
+		if _, exists := seen[lower]; exists {
+			return fmt.Errorf("camera key %q is duplicated", key)
+		}
+		seen[lower] = struct{}{}
+		switch camera.sourceType() {
+		case "rtsp":
+			if strings.TrimSpace(camera.RtspURL) == "" {
+				return fmt.Errorf("camera %q needs an RTSP URL", key)
+			}
+		case "gige_mvs":
+			if camera.GigE == nil || strings.TrimSpace(camera.GigE.SerialNumber) == "" || strings.TrimSpace(camera.GigE.DeviceIP) == "" {
+				return fmt.Errorf("GigE camera %q needs a discovered serial number and IP", key)
+			}
+		}
+	}
+	return nil
 }
 
 type CameraStatus struct {
@@ -33,6 +130,15 @@ func CheckCameras(cameras []CameraConfig) []CameraStatus {
 		go func(index int, cam CameraConfig) {
 			defer wg.Done()
 			started := time.Now()
+			if cam.sourceType() == "gige_mvs" {
+				// MVS discovery is intentionally performed on demand from the
+				// protected local UI, rather than on every heartbeat: it uses a
+				// broadcast and may take seconds on a busy camera LAN. The GigE
+				// Discovery stays on-demand because it broadcasts on the camera
+				// LAN and may take seconds. Native ingest resolves this identity.
+				out[index] = CameraStatus{CameraKey: cam.Key, Status: "configured"}
+				return
+			}
 			connected := dialRTSP(cam.RtspURL)
 			status := "no_signal"
 			var lastFrameAt *time.Time

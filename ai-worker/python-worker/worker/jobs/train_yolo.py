@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import time
+import yaml
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -121,6 +122,15 @@ def train_detect_job(
 
     if stop_event.is_set():
         raise RuntimeError("worker_stop_requested")
+
+    with open(data_yaml, encoding="utf-8") as dataset_file:
+        dataset_config = yaml.safe_load(dataset_file) or {}
+    class_names = dataset_config.get("names") or []
+    if isinstance(class_names, dict):
+        class_names = [class_names[key] for key in sorted(class_names, key=lambda value: int(value))]
+    class_names = [str(name) for name in class_names]
+    if not class_names:
+        raise RuntimeError("dataset has no class names")
 
     if split_stats["train_images"] < 10:
         log.warning(
@@ -276,6 +286,10 @@ def train_detect_job(
 
     return {
         "artifacts": artifacts,
+        "resultJson": {
+            **final_metrics,
+            "output_metadata": {"class_names": class_names},
+        },
         "cleanup_dirs": [
             str(Path(cfg.work_dir) / f"train_{run_id}"),
             str(out_dir),

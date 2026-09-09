@@ -1,0 +1,157 @@
+# Architecture
+
+This document describes the repository as inspected on 2026-09-09. “Current” means implemented in
+the present working tree; it does not imply that every change is committed or deployed. Planned and
+legacy behavior are separated below.
+
+## System context
+
+S-VIP separates its control plane from the real-time media plane. A browser uses the frontend and AI
+Service. GPU Workers pull central jobs. Edge Agents pull desired deployments and operate cameras.
+PostgreSQL stores domain records; S3-compatible storage holds large media and model artifacts.
+
+```mermaid
+flowchart LR
+    B[Browser] -->|HTTPS, user JWT| G[Gateway /api/ai]
+    G --> F[Next.js frontend]
+    G --> A[Go AI Service]
+    A --> P[(PostgreSQL)]
+    A --> S[(S3 / MinIO)]
+    W[Python GPU Worker] -->|service token; pull jobs| A
+    W --> S
+    E[Go Edge Agent] -->|device token; pull desired state/events| A
+    E <--> N[C++ ingest manager]
+    N --> C[RTSP or GigE cameras]
+    N --> D[DeepStream / TensorRT]
+    D --> L[Python metadata main(event)]
+    D --> V[WebRTC preview + overlay metadata]
+    D --> X[Evidence buffer]
+```
+
+## Current implemented architecture
+
+### Frontend
+
+`frontend/` is a Next.js App Router application with a custom Node/Socket.IO server. It provides
+project, dataset, labeling, model, workflow, deployment, Event history, dashboard, Live AI Monitor,
+project-member, Worker-monitor, package-registry, and central Edge-registry screens. Authenticated AI
+API calls go through `frontend/lib/aiAuth.ts`; feature-specific modules own DTOs and response-envelope
+unwrapping. The browser does not run inference or receive Edge/service secrets.
+
+### AI Service control plane
+
+`ai-service/cmd/api/main.go` composes a Chi router and Huma OpenAPI handlers. Its packages follow
+handler -> use case -> repository -> domain boundaries. Major API families under `/v1` cover:
+
+- authentication, projects and membership;
+- datasets/media, annotations, training/prediction jobs, models and imported artifacts;
+- Workers, heartbeats, job pull/progress/artifact/completion;
+- Workflows, immutable versions, sessions, runtime/package resolution and deployments;
+- the admin Edge Registry plus device heartbeat/config/deployment polling;
+- camera capture/live-preview signalling;
+- Events, evidence, analytics and project dashboards.
+
+The gateway mounts this API under `/api/ai` and strips the prefix. User routes use JWTs, Worker
+routes use `SERVICE_TOKEN`, and Edge routes use per-device bearer tokens. Some streaming/device
+paths bypass global JWT middleware and authenticate in their handlers; this makes route matching a
+security-sensitive interface.
+
+### Persistence and storage
+
+PostgreSQL is the system of record for users, projects, membership, datasets, jobs, models,
+Workflows/versions/runtimes/deployments, Edge inventory/assignment, Events/evidence metadata, and
+dashboard definitions. SQL migrations are in `ai-service/migrations/` and are forward-only.
+Migration 033 changes Edge ownership to a central registry and permits an unassigned Edge.
+
+Large images, videos, evidence, packages, and model artifacts use S3-compatible storage through
+`ai-service/pkg/storage/s3.go`. The service uses an internal endpoint and returns controlled browser
+download URLs. Repository Compose currently supplies MinIO for local/development use.
+
+In-memory hubs coordinate job/deployment streams, camera capture, and live-preview sessions.
+Consequently those interactive sessions do not survive an AI Service restart; durable job,
+deployment, and Event state remains in PostgreSQL/device spools.
+
+### AI Worker
+
+`ai-worker/python-worker/` is a stateless Python/CUDA process. It registers and heartbeats, pulls a
+job, downloads the dataset/artifacts, runs training/verification/prediction code, reports progress,
+uploads artifacts, and completes the job. The implemented YOLO training path validates split input
+and produces model metadata/artifacts. Workers require no inbound control port.
+
+### Edge Agent and native runtime
+
+`edge-agent/` is a long-running Go process, normally managed by systemd. It owns local configuration,
+device authentication, heartbeat, desired-state reconciliation, model/runtime installation,
+deployment supervision, durable Event/evidence delivery, health telemetry, disk guarding, and a
+Basic-Auth local console on port 9090.
+
+With `SINGLE_INGEST_V2=true`, Go starts `ai-edge-ingest-manager` and exchanges newline-delimited JSON
+over stdin/stdout. The C++ process owns camera acquisition and builds GStreamer/DeepStream branches
+for decode, TensorRT inference, optional tracking, zones, evidence, and WebRTC preview. This avoids
+opening one RTSP/GigE camera separately for each consumer. `preview_overlay` messages carry bounding
+boxes/zone metadata independently of encoded video.
+
+Workflow Python is a bounded metadata stage: native code emits canonical per-frame/transition data
+to `main(event)` and the returned `EventLog` controls retained Events/evidence. It is not the frame
+capture or inference loop.
+
+The Edge disk guardian bounds the event spool and pending evidence, clears stale temporary files
+under pressure, and under critical pressure prunes old rolling-video segments and inactive legacy
+models. It intentionally preserves configuration, credentials, deployments, runtimes, and the
+active model.
+
+### Camera paths
+
+- RTSP/IP cameras: the native ingest manager opens the source and branches frames locally. Camera
+  credentials stay on the Edge.
+- GigE/Hikrobot MVS: native integration is compiled behind `HAVE_MVS`, discovers devices and applies
+  exposure, gain, pixel format, flip, and sensor ROI through MVS C APIs. One worker thread owns the
+  exclusive camera handle. The Go agent correlates `mvs_discover`, `mvs_read`, and `mvs_apply`
+  NDJSON requests and relays WebRTC SDP/ICE through the local console.
+- In the current worktree, GigE is also connected to shared ingest/inference; preview can attach to
+  the shared feed. The MVS SDK is an external installation, normally found under `/opt/MVS`.
+
+### Important contracts and protocols
+
+| Interface | Current protocol | Ownership |
+|---|---|---|
+| Browser -> AI Service | HTTPS JSON/OpenAPI; JWT | AI Service authorizes; frontend unwraps DTOs |
+| Worker -> AI Service | HTTPS JSON/multipart/WebSocket; service token | Worker pulls; AI Service owns jobs |
+| Edge -> AI Service | HTTPS JSON/long-poll; device token | AI Service desired state; Edge reconciles |
+| Edge -> native runtime | NDJSON over child-process stdin/stdout | Go supervises; C++ owns media pipelines |
+| Native runtime -> browser | WebRTC H.264 media; relayed SDP/ICE | Edge owns session/media |
+| Edge -> AI Service | `EventEnvelope v1` plus evidence upload | Edge produces; AI Service validates/stores |
+| Artifact storage | S3-compatible API and short-lived URLs | AI Service coordinates access |
+
+## Deployment topology and assumptions
+
+- Browser traffic enters through a trusted HTTPS gateway. PostgreSQL, object storage internals,
+  camera networks, Workers, and Edges are not browser-facing.
+- AI Service and frontend are container deployables; PostgreSQL may be external and MinIO is defined
+  in Compose. Workers run in CUDA-capable containers.
+- Edge Agent runs directly on NVIDIA Jetson with JetPack 6.x and DeepStream 7.1. Native binaries and
+  parser libraries are installed under `/usr/local`; mutable state is under `/var/lib/edge-agent`.
+- Edge and Worker connectivity is outbound so factory devices need no public inbound control port.
+- GigE requires a camera-facing NIC with routing configured not to replace the Edge's normal default
+  route, plus a compatible MVS SDK.
+
+## Planned architecture (not yet implemented or fully verified)
+
+- Reliable recovery of a failed native evidence branch via structured NDJSON status and supervisor
+  reconciliation.
+- Per-zone class allowlists propagated from the frontend definition through the manifest to native
+  filtering.
+- Production hardening in `docs/qc-audit-2026-09-09.md`, including private object storage, strict
+  TLS/auth boundaries, upload limits, migration tracking, and removal of site-specific defaults.
+- Long-duration hardware qualification for GigE inference/preview/evidence and the ten-camera target.
+
+## Legacy or superseded architecture
+
+- Project users previously registered and owned Edge records. Migration 033 and current handlers
+  replace this with an admin-owned central registry and explicit project assignment.
+- Early GigE operations spawned embedded Python MVS scripts and an MJPEG preview. Current code uses
+  native MVS APIs and WebRTC; do not restore the competing Python camera owner.
+- Separate preview/capture processes were allowed to reopen a camera. Current single-ingest design
+  makes one native process the acquisition owner.
+- Several legacy frontend/dashboard paths and site-specific fallbacks remain in the tree; they are
+  tracked as hardening work and must not be treated as the preferred integration pattern.

@@ -34,6 +34,34 @@ func TestPythonMetadataFilterEmitsAndDrops(t *testing.T) {
 	}
 }
 
+// The no-python_main fallback must pass real zone transitions through
+// unchanged but drop per-frame detector/pose metadata frames, so a
+// model-only deepstream workflow does not flood the spool with events that
+// fail the published output schema.
+func TestNoPythonMainFallbackDropsMetadataFrames(t *testing.T) {
+	python, err := exec.LookPath("python")
+	if err != nil {
+		t.Skip("python is not installed")
+	}
+	filter, err := startPythonMetadataFilter(context.Background(), python, t.TempDir(), t.TempDir(), noPythonMainFallbackSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer filter.close()
+
+	// A real zone transition — passes through.
+	payload, _, _, emit, err := filter.apply(json.RawMessage(`{"camera_key":"cam1","zone_id":"z1","track_id":3,"transition":"entered","inside":true}`), "zone.entered")
+	if err != nil || !emit || !json.Valid(payload) {
+		t.Fatalf("zone transition should pass through: emit=%v err=%v payload=%s", emit, err, payload)
+	}
+
+	// A per-frame primary-detector metadata frame — dropped.
+	_, _, _, emit, err = filter.apply(json.RawMessage(`{"camera_key":"cam1","frame_num":42,"models":{"det":{"task":"detect","objects":[{"track_id":1,"class_id":0}]}}}`), "zone.entered")
+	if err != nil || emit {
+		t.Fatalf("metadata frame should be dropped: emit=%v err=%v", emit, err)
+	}
+}
+
 func TestPalletManualMoveExampleEmitsAfterConsecutiveContact(t *testing.T) {
 	python, err := exec.LookPath("python")
 	if err != nil {

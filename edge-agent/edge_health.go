@@ -15,14 +15,16 @@ import (
 )
 
 type ResourceHealth struct {
-	CPUPercent     float64 `json:"cpu_percent"`
-	RAMUsedBytes   uint64  `json:"ram_used_bytes"`
-	RAMTotalBytes  uint64  `json:"ram_total_bytes"`
-	DiskUsedBytes  uint64  `json:"disk_used_bytes"`
-	DiskTotalBytes uint64  `json:"disk_total_bytes"`
-	GPUPercent     float64 `json:"gpu_percent,omitempty"`
-	TemperatureC   float64 `json:"temperature_c,omitempty"`
-	UptimeSec      float64 `json:"uptime_sec"`
+	CPUPercent      float64 `json:"cpu_percent"`
+	RAMUsedBytes    uint64  `json:"ram_used_bytes"`
+	RAMTotalBytes   uint64  `json:"ram_total_bytes"`
+	DiskUsedBytes   uint64  `json:"disk_used_bytes"`
+	DiskTotalBytes  uint64  `json:"disk_total_bytes"`
+	DiskUsedPercent float64 `json:"disk_used_percent"`
+	DiskPressure    string  `json:"disk_pressure,omitempty"`
+	GPUPercent      float64 `json:"gpu_percent,omitempty"`
+	TemperatureC    float64 `json:"temperature_c,omitempty"`
+	UptimeSec       float64 `json:"uptime_sec"`
 }
 
 type RuntimeHealth struct {
@@ -129,6 +131,10 @@ func collectResourceHealth(path string) ResourceHealth {
 		result.RAMUsedBytes = (values["MemTotal"] - values["MemAvailable"]) * 1024
 	}
 	result.DiskUsedBytes, result.DiskTotalBytes = diskUsage(path)
+	if result.DiskTotalBytes > 0 {
+		result.DiskUsedPercent = 100 * float64(result.DiskUsedBytes) / float64(result.DiskTotalBytes)
+	}
+	result.DiskPressure = currentDiskPressure()
 	if data, err := os.ReadFile("/proc/stat"); err == nil {
 		fields := strings.Fields(strings.SplitN(string(data), "\n", 2)[0])
 		if len(fields) >= 5 {

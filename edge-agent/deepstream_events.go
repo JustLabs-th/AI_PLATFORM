@@ -148,6 +148,12 @@ func (s *deepStreamEventSink) handle(detection deepStreamDetection) error {
 			return nil
 		}
 	}
+	// Per-frame detection metadata is also used by Live AI Overlay and may not
+	// carry an exact-frame snapshot. Do not enqueue impossible still work: it
+	// previously produced several guaranteed failures per second and obscured
+	// the GPU fault that operators actually needed to see. Video evidence can
+	// still proceed independently when requested.
+	evidence = evidenceSupportedByDetection(evidence, detection.SnapshotPath)
 
 	record := EventSpoolRecord{
 		Envelope: EventEnvelope{
@@ -169,6 +175,21 @@ func (s *deepStreamEventSink) handle(detection deepStreamDetection) error {
 			Payload: detection.Payload, Request: *evidence, SnapshotPath: detection.SnapshotPath})
 	}
 	return nil
+}
+
+func evidenceSupportedByDetection(request *EvidenceRequest, snapshotPath string) *EvidenceRequest {
+	if request == nil {
+		return nil
+	}
+	normalized := *request
+	if snapshotPath == "" {
+		normalized.Snapshot = false
+		normalized.ObjectCrop = false
+	}
+	if !normalized.Snapshot && !normalized.ObjectCrop && normalized.VideoBeforeSec == 0 && normalized.VideoAfterSec == 0 {
+		return nil
+	}
+	return &normalized
 }
 
 // ingestDeepStreamEvents consumes the v1 runtime's stdout as strict

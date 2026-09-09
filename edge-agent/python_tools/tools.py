@@ -24,7 +24,10 @@ from typing import Any, Dict, List, Optional, Union
 
 logger = logging.getLogger("tianyan.workflow.tools")
 if not logger.handlers:
-    handler = logging.StreamHandler(sys.stdout)
+    # stdout is reserved for the metadata runner's NDJSON protocol.  Tool and
+    # background health-check logs must never share that stream or they can
+    # corrupt a response line while the Go bridge is decoding it.
+    handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(logging.Formatter('[%(asctime)s] [%(levelname)s] %(message)s'))
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)
@@ -322,11 +325,72 @@ class HTTPTool:
         logger.info(f"[tools.http.post] POST via {tool_key}")
 
         try:
-            import httpx
-            headers = kwargs.pop("headers", {})
+            # The generator commonly uses json=...; normalize that alias while
+            # keeping json_data as the stable tool API.
+            if json_data is None and "json" in kwargs:
+                json_data = kwargs.pop("json")
+            headers = dict(kwargs.pop("headers", {}) or {})
             if cfg.get("auth_header"):
                 headers["Authorization"] = cfg.get("auth_header")
-            return _health_call("http", tool_key, lambda: httpx.post(url, json=json_data, headers=headers, timeout=timeout, **kwargs))
+            try:
+                import httpx
+                return _health_call("http", tool_key, lambda: httpx.post(
+                    url, json=json_data, headers=headers, timeout=timeout, **kwargs))
+            except ImportError:
+                import urllib.request
+                import ssl
+                body = json.dumps(json_data).encode("utf-8") if json_data is not None else None
+                request = urllib.request.Request(url, data=body, headers={
+                    **headers, "Content-Type": "application/json"}, method="POST")
+                # Internal platform endpoints currently use a legacy RSA
+                # certificate. Keep normal CA verification, but lower OpenSSL
+                # security level only for this explicitly configured fallback
+                # so Jetson's system OpenSSL can negotiate it.
+                context = ssl.create_default_context()
+                try:
+                    context.set_ciphers("DEFAULT:@SECLEVEL=0")
+                except ssl.SSLError:
+                    pass
+                # urllib does not understand CIDR entries in NO_PROXY.  Edge
+                # to platform traffic must stay on the LAN, never traverse
+                # the outbound proxy (which presents a different certificate).
+                opener = urllib.request.build_opener(
+                    urllib.request.ProxyHandler({}),
+                    urllib.request.HTTPSHandler(context=context),
+                )
+                try:
+                    return _health_call("http", tool_key, lambda: opener.open(
+                        request, timeout=timeout).read())
+                except Exception as error:
+                    # A certificate that will not verify is NOT retried without
+                    # verification by default: doing so silently turns every
+                    # POST — including to operator-configured external URLs —
+                    # into a MITM-open request, and the downgrade is invisible.
+                    # An operator who genuinely faces the platform's legacy
+                    # self-signed internal cert must opt in explicitly per Edge
+                    # with AI_HTTP_TOOL_ALLOW_INSECURE_TLS=1; even then it is
+                    # logged loudly on every use.
+                    if "CERTIFICATE_VERIFY_FAILED" not in str(error):
+                        raise
+                    if os.environ.get("AI_HTTP_TOOL_ALLOW_INSECURE_TLS", "").strip().lower() not in ("1", "true", "yes"):
+                        raise RuntimeError(
+                            f"[tools.http.post] TLS certificate verification failed for {tool_key}: "
+                            f"{error}. Install the endpoint's CA on this Edge, or set "
+                            f"AI_HTTP_TOOL_ALLOW_INSECURE_TLS=1 to deliberately disable verification "
+                            f"for this Edge (unsafe — exposes this request to interception)."
+                        ) from error
+                    logger.warning(
+                        "[tools.http.post] SENDING WITHOUT TLS VERIFICATION to %s "
+                        "(AI_HTTP_TOOL_ALLOW_INSECURE_TLS is set) — this request can be intercepted",
+                        tool_key,
+                    )
+                    insecure = ssl._create_unverified_context()
+                    insecure_opener = urllib.request.build_opener(
+                        urllib.request.ProxyHandler({}),
+                        urllib.request.HTTPSHandler(context=insecure),
+                    )
+                    return _health_call("http", tool_key, lambda: insecure_opener.open(
+                        request, timeout=timeout).read())
         except Exception as e:
             logger.error(f"[tools.http.post] Request failed: {e}")
             raise
@@ -885,7 +949,10 @@ class EventTool:
     def _enqueue(self, event_id: str, record: Dict[str, Any]):
         spool_dir = os.environ.get("EVENT_SPOOL_DIR", "/var/lib/edge-agent/event-spool")
         max_items = int(os.environ.get("EVENT_SPOOL_MAX_ITEMS", "10000"))
-        max_bytes = int(os.environ.get("EVENT_SPOOL_MAX_BYTES", str(256 * 1024 * 1024)))
+        # Default MUST match config.go's EVENT_SPOOL_MAX_BYTES default. If the
+        # two disagree, the Go disk-guardian frees space up to its own limit
+        # while tools.event.emit keeps rejecting against a lower one.
+        max_bytes = int(os.environ.get("EVENT_SPOOL_MAX_BYTES", str(512 * 1024 * 1024)))
         os.makedirs(spool_dir, mode=0o700, exist_ok=True)
         encoded = json.dumps(record, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 

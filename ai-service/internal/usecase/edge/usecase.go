@@ -13,9 +13,12 @@ import (
 )
 
 var (
-	ErrNotFound       = errors.New("edge not found")
-	ErrCameraNotFound = errors.New("camera not found")
-	ErrUnauthorized   = errors.New("invalid edge token")
+	ErrNotFound          = errors.New("edge not found")
+	ErrCameraNotFound    = errors.New("camera not found")
+	ErrUnauthorized      = errors.New("invalid edge token")
+	ErrAccessDisabled    = errors.New("edge access disabled")
+	ErrInvalidAccess     = errors.New("invalid edge access status")
+	ErrActiveDeployments = errors.New("edge has active deployments")
 )
 
 // OfflineAfter — edge ที่ไม่ส่ง heartbeat เกินนี้ถือว่า offline
@@ -36,12 +39,13 @@ func (uc *UseCase) Register(ctx context.Context, projectID, name, deviceType str
 		return nil, "", err
 	}
 	e := &domain.Edge{
-		ProjectID:    projectID,
+		ProjectID:    optionalProjectID(projectID),
 		EdgeKey:      generateKey(),
 		Name:         name,
 		DeviceType:   deviceType,
 		APITokenHash: hash,
 		Status:       domain.EdgeStatusOffline,
+		AccessStatus: domain.EdgeAccessActive,
 	}
 	if err := uc.repo.CreateEdge(ctx, e); err != nil {
 		return nil, "", err
@@ -57,6 +61,9 @@ func (uc *UseCase) Heartbeat(ctx context.Context, tokenHash, ip string, payload 
 	}
 	if e == nil {
 		return nil, ErrUnauthorized
+	}
+	if e.AccessStatus == domain.EdgeAccessDisabled {
+		return nil, ErrAccessDisabled
 	}
 
 	meta, err := json.Marshal(map[string]any{
@@ -143,6 +150,10 @@ func (uc *UseCase) ListAll(ctx context.Context, limit int) ([]domain.Edge, error
 
 // RegisterWithKey creates a new edge using a caller-supplied edge_key (or auto-generates one).
 func (uc *UseCase) RegisterWithKey(ctx context.Context, projectID, edgeKey, name, deviceType string) (*domain.Edge, string, error) {
+	return uc.RegisterInventory(ctx, projectID, edgeKey, name, "", "", deviceType)
+}
+
+func (uc *UseCase) RegisterInventory(ctx context.Context, projectID, edgeKey, name, edgeModel, serialNumber, deviceType string) (*domain.Edge, string, error) {
 	token, hash, err := generateToken()
 	if err != nil {
 		return nil, "", err
@@ -151,12 +162,15 @@ func (uc *UseCase) RegisterWithKey(ctx context.Context, projectID, edgeKey, name
 		edgeKey = generateKey()
 	}
 	e := &domain.Edge{
-		ProjectID:    projectID,
+		ProjectID:    optionalProjectID(projectID),
 		EdgeKey:      edgeKey,
 		Name:         name,
+		EdgeModel:    edgeModel,
+		SerialNumber: optionalProjectID(serialNumber),
 		DeviceType:   deviceType,
 		APITokenHash: hash,
 		Status:       domain.EdgeStatusOffline,
+		AccessStatus: domain.EdgeAccessActive,
 	}
 	if err := uc.repo.CreateEdge(ctx, e); err != nil {
 		return nil, "", err
@@ -197,6 +211,13 @@ func (uc *UseCase) DeleteByKey(ctx context.Context, edgeKey string) error {
 	if e == nil {
 		return ErrNotFound
 	}
+	active, err := uc.repo.HasActiveEdgeDeployments(ctx, e.ID)
+	if err != nil {
+		return err
+	}
+	if active {
+		return ErrActiveDeployments
+	}
 	return uc.repo.DeleteEdge(ctx, e.ID)
 }
 
@@ -217,6 +238,71 @@ func (uc *UseCase) RotateToken(ctx context.Context, edgeKey string) (*domain.Edg
 		return nil, "", err
 	}
 	return e, token, nil
+}
+
+// AssignToProject binds a registry-owned Edge to one project. Reassignment is
+// explicit and replaces the previous binding atomically.
+func (uc *UseCase) AssignToProject(ctx context.Context, edgeKey, projectID, assignedBy string) (*domain.Edge, error) {
+	e, err := uc.GetByKey(ctx, edgeKey)
+	if err != nil {
+		return nil, err
+	}
+	if e.AssignedProjectID() != "" && e.AssignedProjectID() != projectID {
+		active, checkErr := uc.repo.HasActiveEdgeDeployments(ctx, e.ID)
+		if checkErr != nil {
+			return nil, checkErr
+		}
+		if active {
+			return nil, ErrActiveDeployments
+		}
+	}
+	if err := uc.repo.AssignEdgeToProject(ctx, e.ID, projectID, assignedBy); err != nil {
+		return nil, err
+	}
+	e.ProjectID = optionalProjectID(projectID)
+	now := time.Now()
+	e.AssignedBy = optionalProjectID(assignedBy)
+	e.AssignedAt = &now
+	return e, nil
+}
+
+func (uc *UseCase) UnassignFromProject(ctx context.Context, edgeKey string) (*domain.Edge, error) {
+	e, err := uc.GetByKey(ctx, edgeKey)
+	if err != nil {
+		return nil, err
+	}
+	active, err := uc.repo.HasActiveEdgeDeployments(ctx, e.ID)
+	if err != nil {
+		return nil, err
+	}
+	if active {
+		return nil, ErrActiveDeployments
+	}
+	if err := uc.repo.UnassignEdgeFromProject(ctx, e.ID); err != nil {
+		return nil, err
+	}
+	e.ProjectID = nil
+	e.AssignedBy = nil
+	e.AssignedAt = nil
+	return e, nil
+}
+
+func (uc *UseCase) SetAccess(ctx context.Context, edgeKey, accessStatus string) (*domain.Edge, error) {
+	if accessStatus != domain.EdgeAccessActive && accessStatus != domain.EdgeAccessDisabled {
+		return nil, ErrInvalidAccess
+	}
+	e, err := uc.GetByKey(ctx, edgeKey)
+	if err != nil {
+		return nil, err
+	}
+	if err := uc.repo.UpdateEdgeAccess(ctx, e.ID, accessStatus); err != nil {
+		return nil, err
+	}
+	e.AccessStatus = accessStatus
+	if accessStatus == domain.EdgeAccessDisabled {
+		e.Status = domain.EdgeStatusOffline
+	}
+	return e, nil
 }
 
 // ListAllWithDetails returns all edges with their cameras and project names (admin use).
@@ -260,6 +346,9 @@ func (uc *UseCase) ValidateToken(ctx context.Context, plainToken string) (*domai
 	if e == nil {
 		return nil, ErrUnauthorized
 	}
+	if e.AccessStatus == domain.EdgeAccessDisabled {
+		return nil, ErrAccessDisabled
+	}
 	return e, nil
 }
 
@@ -282,4 +371,11 @@ func generateKey() string {
 	b := make([]byte, 6)
 	rand.Read(b)
 	return "edge-" + hex.EncodeToString(b)
+}
+
+func optionalProjectID(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
 }

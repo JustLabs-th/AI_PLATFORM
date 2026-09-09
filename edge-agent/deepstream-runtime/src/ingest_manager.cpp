@@ -23,6 +23,7 @@
 //   {"type":"ingest_stats","camera_key":...,...}         every stats tick
 #include <gst/gst.h>
 #include <gst/app/gstappsink.h>  // evidence snapshots are pulled out via appsink
+#include <gst/app/gstappsrc.h>   // MVS preview frames are pushed in via appsrc
 #include <gst/sdp/sdp.h>         // SDP offer/answer for WebRTC preview (Phase 5)
 #define GST_USE_UNSTABLE_API     // gst/webrtc is still API-unstable upstream
 #include <gst/webrtc/webrtc.h>
@@ -34,9 +35,18 @@
 #include <nvdsmeta.h>
 #include <glib/gstdio.h>  // g_mkdir_with_parents, for the evidence buffer directory
 
+#ifdef HAVE_MVS
+// Hikrobot MVS SDK — GigE Vision camera discovery/read/apply (config path).
+// Soft-guarded by CMake: absent SDK => the mvs_* control ops answer
+// "MVS SDK not built in" and nothing here is compiled.
+#include <MvCameraControl.h>
+#endif
+
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <deque>
 #include <fstream>
@@ -46,7 +56,9 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -100,6 +112,10 @@ constexpr guint kSnapshotMaxFiles = 64;
 struct CameraSpec {
   std::string camera_key;
   std::string uri;   // secret: never logged, never serialized
+  std::string source_kind{"rtsp"};
+  std::string serial_number;
+  std::string device_ip;
+  std::string pixel_format;
   int latency_ms{200};
   int source_id{-1};
 };
@@ -151,6 +167,15 @@ struct CameraSource {
   GstPad* decode_tee_pad{};     // request pad on the encoded tee feeding decode
   std::string decode_codec;     // codec the current decoder was built for
 
+  // MVS raw source: appsrc(BGR host memory) -> videoconvert ->
+  // nvvideoconvert -> NVMM tee. These are separate from the RTSP encoded
+  // source/decode members because no codec or hardware decoder is involved.
+  GstElement* mvs_appsrc{};
+  GstElement* mvs_queue{};
+  GstElement* mvs_cpu_convert{};
+  GstElement* mvs_nv_convert{};
+  GstElement* mvs_caps{};
+
   // Evidence recording: encoded tee -> queue -> splitmuxsink, writing rolling
   // 1s segments directly to the Agent-owned buffer directory. Lives at
   // PIPELINE level like the tee itself — built once per camera, independent
@@ -165,17 +190,22 @@ struct CameraSource {
 
   // Browser-compatible preview source for cameras whose own codec is not one
   // browsers accept over WebRTC (H.265):
-  //   NVMM tee -> queue -> nvvideoconvert -> nvv4l2h264enc -> h264parse -> tee
+  //   NVMM tee -> queue -> nvvideoconvert -> videoconvert -> videoscale
+  //            -> x264enc/nvv4l2h264enc -> h264parse -> tee
   // Built once per camera and shared by every viewer, for the same reason
   // decode is shared: NVENC sessions are a small fixed hardware resource, and
   // one encoder per viewer would exhaust them at three or four people watching.
   // H.264 cameras never build this — their viewers attach straight to the
   // encoded tee and cost no GPU at all.
   GstElement* preview_convert{};
+  GstElement* preview_cpu_convert{};
+  GstElement* preview_scale{};
   GstElement* preview_encoder{};
   GstElement* preview_parse{};
   GstElement* preview_tee{};
   GstPad* preview_tee_pad{};    // request pad on the NVMM tee
+  bool preview_input_logged{};
+  bool preview_output_logged{};
 
   // Exact-frame snapshots: NVMM tee -> queue -> nvjpegenc -> appsink, keeping
   // the last few decoded frames as JPEGs so a zone event can be matched to the
@@ -244,6 +274,7 @@ struct BranchInference {
   double iou{0.45};
   int max_objects{300};
   int num_classes{1};
+  std::vector<std::string> class_names;
 };
 
 struct WorkflowBranch;
@@ -300,6 +331,7 @@ struct Zone {
   std::string id;
   std::string name;
   std::vector<Point> polygon;
+  std::string trigger_mode{"entry"};
 };
 
 struct TrackState {
@@ -397,6 +429,9 @@ struct WorkflowBranch {
   int stale_track_frames{90};
   std::string class_name{"object"};
   gint64 events_emitted{};
+  // Full-frame primary detections feed metadata logic (OCR/grouping) at a
+  // bounded rate. Owned by the branch streaming thread, like tracks.
+  std::map<int, gint64> last_primary_metadata_emit_us;
 
   GstElement* mux{};
   GstElement* infer{};
@@ -913,6 +948,9 @@ void teardown_snapshot_leg(Manager& manager, CameraSource& source);
 // Returns false when decode cannot exist *yet* (codec still unnegotiated),
 // which is not an error: source_pad_added calls again once the codec is known.
 bool ensure_decode(Manager& manager, CameraSource& source) {
+  // MVS already enters the topology as raw NVMM frames; there is no encoded
+  // tee and no decoder to build.
+  if (source.spec.source_kind == "mvs") return source.nvmm_tee != nullptr;
   if (source.nvmm_tee && source.decode_codec == source.codec) return true;
   if (source.codec.empty()) return false;  // caller retries after negotiation
   // A codec change can only come from a rebind or a camera reconfigured behind
@@ -1467,6 +1505,16 @@ struct PreviewSession {
   std::string state{"connecting"};
   gint64 started_us{};
   gint64 last_overlay_us{};
+  // MVS preview: a directly-attached GigE camera that is not in the ingest
+  // topology. Instead of a tee tap, the native MVS worker grabs frames and
+  // pushes them into `appsrc`; the rest of the leg (encode -> pay -> webrtcbin)
+  // is otherwise identical to the RTSP path.
+  bool is_mvs{false};
+  GstElement* appsrc{};
+  GstElement* convert{};
+  GstElement* scale{};
+  GstElement* scaps{};
+  GstElement* enc{};
 };
 
 // Signal handlers run on webrtcbin's own threads, where the PreviewSession may
@@ -1527,6 +1575,8 @@ void emit_preview_offer(const std::string& session_id, const std::string& camera
 
 void preview_on_ice_candidate(GstElement*, guint mline, gchar* candidate, gpointer user_data) {
   auto* ctx = static_cast<PreviewSignalCtx*>(user_data);
+  log_line("", "preview session " + ctx->session_id + " Edge ICE candidate=" +
+                   (candidate ? std::string(candidate) : std::string("<end>")));
   JsonBuilder* b = json_builder_new();
   json_builder_begin_object(b);
   json_builder_set_member_name(b, "type");
@@ -1579,6 +1629,8 @@ void preview_on_ice_state(GstElement* webrtc, GParamSpec*, gpointer user_data) {
   auto* ctx = static_cast<PreviewSignalCtx*>(user_data);
   GstWebRTCICEConnectionState state;
   g_object_get(webrtc, "ice-connection-state", &state, nullptr);
+  log_line("", "preview session " + ctx->session_id + " ICE state=" +
+                   std::to_string(static_cast<int>(state)));
   switch (state) {
     case GST_WEBRTC_ICE_CONNECTION_STATE_CONNECTED:
     case GST_WEBRTC_ICE_CONNECTION_STATE_COMPLETED:
@@ -1600,6 +1652,17 @@ void preview_on_ice_state(GstElement* webrtc, GParamSpec*, gpointer user_data) {
 
 void teardown_preview(Manager& manager, PreviewSession& session);
 
+// Defined after the mvs namespace (needs mvs::g_worker). Builds a standalone
+// appsrc -> videoconvert -> x264enc -> rtph264pay -> webrtcbin leg for a
+// directly-attached GigE camera and starts the MVS grab feed. `obj` is the
+// start_preview op — it carries serial_number/device_ip/pixel_format.
+bool build_mvs_preview_session(Manager& manager, JsonObject* obj, PreviewSession& session);
+// Tells the MVS worker to stop grabbing and release the camera. No-op without
+// the MVS SDK compiled in.
+void mvs_stop_preview_feed();
+bool build_mvs_ingest_source(Manager& manager, CameraSource& source, JsonObject* obj);
+void teardown_mvs_ingest_source(Manager& manager, CameraSource& source);
+
 // Preview is capped well below camera resolution: a viewer is watching in a
 // browser panel, and encoding 2K or 4K per camera buys nothing visible while
 // costing NVENC bandwidth that inference and evidence have better uses for.
@@ -1611,6 +1674,26 @@ constexpr int kPreviewMaxHeight = 720;
 constexpr guint kPreviewIdrInterval = 30;
 constexpr guint kPreviewBitrate = 2000000;  // 2 Mbps, ample for 720p preview
 
+GstPadProbeReturn preview_input_probe(GstPad*, GstPadProbeInfo* info, gpointer user_data) {
+  auto* source = static_cast<CameraSource*>(user_data);
+  if ((GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) &&
+      !source->preview_input_logged) {
+    source->preview_input_logged = true;
+    log_line(source->spec.camera_key, "preview received first NVMM frame");
+  }
+  return GST_PAD_PROBE_OK;
+}
+
+GstPadProbeReturn preview_output_probe(GstPad*, GstPadProbeInfo* info, gpointer user_data) {
+  auto* source = static_cast<CameraSource*>(user_data);
+  if ((GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) &&
+      !source->preview_output_logged) {
+    source->preview_output_logged = true;
+    log_line(source->spec.camera_key, "preview produced first H264 frame");
+  }
+  return GST_PAD_PROBE_OK;
+}
+
 // ensure_preview_transcode builds the shared H.265 -> H.264 preview source.
 // Requires decode, which it does not build itself: callers hold the decision
 // about whether this camera is allowed to occupy a decoder session.
@@ -1621,14 +1704,19 @@ bool ensure_preview_transcode(Manager& manager, CameraSource& source) {
   const std::string name = "camera-" + std::to_string(source.spec.source_id) + "-preview-enc";
   GstElement* queue = gst_element_factory_make("queue", (name + "-queue").c_str());
   GstElement* convert = gst_element_factory_make("nvvideoconvert", (name + "-convert").c_str());
+  GstElement* cpu_convert = gst_element_factory_make("videoconvert", (name + "-cpu-convert").c_str());
+  GstElement* scale = gst_element_factory_make("videoscale", (name + "-scale").c_str());
   GstElement* caps = gst_element_factory_make("capsfilter", (name + "-caps").c_str());
   GstElement* encoder = gst_element_factory_make("nvv4l2h264enc", (name + "-h264enc").c_str());
+  const bool hardware_encoder = encoder != nullptr;
+  if (!encoder) encoder = gst_element_factory_make("x264enc", (name + "-x264enc").c_str());
   GstElement* parse = gst_element_factory_make("h264parse", (name + "-parse").c_str());
   GstElement* tee = gst_element_factory_make("tee", (name + "-tee").c_str());
-  if (!queue || !convert || !caps || !encoder || !parse || !tee) {
+  if (!queue || !convert || !cpu_convert || !scale || !caps || !encoder || !parse || !tee) {
     log_line(source.spec.camera_key,
-             "missing GStreamer elements for preview transcode (nvvideoconvert/nvv4l2h264enc)");
-    for (GstElement* e : {queue, convert, caps, encoder, parse, tee}) if (e) gst_object_unref(e);
+             "missing GStreamer elements for preview transcode (nvvideoconvert/H.264 encoder)");
+    for (GstElement* e : {queue, convert, cpu_convert, scale, caps, encoder, parse, tee})
+      if (e) gst_object_unref(e);
     return false;
   }
 
@@ -1638,37 +1726,57 @@ bool ensure_preview_transcode(Manager& manager, CameraSource& source) {
   g_object_set(queue, "leaky", 2, "max-size-buffers", kNvmmLegQueueBuffers,
                "max-size-bytes", 0, "max-size-time", static_cast<guint64>(0), nullptr);
 
-  GstCaps* scaled = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "NV12",
+  // Orin Nano has no NVENC. In that case nvvideoconvert downloads the NVMM
+  // surface to host memory, then ordinary videoconvert/videoscale negotiate
+  // the browser-safe I420 format consumed by x264enc. Asking nvvideoconvert to
+  // do the download, colour conversion, and scaling in one step produced a
+  // valid WebRTC connection but no decodable media.
+  GstCaps* scaled = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING,
+                                        hardware_encoder ? "NV12" : "I420",
                                         "width", G_TYPE_INT, kPreviewMaxWidth,
                                         "height", G_TYPE_INT, kPreviewMaxHeight, nullptr);
-  gst_caps_set_features(scaled, 0, gst_caps_features_new("memory:NVMM", nullptr));
+  if (hardware_encoder)
+    gst_caps_set_features(scaled, 0, gst_caps_features_new("memory:NVMM", nullptr));
   g_object_set(caps, "caps", scaled, nullptr);
   gst_caps_unref(scaled);
 
   // insert-sps-pps matters as much here as config-interval does on the
   // passthrough path: without it a viewer joining between IDRs never receives
   // parameter sets and shows nothing at all.
-  g_object_set(encoder,
-               "bitrate", kPreviewBitrate,
-               "insert-sps-pps", TRUE,
-               "idrinterval", kPreviewIdrInterval,
-               "iframeinterval", kPreviewIdrInterval,
-               "maxperf-enable", TRUE,
-               nullptr);
+  if (hardware_encoder) {
+    g_object_set(encoder,
+                 "bitrate", kPreviewBitrate,
+                 "insert-sps-pps", TRUE,
+                 "idrinterval", kPreviewIdrInterval,
+                 "iframeinterval", kPreviewIdrInterval,
+                 "maxperf-enable", TRUE,
+                 nullptr);
+  } else {
+    g_object_set(encoder, "tune", 0x00000004, "speed-preset", 1,
+                 "key-int-max", static_cast<guint>(kPreviewIdrInterval),
+                 "bitrate", static_cast<guint>(kPreviewBitrate / 1000), "bframes", 0, nullptr);
+  }
   g_object_set(parse, "config-interval", -1, nullptr);
   g_object_set(tee, "allow-not-linked", TRUE, nullptr);
 
-  gst_bin_add_many(GST_BIN(manager.pipeline), queue, convert, caps, encoder, parse, tee, nullptr);
-  if (!gst_element_link_many(queue, convert, caps, encoder, parse, tee, nullptr)) {
+  gst_bin_add_many(GST_BIN(manager.pipeline), queue, convert, cpu_convert, scale, caps, encoder,
+                   parse, tee, nullptr);
+  const bool chain_linked = hardware_encoder
+      ? gst_element_link_many(queue, convert, caps, encoder, parse, tee, nullptr)
+      : gst_element_link_many(queue, convert, cpu_convert, scale, caps, encoder, parse, tee,
+                              nullptr);
+  if (!chain_linked) {
     log_line(source.spec.camera_key, "failed to link the preview transcode leg");
-    for (GstElement* e : {queue, convert, caps, encoder, parse, tee}) {
+    for (GstElement* e : {queue, convert, cpu_convert, scale, caps, encoder, parse, tee}) {
       gst_element_set_state(e, GST_STATE_NULL);
       gst_bin_remove(GST_BIN(manager.pipeline), e);
     }
     return false;
   }
 
-  for (GstElement* e : {queue, convert, caps, encoder, parse, tee})
+  // Match the proven standalone MVS preview ordering: downstream first. This
+  // prevents the live NVMM tee from pushing into a half-transitioned encoder.
+  for (GstElement* e : {tee, parse, encoder, caps, scale, cpu_convert, convert, queue})
     gst_element_sync_state_with_parent(e);
 
   GstPad* tee_pad = request_pad(source.nvmm_tee, "src_%u");
@@ -1681,7 +1789,7 @@ bool ensure_preview_transcode(Manager& manager, CameraSource& source) {
       gst_element_release_request_pad(source.nvmm_tee, tee_pad);
       gst_object_unref(tee_pad);
     }
-    for (GstElement* e : {queue, convert, caps, encoder, parse, tee}) {
+    for (GstElement* e : {queue, convert, cpu_convert, scale, caps, encoder, parse, tee}) {
       gst_element_set_state(e, GST_STATE_NULL);
       gst_bin_remove(GST_BIN(manager.pipeline), e);
     }
@@ -1689,6 +1797,8 @@ bool ensure_preview_transcode(Manager& manager, CameraSource& source) {
   }
 
   source.preview_convert = convert;
+  source.preview_cpu_convert = cpu_convert;
+  source.preview_scale = scale;
   source.preview_encoder = encoder;
   source.preview_parse = parse;
   source.preview_tee = tee;
@@ -1697,7 +1807,17 @@ bool ensure_preview_transcode(Manager& manager, CameraSource& source) {
   // the handles that teardown needs on the source itself.
   g_object_set_data(G_OBJECT(tee), "preview-queue", queue);
   g_object_set_data(G_OBJECT(tee), "preview-caps", caps);
-  log_line(source.spec.camera_key, "preview transcode ready (H.265 -> H.264)");
+  source.preview_input_logged = false;
+  source.preview_output_logged = false;
+  GstPad* convert_sink = gst_element_get_static_pad(convert, "sink");
+  gst_pad_add_probe(convert_sink, GST_PAD_PROBE_TYPE_BUFFER, preview_input_probe, &source, nullptr);
+  gst_object_unref(convert_sink);
+  GstPad* encoder_src = gst_element_get_static_pad(encoder, "src");
+  gst_pad_add_probe(encoder_src, GST_PAD_PROBE_TYPE_BUFFER, preview_output_probe, &source, nullptr);
+  gst_object_unref(encoder_src);
+  log_line(source.spec.camera_key,
+           std::string("preview transcode ready (") +
+               (hardware_encoder ? "NVENC" : "x264 fallback") + ")");
   return true;
 }
 
@@ -1715,14 +1835,20 @@ void teardown_preview_transcode(Manager& manager, CameraSource& source) {
     gst_object_unref(source.preview_tee_pad);
     source.preview_tee_pad = nullptr;
   }
-  for (GstElement* e : {queue, source.preview_convert, caps, source.preview_encoder,
-                        source.preview_parse, source.preview_tee}) {
+  // Drain teardown from downstream to upstream. x264enc/webrtc can wait for
+  // their downstream peer while changing state; nulling the input queue first
+  // leaves that wait with no task able to complete it.
+  for (GstElement* e : {source.preview_tee, source.preview_parse, source.preview_encoder,
+                        caps, source.preview_scale, source.preview_cpu_convert,
+                        source.preview_convert, queue}) {
     if (!e) continue;
     gst_element_set_state(e, GST_STATE_NULL);
     gst_bin_remove(GST_BIN(manager.pipeline), e);
   }
-  source.preview_convert = source.preview_encoder = nullptr;
+  source.preview_convert = source.preview_cpu_convert = source.preview_scale = nullptr;
+  source.preview_encoder = nullptr;
   source.preview_parse = source.preview_tee = nullptr;
+  source.preview_input_logged = source.preview_output_logged = false;
   log_line(source.spec.camera_key, "preview transcode stopped");
 }
 
@@ -1730,14 +1856,14 @@ void teardown_preview_transcode(Manager& manager, CameraSource& source) {
 // false with the session already cleaned up on any failure, so a viewer that
 // cannot be served never leaves half a leg on a healthy camera.
 bool build_preview_session(Manager& manager, CameraSource& source, PreviewSession& session) {
-  if (!source.tee) {
+  if (!source.tee && source.spec.source_kind != "mvs") {
     emit_preview_state(session.session_id, "failed", "camera has no stream yet");
     return false;
   }
   // The camera's codec is only known once RTSP has negotiated. Refusing here is
   // better than guessing H.264 and producing an SDP that describes a stream we
   // are not actually sending.
-  if (source.codec.empty()) {
+  if (source.codec.empty() && source.spec.source_kind != "mvs") {
     emit_preview_state(session.session_id, "failed", "camera codec not negotiated yet");
     return false;
   }
@@ -1747,7 +1873,13 @@ bool build_preview_session(Manager& manager, CameraSource& source, PreviewSessio
   // instead, which does cost a decoder and an encoder session but only once per
   // camera no matter how many people are watching.
   GstElement* feed_tee = nullptr;
-  if (source.codec == "h264") {
+  if (source.spec.source_kind == "mvs") {
+    if (!ensure_preview_transcode(manager, source)) {
+      emit_preview_state(session.session_id, "failed", "could not start MVS preview transcode");
+      return false;
+    }
+    feed_tee = source.preview_tee;
+  } else if (source.codec == "h264") {
     feed_tee = source.tee;
   } else if (source.codec == "h265") {
     if (!ensure_decode(manager, source) || !ensure_preview_transcode(manager, source)) {
@@ -1830,19 +1962,6 @@ bool build_preview_session(Manager& manager, CameraSource& source, PreviewSessio
     return false;
   }
 
-  g_signal_connect_data(webrtc, "on-negotiation-needed",
-                        G_CALLBACK(preview_on_negotiation_needed),
-                        preview_ctx_new(session.session_id, webrtc),
-                        preview_ctx_free, static_cast<GConnectFlags>(0));
-  g_signal_connect_data(webrtc, "on-ice-candidate",
-                        G_CALLBACK(preview_on_ice_candidate),
-                        preview_ctx_new(session.session_id, webrtc),
-                        preview_ctx_free, static_cast<GConnectFlags>(0));
-  g_signal_connect_data(webrtc, "notify::ice-connection-state",
-                        G_CALLBACK(preview_on_ice_state),
-                        preview_ctx_new(session.session_id, webrtc),
-                        preview_ctx_free, static_cast<GConnectFlags>(0));
-
   // PLAYING before joining the live tee — the ordering that every other leg
   // here follows, and the one whose absence stopped a camera's streaming task.
   for (GstElement* e : {queue, parse, pay, caps, webrtc}) gst_element_sync_state_with_parent(e);
@@ -1873,11 +1992,46 @@ bool build_preview_session(Manager& manager, CameraSource& source, PreviewSessio
   session.tee_pad = tee_pad;
   session.tee = feed_tee;
   session.started_us = g_get_monotonic_time();
+
+  // Connect signaling only after the live media leg exists. With an already
+  // running shared transcode, webrtcbin can otherwise request negotiation
+  // while it has no upstream media and never request it again after tee link,
+  // leaving an attached session with no SDP offer.
+  auto* negotiation_ctx = preview_ctx_new(session.session_id, webrtc);
+  g_signal_connect_data(webrtc, "on-negotiation-needed",
+                        G_CALLBACK(preview_on_negotiation_needed), negotiation_ctx,
+                        preview_ctx_free, static_cast<GConnectFlags>(0));
+  g_signal_connect_data(webrtc, "on-ice-candidate",
+                        G_CALLBACK(preview_on_ice_candidate),
+                        preview_ctx_new(session.session_id, webrtc),
+                        preview_ctx_free, static_cast<GConnectFlags>(0));
+  g_signal_connect_data(webrtc, "notify::ice-connection-state",
+                        G_CALLBACK(preview_on_ice_state),
+                        preview_ctx_new(session.session_id, webrtc),
+                        preview_ctx_free, static_cast<GConnectFlags>(0));
+  preview_on_negotiation_needed(webrtc, negotiation_ctx);
   log_line(session.camera_key, "preview session " + session.session_id + " attached");
   return true;
 }
 
 void teardown_preview(Manager& manager, PreviewSession& session) {
+  if (session.is_mvs) {
+    // Stop the grab feed first so the worker cannot push into an appsrc that
+    // is about to be freed (stop_preview_feed blocks until it has released the
+    // camera and dropped its appsrc ref).
+    mvs_stop_preview_feed();
+    for (GstElement* e : {session.appsrc, session.queue, session.convert, session.scale,
+                          session.scaps, session.enc, session.parse, session.pay, session.caps,
+                          session.webrtc}) {
+      if (!e) continue;
+      gst_element_set_state(e, GST_STATE_NULL);
+      gst_bin_remove(GST_BIN(manager.pipeline), e);
+    }
+    session.appsrc = session.queue = session.convert = session.scale = session.scaps =
+        session.enc = session.parse = session.pay = session.caps = session.webrtc = nullptr;
+    log_line(session.camera_key, "MVS preview session " + session.session_id + " detached");
+    return;
+  }
   if (session.tee_pad) {
     if (session.queue) {
       GstPad* queue_sink = gst_element_get_static_pad(session.queue, "sink");
@@ -1888,7 +2042,7 @@ void teardown_preview(Manager& manager, PreviewSession& session) {
     gst_object_unref(session.tee_pad);
     session.tee_pad = nullptr;
   }
-  for (GstElement* e : {session.queue, session.parse, session.pay, session.caps, session.webrtc}) {
+  for (GstElement* e : {session.webrtc, session.caps, session.pay, session.parse, session.queue}) {
     if (!e) continue;
     gst_element_set_state(e, GST_STATE_NULL);
     gst_bin_remove(GST_BIN(manager.pipeline), e);
@@ -1965,12 +2119,24 @@ std::string write_infer_config(const WorkflowBranch& branch, BranchModel& model,
       << "batch-size=" << batch_size << "\n"
       << "network-mode=2\n"
       << "gie-unique-id=" << model.gie_id << "\n"
+      // Ultralytics models are trained/exported for RGB values in [0,1].
+      // Without this factor nvinfer feeds [0,255], saturating YOLO26 scores to
+      // 1.0 and turning almost every one of its 300 candidates into an object.
+      << "net-scale-factor=0.00392156862745098\n"
       << "maintain-aspect-ratio=1\nsymmetric-padding=1\n";
   if (model.task == "pose") {
     // Phase 2 parses the raw pose tensor metadata. process-mode=1 is full
     // frame; this must never crop pose input to the pallet detection.
     out << "network-type=100\nprocess-mode=1\noutput-tensor-meta=1\n";
   } else {
+	const std::string labels_path = "/tmp/ai-edge-labels-" + branch.runtime_id + "-" +
+	                                std::to_string(model.gie_id) + ".txt";
+	if (!model.inference.class_names.empty()) {
+	  std::ofstream labels(labels_path, std::ios::trunc);
+	  for (const auto& name : model.inference.class_names) labels << name << "\n";
+	  if (!labels) return "";
+	  out << "labelfile-path=" << labels_path << "\n";
+	}
     out << "num-detected-classes=" << model.inference.num_classes << "\n"
         << "network-type=0\ncluster-mode=2\n"
         << "custom-lib-path=" << parser << "\n"
@@ -2140,7 +2306,7 @@ GstPadProbeReturn secondary_gate_probe(GstPad*, GstPadProbeInfo* info, gpointer 
 void emit_zone_event(const WorkflowBranch& branch, int source_id, const std::string& camera_key,
                      const Zone& zone, const NvDsObjectMeta* object,
                      double frame_width, double frame_height,
-                     const std::string& snapshot_path) {
+                     const std::string& snapshot_path, const char* transition) {
   JsonBuilder* b = json_builder_new();
   json_builder_begin_object(b);
   json_builder_set_member_name(b, "type");
@@ -2166,7 +2332,7 @@ void emit_zone_event(const WorkflowBranch& branch, int source_id, const std::str
   json_builder_set_member_name(b, "class_id");
   json_builder_add_int_value(b, object->class_id);
   json_builder_set_member_name(b, "class_name");
-  json_builder_add_string_value(b, branch.class_name.c_str());
+  json_builder_add_string_value(b, object->obj_label[0] ? object->obj_label : branch.class_name.c_str());
   json_builder_set_member_name(b, "confidence");
   json_builder_add_double_value(b, object->confidence);
   json_builder_set_member_name(b, "zone_id");
@@ -2174,9 +2340,9 @@ void emit_zone_event(const WorkflowBranch& branch, int source_id, const std::str
   json_builder_set_member_name(b, "zone_name");
   json_builder_add_string_value(b, zone.name.c_str());
   json_builder_set_member_name(b, "inside");
-  json_builder_add_boolean_value(b, TRUE);
+  json_builder_add_boolean_value(b, std::string(transition) == "entered");
   json_builder_set_member_name(b, "transition");
-  json_builder_add_string_value(b, "entered");
+  json_builder_add_string_value(b, transition);
   json_builder_set_member_name(b, "bbox");
   json_builder_begin_array(b);
   json_builder_add_double_value(b, object->rect_params.left / frame_width);
@@ -2184,6 +2350,132 @@ void emit_zone_event(const WorkflowBranch& branch, int source_id, const std::str
   json_builder_add_double_value(b, object->rect_params.width / frame_width);
   json_builder_add_double_value(b, object->rect_params.height / frame_height);
   json_builder_end_array(b);
+  json_builder_end_object(b);
+  json_builder_end_object(b);
+  emit_json(b);
+}
+
+// emit_zone_exit_for_lost_track writes an "exited" line for a track that was
+// confirmed inside a zone and then vanished — occlusion, left the frame, or the
+// tracker dropped its id — so it never crossed the boundary and never produced
+// a normal exit. Without it, downstream occupancy logic that pairs entered and
+// exited by track_id never releases that slot, so an NG threshold latches and
+// never clears. The object is already gone, so bbox and class are unknown and
+// zeroed; track_id + zone + camera are what the occupancy pairing needs. Shape
+// is otherwise identical to emit_zone_event's "exited" output.
+void emit_zone_exit_for_lost_track(const WorkflowBranch& branch, int source_id,
+                                   const std::string& camera_key, const Zone& zone,
+                                   guint64 track_id) {
+  JsonBuilder* b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "type");
+  json_builder_add_string_value(b, "event");
+  json_builder_set_member_name(b, "deployment_id");
+  json_builder_add_string_value(b, branch.deployment_id.c_str());
+  json_builder_set_member_name(b, "source_id");
+  json_builder_add_int_value(b, source_id);
+  json_builder_set_member_name(b, "payload");
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "camera_key");
+  json_builder_add_string_value(b, camera_key.c_str());
+  json_builder_set_member_name(b, "track_id");
+  json_builder_add_int_value(b, static_cast<gint64>(track_id));
+  json_builder_set_member_name(b, "class_id");
+  json_builder_add_int_value(b, -1);
+  json_builder_set_member_name(b, "class_name");
+  json_builder_add_string_value(b, branch.class_name.c_str());
+  json_builder_set_member_name(b, "confidence");
+  json_builder_add_double_value(b, 0.0);
+  json_builder_set_member_name(b, "zone_id");
+  json_builder_add_string_value(b, zone.id.c_str());
+  json_builder_set_member_name(b, "zone_name");
+  json_builder_add_string_value(b, zone.name.c_str());
+  json_builder_set_member_name(b, "inside");
+  json_builder_add_boolean_value(b, FALSE);
+  json_builder_set_member_name(b, "transition");
+  json_builder_add_string_value(b, "exited");
+  json_builder_set_member_name(b, "bbox");
+  json_builder_begin_array(b);
+  json_builder_add_double_value(b, 0.0);
+  json_builder_add_double_value(b, 0.0);
+  json_builder_add_double_value(b, 0.0);
+  json_builder_add_double_value(b, 0.0);
+  json_builder_end_array(b);
+  json_builder_end_object(b);
+  json_builder_end_object(b);
+  emit_json(b);
+}
+
+void emit_primary_metadata(WorkflowBranch& branch, const NvDsFrameMeta* frame) {
+  if (!frame || branch.models.empty()) return;
+  const BranchModel& primary = branch.models.front();
+  if (primary.task != "detect") return;
+  const int source_id = static_cast<int>(frame->source_id);
+  auto camera = branch.camera_keys.find(source_id);
+  if (camera == branch.camera_keys.end()) return;
+
+  bool has_objects = false;
+  for (NvDsMetaList* items = frame->obj_meta_list; items; items = items->next) {
+    auto* object = static_cast<NvDsObjectMeta*>(items->data);
+    if (object && static_cast<int>(object->unique_component_id) == primary.gie_id) {
+      has_objects = true;
+      break;
+    }
+  }
+  if (!has_objects) return;
+
+  const gint64 now = g_get_monotonic_time();
+  if (now - branch.last_primary_metadata_emit_us[source_id] < 200000) return;
+  branch.last_primary_metadata_emit_us[source_id] = now;
+
+  JsonBuilder* b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "type");
+  json_builder_add_string_value(b, "event");
+  json_builder_set_member_name(b, "deployment_id");
+  json_builder_add_string_value(b, branch.deployment_id.c_str());
+  json_builder_set_member_name(b, "source_id");
+  json_builder_add_int_value(b, source_id);
+  json_builder_set_member_name(b, "payload");
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "camera_key");
+  json_builder_add_string_value(b, camera->second.c_str());
+  json_builder_set_member_name(b, "frame_num");
+  json_builder_add_int_value(b, frame->frame_num);
+  json_builder_set_member_name(b, "frame_pts_ns");
+  json_builder_add_int_value(b, static_cast<gint64>(frame->buf_pts));
+  json_builder_set_member_name(b, "models");
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, primary.tool_key.c_str());
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "task");
+  json_builder_add_string_value(b, "detect");
+  json_builder_set_member_name(b, "objects");
+  json_builder_begin_array(b);
+  for (NvDsMetaList* items = frame->obj_meta_list; items; items = items->next) {
+    auto* object = static_cast<NvDsObjectMeta*>(items->data);
+    if (!object || static_cast<int>(object->unique_component_id) != primary.gie_id) continue;
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "track_id");
+    json_builder_add_int_value(b, static_cast<gint64>(object->object_id));
+    json_builder_set_member_name(b, "class_id");
+    json_builder_add_int_value(b, object->class_id);
+    json_builder_set_member_name(b, "class_name");
+    json_builder_add_string_value(b, object->obj_label[0] ? object->obj_label : branch.class_name.c_str());
+    json_builder_set_member_name(b, "confidence");
+    json_builder_add_double_value(b, object->confidence);
+    json_builder_set_member_name(b, "bbox");
+    json_builder_begin_array(b);
+    json_builder_add_double_value(b, object->rect_params.left / std::max(1, branch.mux_width));
+    json_builder_add_double_value(b, object->rect_params.top / std::max(1, branch.mux_height));
+    json_builder_add_double_value(b, object->rect_params.width / std::max(1, branch.mux_width));
+    json_builder_add_double_value(b, object->rect_params.height / std::max(1, branch.mux_height));
+    json_builder_end_array(b);
+    json_builder_end_object(b);
+  }
+  json_builder_end_array(b);
+  json_builder_end_object(b);
+  json_builder_end_object(b);
   json_builder_end_object(b);
   json_builder_end_object(b);
   emit_json(b);
@@ -2347,6 +2639,7 @@ GstPadProbeReturn secondary_output_probe(GstPad*, GstPadProbeInfo* info, gpointe
 void emit_preview_overlays(const WorkflowBranch& branch, const NvDsFrameMeta* frame) {
   if (!g_manager || !frame) return;
   const int source_id = static_cast<int>(frame->source_id);
+
   auto camera = branch.camera_keys.find(source_id);
   if (camera == branch.camera_keys.end()) return;
   const gint64 now = g_get_monotonic_time();
@@ -2453,7 +2746,9 @@ GstPadProbeReturn branch_zone_probe(GstPad*, GstPadProbeInfo* info, gpointer use
   if (!batch) return GST_PAD_PROBE_OK;
 
   for (NvDsMetaList* frames = batch->frame_meta_list; frames; frames = frames->next) {
-    emit_preview_overlays(branch, static_cast<NvDsFrameMeta*>(frames->data));
+    auto* frame = static_cast<NvDsFrameMeta*>(frames->data);
+    emit_preview_overlays(branch, frame);
+    emit_primary_metadata(branch, frame);
   }
   if (branch.zones.empty()) return GST_PAD_PROBE_OK;
 
@@ -2480,7 +2775,10 @@ GstPadProbeReturn branch_zone_probe(GstPad*, GstPadProbeInfo* info, gpointer use
 
     for (NvDsMetaList* objects = frame->obj_meta_list; objects; objects = objects->next) {
       auto* object = static_cast<NvDsObjectMeta*>(objects->data);
-      if (object->class_id != 0 || object->object_id == UNTRACKED_OBJECT_ID) continue;
+      // Every class declared by the model contract reaches metadata logic.
+      // The previous class_id == 0 filter was a traffic-demo assumption and
+      // silently discarded all non-zero classes in custom models.
+      if (object->object_id == UNTRACKED_OBJECT_ID) continue;
       // Bottom-centre of the box: where the object meets the ground, which is
       // what a floor-plane zone is drawn against.
       const Point anchor{
@@ -2498,7 +2796,8 @@ GstPadProbeReturn branch_zone_probe(GstPad*, GstPadProbeInfo* info, gpointer use
         if (now_inside) {
           state.consecutive_inside++;
           state.consecutive_outside = 0;
-          if (state.armed && !state.inside && state.consecutive_inside >= min_frames) {
+          if (!state.inside && (state.armed || zone.trigger_mode == "occupancy") &&
+              state.consecutive_inside >= min_frames) {
             state.inside = true;
             state.armed = false;
             // Capture the frame that actually produced this detection, matched
@@ -2510,7 +2809,7 @@ GstPadProbeReturn branch_zone_probe(GstPad*, GstPadProbeInfo* info, gpointer use
               snapshot_path = write_snapshot_for_pts(*snapshot_source->second, frame->buf_pts);
             }
             emit_zone_event(branch, source_id, camera_key, zone, object,
-                            frame_width, frame_height, snapshot_path);
+                            frame_width, frame_height, snapshot_path, "entered");
             __atomic_add_fetch(&branch.events_emitted, 1, __ATOMIC_RELAXED);
           }
         } else if (now_outside) {
@@ -2519,6 +2818,9 @@ GstPadProbeReturn branch_zone_probe(GstPad*, GstPadProbeInfo* info, gpointer use
           if (state.inside) {
             const int exit_frames = std::max(min_frames, kMinimumExitFrames);
             if (state.consecutive_outside >= exit_frames) {
+              emit_zone_event(branch, source_id, camera_key, zone, object,
+                              frame_width, frame_height, "", "exited");
+              __atomic_add_fetch(&branch.events_emitted, 1, __ATOMIC_RELAXED);
               state.inside = false;
               state.armed = true;
             }
@@ -2539,6 +2841,20 @@ GstPadProbeReturn branch_zone_probe(GstPad*, GstPadProbeInfo* info, gpointer use
       const bool stale =
           current_frame > it->second.last_frame + static_cast<guint64>(branch.stale_track_frames);
       if (same_source && stale) {
+        // A track that goes stale while still confirmed inside a zone left
+        // without ever crossing the boundary. Close its occupancy explicitly
+        // so downstream entered/exited pairing does not latch forever.
+        if (it->second.inside) {
+          const std::string& lost_zone_id = std::get<2>(it->first);
+          for (const Zone& zone : zones->second) {
+            if (zone.id == lost_zone_id) {
+              emit_zone_exit_for_lost_track(branch, source_id, camera_key, zone,
+                                            std::get<1>(it->first));
+              __atomic_add_fetch(&branch.events_emitted, 1, __ATOMIC_RELAXED);
+              break;
+            }
+          }
+        }
         it = branch.tracks.erase(it);
       } else {
         ++it;
@@ -2889,6 +3205,9 @@ bool camera_has_previews(const Manager& manager, const std::string& camera_key) 
 // leaving a camera would rip decode out from under everyone watching it.
 void release_decode_if_idle(Manager& manager, CameraSource& source) {
   if (!source.nvmm_tee) return;
+  // MVS raw ingest has no decoder to release; its NVMM tee is the persistent
+  // upstream source and must live until remove_camera.
+  if (source.spec.source_kind == "mvs") return;
   if (camera_has_attached_legs(manager, source.spec.camera_key)) return;
   if (source.preview_tee && camera_has_previews(manager, source.spec.camera_key)) return;
   teardown_preview_transcode(manager, source);
@@ -3187,7 +3506,28 @@ CameraSource* evidence_owner_for_message(Manager& manager, GstMessage* message) 
 // to a reported failure — the same gap Phase 6 exists to close for branches.
 void fail_evidence(Manager& manager, CameraSource& source, const std::string& reason) {
   log_line(source.spec.camera_key, "evidence recording failed: " + reason);
-  teardown_evidence(manager, source);
+  // Do not drive a failed splitmuxsink to NULL synchronously from the bus
+  // callback. Some muxer timestamp failures make that state change wait for
+  // finalisation forever, blocking the GLib main loop (stats, reconnects and
+  // every camera on this Edge). Cut the upstream leg immediately and leave
+  // the inert sink owned by the pipeline until process shutdown instead.
+  if (source.evidence_tee_pad) {
+    GstPad* queue_sink = gst_element_get_static_pad(source.evidence_queue, "sink");
+    gst_pad_unlink(source.evidence_tee_pad, queue_sink);
+    gst_object_unref(queue_sink);
+    if (source.tee) gst_element_release_request_pad(source.tee, source.evidence_tee_pad);
+    gst_object_unref(source.evidence_tee_pad);
+    source.evidence_tee_pad = nullptr;
+  }
+  if (source.evidence_queue) {
+    gst_element_set_state(source.evidence_queue, GST_STATE_NULL);
+    gst_bin_remove(GST_BIN(manager.pipeline), source.evidence_queue);
+    source.evidence_queue = nullptr;
+  }
+  // Empty prevents a reconcile from attempting another recorder during this
+  // process lifetime. Exact-frame JPEG snapshots remain available.
+  source.evidence_dir.clear();
+  log_line(source.spec.camera_key, "evidence recording disabled; inference remains active");
 }
 
 // fail_branch tears a broken Workflow down to nothing, releasing the decoders
@@ -3226,6 +3566,8 @@ gboolean bus_message(GstBus*, GstMessage* message, gpointer user_data) {
       gchar* debug = nullptr;
       gst_message_parse_error(message, &error, &debug);
       const std::string text = error ? error->message : "unknown pipeline error";
+      const std::string detail = debug ? debug : "";
+      const std::string origin = GST_MESSAGE_SRC(message) ? GST_OBJECT_NAME(GST_MESSAGE_SRC(message)) : "unknown";
       g_clear_error(&error);
       g_free(debug);
       if (CameraSource* source = source_for_message(manager, message)) {
@@ -3251,7 +3593,8 @@ gboolean bus_message(GstBus*, GstMessage* message, gpointer user_data) {
         // process — every other camera included — for one camera's ordinary
         // reconnect. Recovery is already owned by the reconnect and stall
         // paths, so log it and keep running.
-          log_line("", "unattributed pipeline error (likely from a torn-down element): " + text);
+          log_line("", "unattributed pipeline error from " + origin + ": " + text +
+                           (detail.empty() ? "" : " | " + detail));
         }
       }
       break;
@@ -3282,10 +3625,17 @@ void handle_add_camera(Manager& manager, JsonObject* obj) {
   CameraSpec spec;
   if (json_object_has_member(obj, "camera_key")) spec.camera_key = json_object_get_string_member(obj, "camera_key");
   if (json_object_has_member(obj, "uri")) spec.uri = json_object_get_string_member(obj, "uri");
+  if (json_object_has_member(obj, "source_kind")) spec.source_kind = json_object_get_string_member(obj, "source_kind");
+  if (spec.source_kind == "gige_mvs") spec.source_kind = "mvs";
+  if (json_object_has_member(obj, "serial_number")) spec.serial_number = json_object_get_string_member(obj, "serial_number");
+  if (json_object_has_member(obj, "device_ip")) spec.device_ip = json_object_get_string_member(obj, "device_ip");
+  if (json_object_has_member(obj, "pixel_format")) spec.pixel_format = json_object_get_string_member(obj, "pixel_format");
   if (json_object_has_member(obj, "latency_ms")) spec.latency_ms = static_cast<int>(json_object_get_int_member(obj, "latency_ms"));
   if (json_object_has_member(obj, "source_id")) spec.source_id = static_cast<int>(json_object_get_int_member(obj, "source_id"));
-  if (spec.camera_key.empty() || spec.uri.empty()) {
-    log_line("", "add_camera rejected: camera_key and uri are required");
+  const bool is_mvs = spec.source_kind == "mvs";
+  if (spec.camera_key.empty() || (!is_mvs && spec.uri.empty()) ||
+      (is_mvs && (spec.serial_number.empty() || spec.device_ip.empty()))) {
+    log_line("", "add_camera rejected: camera identity is incomplete");
     return;
   }
   if (spec.latency_ms <= 0) spec.latency_ms = 200;
@@ -3302,6 +3652,15 @@ void handle_add_camera(Manager& manager, JsonObject* obj) {
   auto existing = manager.sources.find(spec.camera_key);
   if (existing != manager.sources.end()) {
     CameraSource& source = *existing->second;
+    if (is_mvs || source.spec.source_kind == "mvs") {
+      if (source.spec.source_kind == spec.source_kind &&
+          source.spec.serial_number == spec.serial_number && source.spec.device_ip == spec.device_ip) {
+        source.spec.source_id = spec.source_id;
+        return;
+      }
+      log_line(spec.camera_key, "MVS identity change requires remove_camera before add_camera");
+      return;
+    }
     // Evidence is independent of the camera binding: pick up a newly-supplied
     // directory (e.g. after fail_evidence tore the leg down, or the Agent
     // enabling recording for a camera that started without it) even when the
@@ -3340,8 +3699,31 @@ void handle_add_camera(Manager& manager, JsonObject* obj) {
   source->state = SourceState::Connecting;
   CameraSource& ref = *source;
   manager.sources[ref.spec.camera_key] = std::move(source);
+  if (is_mvs) {
+    // A config-only standalone preview may already own the exclusive MVS
+    // handle. Close it before promoting this camera into persistent ingest;
+    // future previews attach to the shared source and no longer open a handle.
+    for (auto preview = manager.previews.begin(); preview != manager.previews.end();) {
+      if (!preview->second->is_mvs) {
+        ++preview;
+        continue;
+      }
+      const std::string session_id = preview->first;
+      teardown_preview(manager, *preview->second);
+      preview = manager.previews.erase(preview);
+      emit_preview_state(session_id, "closed", "camera promoted to shared ingest");
+    }
+  }
   emit_state(ref, "");
   log_line(ref.spec.camera_key, "adding camera source");
+  if (is_mvs) {
+    if (!build_mvs_ingest_source(manager, ref, obj)) {
+      ref.state = SourceState::Stalled;
+      ref.last_error = "MVS source build failed";
+      emit_state(ref, ref.last_error);
+    }
+    return;
+  }
   if (!build_source_bin(manager, ref)) {
     schedule_reconnect(manager, ref, "initial source bin build failed");
   }
@@ -3420,6 +3802,15 @@ void handle_add_branch(Manager& manager, JsonObject* obj) {
     if (json_object_has_member(inf, "iou")) cfg.iou = json_object_get_double_member(inf, "iou");
     if (json_object_has_member(inf, "max_objects")) cfg.max_objects = static_cast<int>(json_object_get_int_member(inf, "max_objects"));
     if (json_object_has_member(inf, "num_classes")) cfg.num_classes = static_cast<int>(json_object_get_int_member(inf, "num_classes"));
+    if (json_object_has_member(inf, "class_names")) {
+      JsonArray* names = json_object_get_array_member(inf, "class_names");
+      cfg.class_names.clear();
+      for (guint i = 0; i < json_array_get_length(names); ++i) {
+        const char* name = json_array_get_string_element(names, i);
+        if (name && *name) cfg.class_names.emplace_back(name);
+      }
+      if (!cfg.class_names.empty()) cfg.num_classes = static_cast<int>(cfg.class_names.size());
+    }
   };
 
   if (json_object_has_member(obj, "models")) {
@@ -3505,6 +3896,7 @@ void handle_add_branch(Manager& manager, JsonObject* obj) {
         Zone zone;
         if (json_object_has_member(zone_json, "id")) zone.id = json_object_get_string_member(zone_json, "id");
         if (json_object_has_member(zone_json, "name")) zone.name = json_object_get_string_member(zone_json, "name");
+        if (json_object_has_member(zone_json, "trigger_mode")) zone.trigger_mode = json_object_get_string_member(zone_json, "trigger_mode");
         if (json_object_has_member(zone_json, "polygon")) {
           JsonArray* polygon = json_object_get_array_member(zone_json, "polygon");
           for (guint p = 0; p < json_array_get_length(polygon); ++p) {
@@ -3553,7 +3945,8 @@ void handle_add_branch(Manager& manager, JsonObject* obj) {
   for (guint i = 0; i < json_array_get_length(cameras); ++i) {
     const std::string camera_key = json_array_get_string_element(cameras, i);
     auto source = manager.sources.find(camera_key);
-    if (source == manager.sources.end() || !source->second->tee) {
+    if (source == manager.sources.end() ||
+        (!source->second->tee && !source->second->nvmm_tee)) {
       log_line(camera_key, "branch " + deployment_id + " references a camera with no active tee — skipping leg");
       continue;
     }
@@ -3609,6 +4002,1208 @@ void handle_inject_secondary_failure(Manager& manager, JsonObject* obj) {
   log_line("", "inject_secondary_failure rejected: secondary model not found");
 }
 
+// --- GigE / MVS camera control (config path) --------------------------------
+//
+// Directly-attached Hikrobot MVS cameras are discovered, read and configured
+// here instead of by a per-operation `python3` subprocess in the Agent. One
+// process owns the camera handle and a single worker thread serialises every
+// SDK call, so the exclusive-open race that produced MV_E_ACCESS_DENIED
+// (0x80000203) on Apply cannot happen. The blocking SDK calls (enum/open take
+// seconds) never run on the GLib main loop.
+//
+//   {"op":"mvs_discover","request_id":R}
+//   {"op":"mvs_read","request_id":R,"serial_number":..,"device_ip":..}
+//   {"op":"mvs_apply","request_id":R,<settings>,"reset":b,"full_frame":b}
+// ->{"type":"mvs_result","request_id":R,"ok":true,"data":{...}}
+// ->{"type":"mvs_result","request_id":R,"ok":false,"error":".."}
+
+void emit_mvs_result_ok(const std::string& request_id, JsonNode* data /* takes ownership */) {
+  JsonBuilder* b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "type");
+  json_builder_add_string_value(b, "mvs_result");
+  json_builder_set_member_name(b, "request_id");
+  json_builder_add_string_value(b, request_id.c_str());
+  json_builder_set_member_name(b, "ok");
+  json_builder_add_boolean_value(b, TRUE);
+  json_builder_set_member_name(b, "data");
+  if (data) {
+    json_builder_add_value(b, data);  // consumes the node
+  } else {
+    json_builder_begin_object(b);
+    json_builder_end_object(b);
+  }
+  json_builder_end_object(b);
+  emit_json(b);
+}
+
+void emit_mvs_error(const std::string& request_id, const std::string& error) {
+  JsonBuilder* b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "type");
+  json_builder_add_string_value(b, "mvs_result");
+  json_builder_set_member_name(b, "request_id");
+  json_builder_add_string_value(b, request_id.c_str());
+  json_builder_set_member_name(b, "ok");
+  json_builder_add_boolean_value(b, FALSE);
+  json_builder_set_member_name(b, "error");
+  json_builder_add_string_value(b, redact_uris(error).c_str());
+  json_builder_end_object(b);
+  emit_json(b);
+}
+
+#ifdef HAVE_MVS
+namespace mvs {
+
+struct Request {
+  std::string request_id;
+  std::string op;  // discover | read | apply
+  std::string serial_number;
+  std::string device_ip;
+  std::string pixel_format;
+  double exposure_us{0}, gain_db{0}, frame_rate{0};
+  double crop_x{0}, crop_y{0}, crop_w{0}, crop_h{0};
+  int width{0}, height{0}, offset_x{0}, offset_y{0};
+  bool reverse_x{false}, reverse_y{false};
+  bool reset{false}, full_frame{false}, auto_config{false};
+};
+
+std::string cstr(const void* s) {
+  return s ? std::string(reinterpret_cast<const char*>(s)) : std::string();
+}
+
+std::string ip_to_string(unsigned int ip) {
+  char buf[16];
+  std::snprintf(buf, sizeof(buf), "%u.%u.%u.%u", (ip >> 24) & 0xFFu, (ip >> 16) & 0xFFu,
+                (ip >> 8) & 0xFFu, ip & 0xFFu);
+  return std::string(buf);
+}
+
+int snap(double value, int inc, int lo, int hi) {
+  if (inc <= 0) inc = 1;
+  int v = static_cast<int>(std::lround(value / inc)) * inc;
+  if (v < lo) v = lo;
+  if (v > hi) v = hi;
+  return v;
+}
+
+double round4(double v) { return std::round(v * 10000.0) / 10000.0; }
+
+double get_float(void* h, const char* key) {
+  MVCC_FLOATVALUE v;
+  std::memset(&v, 0, sizeof(v));
+  return MV_CC_GetFloatValue(h, key, &v) == MV_OK ? static_cast<double>(v.fCurValue) : 0.0;
+}
+struct IntMeta { int cur{0}, max{0}, inc{1}; };
+IntMeta get_int(void* h, const char* key) {
+  MVCC_INTVALUE v;
+  std::memset(&v, 0, sizeof(v));
+  if (MV_CC_GetIntValue(h, key, &v) != MV_OK) return IntMeta{};
+  IntMeta m;
+  m.cur = static_cast<int>(v.nCurValue);
+  m.max = static_cast<int>(v.nMax);
+  m.inc = v.nInc ? static_cast<int>(v.nInc) : 1;
+  return m;
+}
+unsigned int get_enum(void* h, const char* key) {
+  MVCC_ENUMVALUE v;
+  std::memset(&v, 0, sizeof(v));
+  return MV_CC_GetEnumValue(h, key, &v) == MV_OK ? v.nCurValue : 0u;
+}
+bool get_bool(void* h, const char* key) {
+  bool v = false;
+  return MV_CC_GetBoolValue(h, key, &v) == MV_OK ? v : false;
+}
+
+std::string pixfmt_name(unsigned int e) {
+  switch (e) {
+    case PixelType_Gvsp_Mono8: return "Mono8";
+    case PixelType_Gvsp_BayerRG8: return "BayerRG8";
+    case PixelType_Gvsp_RGB8_Packed: return "RGB8";
+    default: return "";
+  }
+}
+unsigned int pixfmt_value(const std::string& n) {
+  if (n == "Mono8") return PixelType_Gvsp_Mono8;
+  if (n == "BayerRG8") return PixelType_Gvsp_BayerRG8;
+  if (n == "RGB8") return PixelType_Gvsp_RGB8_Packed;
+  return 0u;
+}
+
+// Scoped MVS handle: CloseDevice + DestroyHandle on every exit path.
+struct Handle {
+  void* h{nullptr};
+  ~Handle() {
+    if (h) {
+      MV_CC_CloseDevice(h);
+      MV_CC_DestroyHandle(h);
+    }
+  }
+};
+
+bool enum_gige(MV_CC_DEVICE_INFO_LIST& list) {
+  std::memset(&list, 0, sizeof(list));
+  return MV_CC_EnumDevices(MV_GIGE_DEVICE, &list) == MV_OK;
+}
+
+// Opens the camera matching serial+ip with a short retry on ACCESS_DENIED — a
+// preview process or another client may be a few hundred ms from releasing it.
+int open_matching(Handle& cam, const std::string& serial, const std::string& ip,
+                  std::string& err) {
+  MV_CC_DEVICE_INFO_LIST list;
+  if (!enum_gige(list)) {
+    err = "MVS discovery failed";
+    return -1;
+  }
+  MV_CC_DEVICE_INFO* match = nullptr;
+  for (unsigned int i = 0; i < list.nDeviceNum; ++i) {
+    MV_CC_DEVICE_INFO* d = list.pDeviceInfo[i];
+    if (!d || d->nTLayerType != MV_GIGE_DEVICE) continue;
+    const auto& g = d->SpecialInfo.stGigEInfo;
+    if (cstr(g.chSerialNumber) == serial && ip_to_string(g.nCurrentIp) == ip) {
+      match = d;
+      break;
+    }
+  }
+  if (!match) {
+    err = "selected GigE camera is not currently discoverable";
+    return -1;
+  }
+  if (MV_CC_CreateHandle(&cam.h, match) != MV_OK) {
+    cam.h = nullptr;
+    err = "create camera handle failed";
+    return -1;
+  }
+  const unsigned int access_denied = MV_E_ACCESS_DENIED;
+  int ret = static_cast<int>(access_denied);
+  for (int attempt = 0; attempt < 4; ++attempt) {
+    ret = MV_CC_OpenDevice(cam.h, MV_ACCESS_Exclusive, 0);
+    if (ret == MV_OK || static_cast<unsigned int>(ret) != access_denied) break;
+    g_usleep(400 * 1000);
+  }
+  if (ret != MV_OK) {
+    char buf[96];
+    std::snprintf(buf, sizeof(buf),
+                  "open camera failed: 0x%x (stop any other camera client first)", ret);
+    err = buf;
+    MV_CC_DestroyHandle(cam.h);
+    cam.h = nullptr;
+    return -1;
+  }
+  return 0;
+}
+
+void run_discover(const std::string& rid) {
+  MV_CC_DEVICE_INFO_LIST list;
+  if (!enum_gige(list)) {
+    emit_mvs_error(rid, "MVS discovery failed");
+    return;
+  }
+  JsonBuilder* b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "devices");
+  json_builder_begin_array(b);
+  for (unsigned int i = 0; i < list.nDeviceNum; ++i) {
+    MV_CC_DEVICE_INFO* d = list.pDeviceInfo[i];
+    if (!d || d->nTLayerType != MV_GIGE_DEVICE) continue;
+    const auto& g = d->SpecialInfo.stGigEInfo;
+    json_builder_begin_object(b);
+    json_builder_set_member_name(b, "model");
+    json_builder_add_string_value(b, cstr(g.chModelName).c_str());
+    json_builder_set_member_name(b, "device_ip");
+    json_builder_add_string_value(b, ip_to_string(g.nCurrentIp).c_str());
+    json_builder_set_member_name(b, "serial_number");
+    json_builder_add_string_value(b, cstr(g.chSerialNumber).c_str());
+    json_builder_set_member_name(b, "nic_ip");
+    json_builder_add_string_value(b, ip_to_string(g.nNetExport).c_str());
+    json_builder_end_object(b);
+  }
+  json_builder_end_array(b);
+  json_builder_end_object(b);
+  JsonNode* data = json_builder_get_root(b);
+  emit_mvs_result_ok(rid, data);
+  g_object_unref(b);
+}
+
+void run_read(const Request& req) {
+  Handle cam;
+  std::string err;
+  if (open_matching(cam, req.serial_number, req.device_ip, err) != 0) {
+    emit_mvs_error(req.request_id, err);
+    return;
+  }
+  void* h = cam.h;
+  const double exposure = get_float(h, "ExposureTime");
+  const double gain = get_float(h, "Gain");
+  const double fps = get_float(h, "AcquisitionFrameRate");
+  const std::string pixfmt = pixfmt_name(get_enum(h, "PixelFormat"));
+  const IntMeta w = get_int(h, "Width");
+  const IntMeta ht = get_int(h, "Height");
+  const IntMeta ox = get_int(h, "OffsetX");
+  const IntMeta oy = get_int(h, "OffsetY");
+  int wmax = get_int(h, "WidthMax").cur;
+  if (wmax <= 0) wmax = w.cur;
+  int hmax = get_int(h, "HeightMax").cur;
+  if (hmax <= 0) hmax = ht.cur;
+  const bool rx = get_bool(h, "ReverseX");
+  const bool ry = get_bool(h, "ReverseY");
+  double cx = 0, cy = 0, cw = 0, ch = 0;
+  if (wmax > 0 && hmax > 0 && !(w.cur >= wmax && ht.cur >= hmax)) {
+    cx = round4(static_cast<double>(ox.cur) / wmax);
+    cy = round4(static_cast<double>(oy.cur) / hmax);
+    cw = round4(static_cast<double>(w.cur) / wmax);
+    ch = round4(static_cast<double>(ht.cur) / hmax);
+  }
+
+  JsonBuilder* b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "device_ip");
+  json_builder_add_string_value(b, req.device_ip.c_str());
+  json_builder_set_member_name(b, "serial_number");
+  json_builder_add_string_value(b, req.serial_number.c_str());
+  json_builder_set_member_name(b, "exposure_us");
+  json_builder_add_double_value(b, exposure);
+  json_builder_set_member_name(b, "gain_db");
+  json_builder_add_double_value(b, gain);
+  json_builder_set_member_name(b, "frame_rate");
+  json_builder_add_double_value(b, fps);
+  json_builder_set_member_name(b, "pixel_format");
+  json_builder_add_string_value(b, pixfmt.c_str());
+  json_builder_set_member_name(b, "width");
+  json_builder_add_int_value(b, w.cur);
+  json_builder_set_member_name(b, "height");
+  json_builder_add_int_value(b, ht.cur);
+  json_builder_set_member_name(b, "offset_x");
+  json_builder_add_int_value(b, ox.cur);
+  json_builder_set_member_name(b, "offset_y");
+  json_builder_add_int_value(b, oy.cur);
+  json_builder_set_member_name(b, "width_max");
+  json_builder_add_int_value(b, wmax);
+  json_builder_set_member_name(b, "height_max");
+  json_builder_add_int_value(b, hmax);
+  json_builder_set_member_name(b, "crop_x");
+  json_builder_add_double_value(b, cx);
+  json_builder_set_member_name(b, "crop_y");
+  json_builder_add_double_value(b, cy);
+  json_builder_set_member_name(b, "crop_w");
+  json_builder_add_double_value(b, cw);
+  json_builder_set_member_name(b, "crop_h");
+  json_builder_add_double_value(b, ch);
+  json_builder_set_member_name(b, "reverse_x");
+  json_builder_add_boolean_value(b, rx ? TRUE : FALSE);
+  json_builder_set_member_name(b, "reverse_y");
+  json_builder_add_boolean_value(b, ry ? TRUE : FALSE);
+  json_builder_set_member_name(b, "warnings");
+  json_builder_begin_array(b);
+  json_builder_end_array(b);
+  json_builder_end_object(b);
+  JsonNode* data = json_builder_get_root(b);
+  emit_mvs_result_ok(req.request_id, data);
+  g_object_unref(b);
+}
+
+void run_apply(const Request& req) {
+  Handle cam;
+  std::string err;
+  if (open_matching(cam, req.serial_number, req.device_ip, err) != 0) {
+    emit_mvs_error(req.request_id, err);
+    return;
+  }
+  void* h = cam.h;
+  std::vector<std::string> applied, warnings;
+  auto attempt = [&](const std::string& label, int ret) {
+    if (ret == MV_OK) {
+      applied.push_back(label);
+    } else {
+      char buf[128];
+      std::snprintf(buf, sizeof(buf), "%s unsupported or rejected (0x%x)", label.c_str(), ret);
+      warnings.push_back(buf);
+    }
+  };
+
+  const int wmax_reset_x = get_int(h, "WidthMax").cur;
+  const int hmax_reset_y = get_int(h, "HeightMax").cur;
+
+  if (req.reset) {
+    attempt("ExposureAuto continuous", MV_CC_SetEnumValue(h, "ExposureAuto", 2));
+    attempt("GainAuto continuous", MV_CC_SetEnumValue(h, "GainAuto", 2));
+    attempt("ReverseX off", MV_CC_SetBoolValue(h, "ReverseX", false));
+    attempt("ReverseY off", MV_CC_SetBoolValue(h, "ReverseY", false));
+    MV_CC_SetIntValue(h, "OffsetX", 0);
+    MV_CC_SetIntValue(h, "OffsetY", 0);
+    if (wmax_reset_x > 0)
+      attempt("Full-frame width", MV_CC_SetIntValue(h, "Width", wmax_reset_x));
+    if (hmax_reset_y > 0)
+      attempt("Full-frame height", MV_CC_SetIntValue(h, "Height", hmax_reset_y));
+  } else {
+    if (req.exposure_us > 0) {
+      attempt("ExposureAuto off", MV_CC_SetEnumValue(h, "ExposureAuto", 0));
+      attempt("ExposureTime",
+              MV_CC_SetFloatValue(h, "ExposureTime", static_cast<float>(req.exposure_us)));
+    }
+    if (req.gain_db > 0) {
+      attempt("GainAuto off", MV_CC_SetEnumValue(h, "GainAuto", 0));
+      attempt("Gain", MV_CC_SetFloatValue(h, "Gain", static_cast<float>(req.gain_db)));
+    }
+    if (req.frame_rate > 0) {
+      attempt("AcquisitionFrameRateEnable",
+              MV_CC_SetBoolValue(h, "AcquisitionFrameRateEnable", true));
+      attempt("AcquisitionFrameRate",
+              MV_CC_SetFloatValue(h, "AcquisitionFrameRate", static_cast<float>(req.frame_rate)));
+    }
+    if (!req.pixel_format.empty()) {
+      const unsigned int pv = pixfmt_value(req.pixel_format);
+      if (pv != 0)
+        attempt("PixelFormat " + req.pixel_format, MV_CC_SetEnumValue(h, "PixelFormat", pv));
+    }
+
+    int wmax = get_int(h, "WidthMax").cur;
+    if (wmax <= 0) wmax = get_int(h, "Width").max;
+    int hmax = get_int(h, "HeightMax").cur;
+    if (hmax <= 0) hmax = get_int(h, "Height").max;
+    bool have_roi = false;
+    double rw = 0, rh = 0, rx = 0, ry = 0;
+    if (req.full_frame && wmax > 0 && hmax > 0) {
+      rw = wmax;
+      rh = hmax;
+      have_roi = true;
+    } else if (req.crop_w > 0 && req.crop_h > 0 && wmax > 0 && hmax > 0) {
+      rw = req.crop_w * wmax;
+      rh = req.crop_h * hmax;
+      rx = req.crop_x * wmax;
+      ry = req.crop_y * hmax;
+      have_roi = true;
+    } else if (req.width > 0 && req.height > 0) {
+      rw = req.width;
+      rh = req.height;
+      rx = req.offset_x;
+      ry = req.offset_y;
+      have_roi = true;
+    }
+    if (have_roi) {
+      const int winc = get_int(h, "Width").inc;
+      const int hinc = get_int(h, "Height").inc;
+      MV_CC_SetIntValue(h, "OffsetX", 0);
+      MV_CC_SetIntValue(h, "OffsetY", 0);
+      attempt("ROI width",
+              MV_CC_SetIntValue(h, "Width", snap(rw, winc, winc, wmax > 0 ? wmax : winc)));
+      attempt("ROI height",
+              MV_CC_SetIntValue(h, "Height", snap(rh, hinc, hinc, hmax > 0 ? hmax : hinc)));
+      const IntMeta oxm = get_int(h, "OffsetX");
+      const IntMeta oym = get_int(h, "OffsetY");
+      attempt("ROI offset X", MV_CC_SetIntValue(h, "OffsetX", snap(rx, oxm.inc, 0, oxm.max)));
+      attempt("ROI offset Y", MV_CC_SetIntValue(h, "OffsetY", snap(ry, oym.inc, 0, oym.max)));
+    }
+
+    attempt("ReverseX", MV_CC_SetBoolValue(h, "ReverseX", req.reverse_x));
+    attempt("ReverseY", MV_CC_SetBoolValue(h, "ReverseY", req.reverse_y));
+  }
+
+  JsonBuilder* b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "applied");
+  json_builder_begin_array(b);
+  for (const auto& s : applied) json_builder_add_string_value(b, s.c_str());
+  json_builder_end_array(b);
+  json_builder_set_member_name(b, "warnings");
+  json_builder_begin_array(b);
+  for (const auto& s : warnings) json_builder_add_string_value(b, s.c_str());
+  json_builder_end_array(b);
+  json_builder_end_object(b);
+  JsonNode* data = json_builder_get_root(b);
+  emit_mvs_result_ok(req.request_id, data);
+  g_object_unref(b);
+}
+
+// Apply controls on the shared feed's existing camera handle. Geometry and
+// pixel-format nodes are not writable while the camera is grabbing, so pause
+// acquisition for those changes and restart it afterwards. appsrc notices the
+// next frame dimensions and renegotiates its caps.
+void run_live_apply(void* h, const Request& req) {
+  std::vector<std::string> applied, warnings;
+  auto attempt = [&](const std::string& label, int ret) {
+    if (ret == MV_OK) applied.push_back(label);
+    else {
+      char buf[128];
+      std::snprintf(buf, sizeof(buf), "%s unsupported or rejected (0x%x)", label.c_str(), ret);
+      warnings.push_back(buf);
+    }
+  };
+  const bool geometry_change = req.reset || req.full_frame ||
+      (req.crop_w > 0 && req.crop_h > 0) || (req.width > 0 && req.height > 0) ||
+      !req.pixel_format.empty();
+  bool paused = false;
+  if (geometry_change) {
+    const int rc = MV_CC_StopGrabbing(h);
+    if (rc == MV_OK) paused = true;
+    else attempt("Pause acquisition for ROI", rc);
+  }
+
+  if (req.reset) {
+    attempt("ExposureAuto continuous", MV_CC_SetEnumValue(h, "ExposureAuto", 2));
+    attempt("GainAuto continuous", MV_CC_SetEnumValue(h, "GainAuto", 2));
+    attempt("ReverseX off", MV_CC_SetBoolValue(h, "ReverseX", false));
+    attempt("ReverseY off", MV_CC_SetBoolValue(h, "ReverseY", false));
+    int wmax = get_int(h, "WidthMax").cur;
+    if (wmax <= 0) wmax = get_int(h, "Width").max;
+    int hmax = get_int(h, "HeightMax").cur;
+    if (hmax <= 0) hmax = get_int(h, "Height").max;
+    MV_CC_SetIntValue(h, "OffsetX", 0);
+    MV_CC_SetIntValue(h, "OffsetY", 0);
+    if (wmax > 0) attempt("Full-frame width", MV_CC_SetIntValue(h, "Width", wmax));
+    if (hmax > 0) attempt("Full-frame height", MV_CC_SetIntValue(h, "Height", hmax));
+  } else if (req.auto_config) {
+    attempt("ExposureAuto continuous", MV_CC_SetEnumValue(h, "ExposureAuto", 2));
+    attempt("GainAuto continuous", MV_CC_SetEnumValue(h, "GainAuto", 2));
+  } else {
+    if (req.exposure_us > 0) {
+      attempt("ExposureAuto off", MV_CC_SetEnumValue(h, "ExposureAuto", 0));
+      attempt("ExposureTime", MV_CC_SetFloatValue(h, "ExposureTime", static_cast<float>(req.exposure_us)));
+    }
+    attempt("GainAuto off", MV_CC_SetEnumValue(h, "GainAuto", 0));
+    attempt("Gain", MV_CC_SetFloatValue(h, "Gain", static_cast<float>(std::max(0.0, req.gain_db))));
+
+    if (req.frame_rate > 0) {
+      attempt("AcquisitionFrameRateEnable", MV_CC_SetBoolValue(h, "AcquisitionFrameRateEnable", true));
+      attempt("AcquisitionFrameRate", MV_CC_SetFloatValue(h, "AcquisitionFrameRate", static_cast<float>(req.frame_rate)));
+    }
+    if (!req.pixel_format.empty()) {
+      const unsigned int pv = pixfmt_value(req.pixel_format);
+      if (pv != 0) attempt("PixelFormat " + req.pixel_format, MV_CC_SetEnumValue(h, "PixelFormat", pv));
+    }
+
+    int wmax = get_int(h, "WidthMax").cur;
+    if (wmax <= 0) wmax = get_int(h, "Width").max;
+    int hmax = get_int(h, "HeightMax").cur;
+    if (hmax <= 0) hmax = get_int(h, "Height").max;
+    bool have_roi = false;
+    double rw = 0, rh = 0, rx = 0, ry = 0;
+    if (req.full_frame && wmax > 0 && hmax > 0) {
+      rw = wmax; rh = hmax; have_roi = true;
+    } else if (req.crop_w > 0 && req.crop_h > 0 && wmax > 0 && hmax > 0) {
+      rw = req.crop_w * wmax; rh = req.crop_h * hmax;
+      rx = req.crop_x * wmax; ry = req.crop_y * hmax; have_roi = true;
+    } else if (req.width > 0 && req.height > 0) {
+      rw = req.width; rh = req.height; rx = req.offset_x; ry = req.offset_y; have_roi = true;
+    }
+    if (have_roi) {
+      const int winc = get_int(h, "Width").inc;
+      const int hinc = get_int(h, "Height").inc;
+      MV_CC_SetIntValue(h, "OffsetX", 0);
+      MV_CC_SetIntValue(h, "OffsetY", 0);
+      attempt("ROI width", MV_CC_SetIntValue(h, "Width", snap(rw, winc, winc, wmax)));
+      attempt("ROI height", MV_CC_SetIntValue(h, "Height", snap(rh, hinc, hinc, hmax)));
+      const IntMeta oxm = get_int(h, "OffsetX");
+      const IntMeta oym = get_int(h, "OffsetY");
+      attempt("ROI offset X", MV_CC_SetIntValue(h, "OffsetX", snap(rx, oxm.inc, 0, oxm.max)));
+      attempt("ROI offset Y", MV_CC_SetIntValue(h, "OffsetY", snap(ry, oym.inc, 0, oym.max)));
+    }
+    attempt("ReverseX", MV_CC_SetBoolValue(h, "ReverseX", req.reverse_x));
+    attempt("ReverseY", MV_CC_SetBoolValue(h, "ReverseY", req.reverse_y));
+  }
+
+  if (paused) {
+    attempt("Resume acquisition", MV_CC_StartGrabbing(h));
+  }
+  JsonBuilder* b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "applied"); json_builder_begin_array(b);
+  for (const auto& s : applied) json_builder_add_string_value(b, s.c_str());
+  json_builder_end_array(b);
+  json_builder_set_member_name(b, "warnings"); json_builder_begin_array(b);
+  for (const auto& s : warnings) json_builder_add_string_value(b, s.c_str());
+  json_builder_end_array(b); json_builder_end_object(b);
+  emit_mvs_result_ok(req.request_id, json_builder_get_root(b));
+  g_object_unref(b);
+}
+
+void run_live_apply_open(const Request& req) {
+  Handle cam;
+  std::string err;
+  if (open_matching(cam, req.serial_number, req.device_ip, err) != 0) {
+    emit_mvs_error(req.request_id, err);
+    return;
+  }
+  run_live_apply(cam.h, req);
+}
+
+void run_live_read(void* h, const Request& req) {
+  JsonBuilder* b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "exposure_us");
+  json_builder_add_double_value(b, get_float(h, "ExposureTime"));
+  json_builder_set_member_name(b, "gain_db");
+  json_builder_add_double_value(b, get_float(h, "Gain"));
+  int wmax = get_int(h, "WidthMax").cur;
+  int hmax = get_int(h, "HeightMax").cur;
+  json_builder_set_member_name(b, "width_max");
+  json_builder_add_int_value(b, wmax);
+  json_builder_set_member_name(b, "height_max");
+  json_builder_add_int_value(b, hmax);
+  json_builder_end_object(b);
+  emit_mvs_result_ok(req.request_id, json_builder_get_root(b));
+  g_object_unref(b);
+}
+
+void run_live_read_open(const Request& req) {
+  Handle cam; std::string err;
+  if (open_matching(cam, req.serial_number, req.device_ip, err) != 0) { emit_mvs_error(req.request_id, err); return; }
+  run_live_read(cam.h, req);
+}
+
+// One worker thread owns the camera. Every SDK call is serialised through it,
+// so only one MV_CC_OpenDevice(MV_ACCESS_Exclusive) is ever in flight — and a
+// live preview grab and a config apply can never race for the handle. When a
+// preview is active the thread runs the grab loop and queued discover jobs
+// wait; apply/read are rejected outright ("stop Live preview first").
+class Worker {
+ public:
+  void start() { thread_ = std::thread([this] { loop(); }); }
+  void stop() {
+    {
+      std::lock_guard<std::mutex> lk(m_);
+      stop_ = true;
+      preview_run_ = false;
+    }
+    cv_.notify_all();
+    if (thread_.joinable()) thread_.join();
+  }
+  void submit(Request req) {
+    {
+      std::lock_guard<std::mutex> lk(m_);
+      queue_.push_back(std::move(req));
+    }
+    cv_.notify_one();
+  }
+
+  // start_preview_feed / stop_preview_feed are called from the GLib main loop
+  // (build_mvs_preview_session / teardown_preview). stop blocks until the grab
+  // thread has released the camera and dropped its appsrc ref, so the caller
+  // can then safely NULL and remove the appsrc element.
+  void start_preview_feed(GstElement* appsrc, const Request& id, const std::string& session_id) {
+    {
+      std::lock_guard<std::mutex> lk(feed_mtx_);
+      if (feed_appsrc_) gst_object_unref(feed_appsrc_);
+      feed_appsrc_ = GST_ELEMENT(gst_object_ref(appsrc));
+      feed_id_ = id;
+      feed_session_ = session_id;
+      feed_w_ = feed_h_ = 0;
+      feed_logged_push_ = false;
+    }
+    {
+      std::lock_guard<std::mutex> lk(m_);
+      preview_run_ = true;
+      preview_released_ = false;
+    }
+    cv_.notify_all();
+  }
+  void stop_preview_feed() {
+    {
+      std::lock_guard<std::mutex> lk(m_);
+      if (!preview_run_) {
+        // Never started (or already stopped) — still drop any appsrc ref.
+        std::lock_guard<std::mutex> flk(feed_mtx_);
+        if (feed_appsrc_) {
+          gst_object_unref(feed_appsrc_);
+          feed_appsrc_ = nullptr;
+        }
+        return;
+      }
+      preview_run_ = false;
+    }
+    cv_.notify_all();
+    {
+      std::unique_lock<std::mutex> lk(m_);
+      released_cv_.wait_for(lk, std::chrono::seconds(3), [this] { return preview_released_; });
+    }
+    std::lock_guard<std::mutex> flk(feed_mtx_);
+    if (feed_appsrc_) {
+      gst_object_unref(feed_appsrc_);
+      feed_appsrc_ = nullptr;
+    }
+  }
+
+ private:
+  bool preview_running() {
+    std::lock_guard<std::mutex> lk(m_);
+    return preview_run_;
+  }
+
+  // Opens + starts grabbing the feed camera. Returns nullptr and sets `err` on
+  // failure. Caller owns the returned handle.
+  void* open_feed_camera(std::string& err) {
+    Request id;
+    {
+      std::lock_guard<std::mutex> lk(feed_mtx_);
+      id = feed_id_;
+    }
+    Handle tmp;
+    if (open_matching(tmp, id.serial_number, id.device_ip, err) != 0) return nullptr;
+    void* h = tmp.h;
+    tmp.h = nullptr;  // take ownership; ~Handle must not close it
+    if (MV_CC_StartGrabbing(h) != MV_OK) {
+      MV_CC_CloseDevice(h);
+      MV_CC_DestroyHandle(h);
+      err = "start grabbing failed";
+      return nullptr;
+    }
+    log_line("mvs", "preview feed camera opened, grabbing frames");
+    return h;
+  }
+
+  void close_feed_camera(void* h) {
+    if (!h) return;
+    MV_CC_StopGrabbing(h);
+    MV_CC_CloseDevice(h);
+    MV_CC_DestroyHandle(h);
+  }
+
+  // Grabs one frame, converts to BGR, and pushes it into the appsrc. Return the
+  // SDK status so the owner can distinguish a normal frame from a disconnected
+  // or stale handle. Some MVS errors return immediately instead of honoring the
+  // 200 ms timeout; blindly retrying those used an entire CPU core forever.
+  int grab_and_push(void* h) {
+    MV_FRAME_OUT frame;
+    std::memset(&frame, 0, sizeof(frame));
+    const int grab_rc = MV_CC_GetImageBuffer(h, &frame, 200);
+    if (grab_rc != MV_OK) return grab_rc;
+    const int w = frame.stFrameInfo.nWidth;
+    const int hgt = frame.stFrameInfo.nHeight;
+    if (w <= 0 || hgt <= 0) {
+      MV_CC_FreeImageBuffer(h, &frame);
+      return MV_OK;
+    }
+    std::vector<unsigned char> bgr(static_cast<size_t>(w) * hgt * 3);
+    MV_CC_PIXEL_CONVERT_PARAM cvt;
+    std::memset(&cvt, 0, sizeof(cvt));
+    cvt.nWidth = static_cast<unsigned short>(w);
+    cvt.nHeight = static_cast<unsigned short>(hgt);
+    cvt.pSrcData = frame.pBufAddr;
+    cvt.nSrcDataLen = frame.stFrameInfo.nFrameLen;
+    cvt.enSrcPixelType = frame.stFrameInfo.enPixelType;
+    cvt.enDstPixelType = PixelType_Gvsp_BGR8_Packed;
+    cvt.pDstBuffer = bgr.data();
+    cvt.nDstBufferSize = static_cast<unsigned int>(bgr.size());
+    const int rc = MV_CC_ConvertPixelType(h, &cvt);
+    MV_CC_FreeImageBuffer(h, &frame);
+    if (rc != MV_OK || cvt.nDstLen == 0) return rc != MV_OK ? rc : -1;
+
+    // DeepStream's NvBufSurfTransform — used by nvstreammux to scale into the
+    // batch and by nvinfer to scale into the network input — rejects a surface
+    // whose luma width or height is not a multiple of 16. The RTSP path never
+    // trips this because nvv4l2decoder always emits 16-aligned surfaces, but a
+    // directly-attached GigE camera cropped to an arbitrary AOI (e.g. 2124x844,
+    // both multiples of 4 but not of 16) makes nvinfer abort the whole branch
+    // with "Buffer conversion failed" and then a CUDA 700 that takes the
+    // process down. Pad the frame with black on the right and bottom up to the
+    // next multiple of 16 and advertise the padded size downstream. The real
+    // pixels stay 1:1 at the top-left, so detection coordinates still map
+    // straight onto the operator's crop and the black margin yields nothing.
+    auto round_up_16 = [](int v) { return (v + 15) & ~15; };
+    const int pw = round_up_16(w);
+    const int ph = round_up_16(hgt);
+    const unsigned char* push_data = bgr.data();
+    unsigned int push_len = cvt.nDstLen;
+    std::vector<unsigned char> padded;
+    if (pw != w || ph != hgt) {
+      padded.assign(static_cast<size_t>(pw) * ph * 3, 0);
+      const size_t src_stride = static_cast<size_t>(w) * 3;
+      const size_t dst_stride = static_cast<size_t>(pw) * 3;
+      for (int row = 0; row < hgt; ++row)
+        std::memcpy(padded.data() + row * dst_stride, bgr.data() + row * src_stride, src_stride);
+      push_data = padded.data();
+      push_len = static_cast<unsigned int>(padded.size());
+    }
+
+    std::lock_guard<std::mutex> lk(feed_mtx_);
+    if (!feed_appsrc_) return MV_OK;
+    if (pw != feed_w_ || ph != feed_h_) {
+      // x264enc refuses framerate 0/1, so declare a nominal rate; real timing
+      // comes from appsrc do-timestamp regardless of the actual grab cadence.
+      GstCaps* caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "BGR", "width",
+                                          G_TYPE_INT, pw, "height", G_TYPE_INT, ph, "framerate",
+                                          GST_TYPE_FRACTION, 15, 1, "pixel-aspect-ratio",
+                                          GST_TYPE_FRACTION, 1, 1, nullptr);
+      gst_app_src_set_caps(GST_APP_SRC(feed_appsrc_), caps);
+      gst_caps_unref(caps);
+      feed_w_ = pw;
+      feed_h_ = ph;
+    }
+    GstBuffer* buf = gst_buffer_new_allocate(nullptr, push_len, nullptr);
+    gst_buffer_fill(buf, 0, push_data, push_len);
+    const GstFlowReturn fr = gst_app_src_push_buffer(GST_APP_SRC(feed_appsrc_), buf);  // takes buf
+    if (!feed_logged_push_) {
+      feed_logged_push_ = true;
+      log_line("mvs", "preview first frame pushed " + std::to_string(w) + "x" + std::to_string(hgt) +
+                          (pw != w || ph != hgt
+                               ? " padded to " + std::to_string(pw) + "x" + std::to_string(ph)
+                               : "") +
+                          " flow=" + std::to_string(static_cast<int>(fr)));
+    }
+    return fr == GST_FLOW_OK ? MV_OK : -2;
+  }
+
+  void loop() {
+    MV_CC_Initialize();
+    void* cam = nullptr;
+    int consecutive_grab_failures = 0;
+    for (;;) {
+      Request job;
+      bool have_job = false;
+      bool want_preview = false;
+      {
+        std::unique_lock<std::mutex> lk(m_);
+        if (!preview_run_) {
+          cv_.wait_for(lk, std::chrono::milliseconds(200),
+                       [this] { return stop_ || !queue_.empty() || preview_run_; });
+        }
+        if (stop_ && queue_.empty() && !preview_run_) break;
+        want_preview = preview_run_;
+        if (!queue_.empty() && (!want_preview || queue_.front().op == "live_apply" || queue_.front().op == "live_read")) {
+          job = std::move(queue_.front());
+          queue_.pop_front();
+          have_job = true;
+        }
+      }
+
+      if (want_preview) {
+        if (!cam) {
+          std::string err;
+          cam = open_feed_camera(err);
+          if (!cam) {
+            std::string session;
+            {
+              std::lock_guard<std::mutex> lk(feed_mtx_);
+              session = feed_session_;
+            }
+            emit_preview_state(session, "failed", err);
+            log_line("mvs", "camera open failed; retrying in 2s: " + err);
+            // Do not spin when Exclusive access is temporarily retained by a
+            // killed process or the camera is rebooting. A later retry lets the
+            // shared ingest recover without restarting edge-agent.
+            std::unique_lock<std::mutex> lk(m_);
+            cv_.wait_for(lk, std::chrono::seconds(2),
+                         [this] { return stop_ || !preview_run_; });
+            continue;
+          }
+          consecutive_grab_failures = 0;
+        }
+        if (cam && have_job && job.op == "live_apply") run_live_apply(cam, job);
+        if (cam && have_job && job.op == "live_read") run_live_read(cam, job);
+        if (cam) {
+          const int rc = grab_and_push(cam);
+          if (rc == MV_OK) {
+            consecutive_grab_failures = 0;
+          } else if (++consecutive_grab_failures >= 10) {
+            std::ostringstream message;
+            message << "frame grab repeatedly failed rc=0x" << std::hex
+                    << static_cast<unsigned int>(rc) << "; reopening camera";
+            log_line("mvs", message.str());
+            close_feed_camera(cam);
+            cam = nullptr;
+            consecutive_grab_failures = 0;
+            std::unique_lock<std::mutex> lk(m_);
+            cv_.wait_for(lk, std::chrono::seconds(1),
+                         [this] { return stop_ || !preview_run_; });
+          } else {
+            // Error paths in the SDK can return immediately. Bound retry CPU
+            // even before the reconnect threshold is reached.
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+          }
+        }
+        continue;
+      }
+
+      // Preview not wanted: release the camera if we hold it and let a waiting
+      // stop_preview_feed() return.
+      if (cam) {
+        close_feed_camera(cam);
+        cam = nullptr;
+      }
+      {
+        std::lock_guard<std::mutex> lk(m_);
+        preview_released_ = true;
+      }
+      released_cv_.notify_all();
+
+      if (have_job) {
+        if (job.op == "discover") {
+          run_discover(job.request_id);
+        } else if (job.op == "read") {
+          run_read(job);
+        } else if (job.op == "apply") {
+          run_apply(job);
+        } else if (job.op == "live_apply") {
+          run_live_apply_open(job);
+        } else if (job.op == "live_read") {
+          run_live_read_open(job);
+        } else {
+          emit_mvs_error(job.request_id, "unknown mvs op: " + job.op);
+        }
+      }
+    }
+    close_feed_camera(cam);
+    MV_CC_Finalize();
+  }
+
+  std::thread thread_;
+  std::mutex m_;
+  std::condition_variable cv_;
+  std::condition_variable released_cv_;
+  std::deque<Request> queue_;
+  bool stop_{false};
+  bool preview_run_{false};
+  bool preview_released_{true};
+
+  std::mutex feed_mtx_;
+  GstElement* feed_appsrc_{nullptr};
+  Request feed_id_;
+  std::string feed_session_;
+  int feed_w_{0};
+  int feed_h_{0};
+  bool feed_logged_push_{false};
+
+ public:
+  // Reject check used from handle_mvs (main loop) — apply/read must not run
+  // while a preview holds the camera.
+  bool preview_active() { return preview_running(); }
+};
+
+Worker g_worker;
+
+}  // namespace mvs
+#endif  // HAVE_MVS
+
+void mvs_stop_preview_feed() {
+#ifdef HAVE_MVS
+  mvs::g_worker.stop_preview_feed();
+#endif
+}
+
+bool build_mvs_ingest_source(Manager& manager, CameraSource& source, JsonObject*) {
+#ifndef HAVE_MVS
+  (void)manager;
+  source.last_error = "MVS SDK not built in";
+  return false;
+#else
+  // The SDK worker currently owns one exclusive camera handle. Rejecting a
+  // second MVS source is deterministic and avoids silently stealing the first
+  // camera's feed; RTSP sources remain unlimited by this constraint.
+  for (const auto& [key, candidate] : manager.sources) {
+    if (key != source.spec.camera_key && candidate->spec.source_kind == "mvs" &&
+        candidate->mvs_appsrc) {
+      source.last_error = "only one MVS ingest source is supported per Edge";
+      log_line(source.spec.camera_key, source.last_error);
+      return false;
+    }
+  }
+
+  const std::string name = "mvs-ingest-" + std::to_string(source.spec.source_id);
+  GstElement* appsrc = gst_element_factory_make("appsrc", (name + "-src").c_str());
+  GstElement* queue = gst_element_factory_make("queue", (name + "-queue").c_str());
+  GstElement* cpu_convert = gst_element_factory_make("videoconvert", (name + "-cpu-convert").c_str());
+  GstElement* cpu_caps = gst_element_factory_make("capsfilter", (name + "-cpu-caps").c_str());
+  GstElement* nv_convert = gst_element_factory_make("nvvideoconvert", (name + "-nv-convert").c_str());
+  GstElement* nv_caps = gst_element_factory_make("capsfilter", (name + "-nv-caps").c_str());
+  GstElement* tee = gst_element_factory_make("tee", (name + "-nvmm-tee").c_str());
+  GstElement* all[] = {appsrc, queue, cpu_convert, cpu_caps, nv_convert, nv_caps, tee};
+  for (GstElement* element : all) {
+    if (!element) {
+      log_line(source.spec.camera_key, "missing MVS ingest GStreamer elements");
+      for (GstElement* owned : all) if (owned) gst_object_unref(owned);
+      return false;
+    }
+  }
+
+  g_object_set(appsrc, "is-live", TRUE, "format", GST_FORMAT_TIME, "do-timestamp", TRUE,
+               "block", FALSE, "max-buffers", static_cast<guint64>(2), nullptr);
+  if (g_object_class_find_property(G_OBJECT_GET_CLASS(appsrc), "leaky-type"))
+    g_object_set(appsrc, "leaky-type", 2 /* downstream */, nullptr);
+  g_object_set(queue, "leaky", 2, "max-size-buffers", 2,
+               "max-size-bytes", 0, "max-size-time", static_cast<guint64>(0), nullptr);
+  g_object_set(tee, "allow-not-linked", TRUE, nullptr);
+
+  GstCaps* host = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "BGRx", nullptr);
+  g_object_set(cpu_caps, "caps", host, nullptr);
+  gst_caps_unref(host);
+  GstCaps* nvmm = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "NV12", nullptr);
+  gst_caps_set_features(nvmm, 0, gst_caps_features_new("memory:NVMM", nullptr));
+  g_object_set(nv_caps, "caps", nvmm, nullptr);
+  gst_caps_unref(nvmm);
+
+  gst_bin_add_many(GST_BIN(manager.pipeline), appsrc, queue, cpu_convert, cpu_caps,
+                   nv_convert, nv_caps, tee, nullptr);
+  if (!gst_element_link_many(appsrc, queue, cpu_convert, cpu_caps, nv_convert, nv_caps, tee, nullptr)) {
+    log_line(source.spec.camera_key, "failed to link MVS raw -> NVMM ingest chain");
+    for (GstElement* element : all) {
+      gst_element_set_state(element, GST_STATE_NULL);
+      gst_bin_remove(GST_BIN(manager.pipeline), element);
+    }
+    return false;
+  }
+  for (GstElement* element : all) gst_element_sync_state_with_parent(element);
+
+  source.mvs_appsrc = appsrc;
+  source.mvs_queue = queue;
+  source.mvs_cpu_convert = cpu_convert;
+  source.mvs_nv_convert = nv_convert;
+  source.mvs_caps = nv_caps;
+  source.nvmm_tee = tee;
+  source.codec = "raw";
+  source.decode_codec = "raw";
+  source.state = SourceState::Streaming;
+  source.streaming_since_us = g_get_monotonic_time();
+
+  // Keep the otherwise-unreferenced host capsfilter reachable for teardown.
+  g_object_set_data(G_OBJECT(appsrc), "mvs-cpu-caps", cpu_caps);
+  GstPad* appsrc_out = gst_element_get_static_pad(appsrc, "src");
+  gst_pad_add_probe(appsrc_out, GST_PAD_PROBE_TYPE_BUFFER, monitor_probe, &source, nullptr);
+  gst_object_unref(appsrc_out);
+  GstPad* nv_out = gst_element_get_static_pad(nv_convert, "src");
+  gst_pad_add_probe(nv_out, GST_PAD_PROBE_TYPE_BUFFER, decode_probe, &source, nullptr);
+  gst_object_unref(nv_out);
+
+  mvs::Request id;
+  id.serial_number = source.spec.serial_number;
+  id.device_ip = source.spec.device_ip;
+  id.pixel_format = source.spec.pixel_format;
+  mvs::g_worker.start_preview_feed(appsrc, id, source.spec.camera_key);
+  emit_state(source, "");
+  log_line(source.spec.camera_key, "MVS raw source attached to shared NVMM ingest");
+  attach_pending_legs(manager, source);
+  return true;
+#endif
+}
+
+void teardown_mvs_ingest_source(Manager& manager, CameraSource& source) {
+  if (!source.mvs_appsrc) return;
+  mvs_stop_preview_feed();
+  GstElement* cpu_caps = GST_ELEMENT(g_object_get_data(G_OBJECT(source.mvs_appsrc), "mvs-cpu-caps"));
+  for (GstElement* element : {source.nvmm_tee, source.mvs_caps, source.mvs_nv_convert,
+                              cpu_caps, source.mvs_cpu_convert, source.mvs_queue,
+                              source.mvs_appsrc}) {
+    if (!element) continue;
+    gst_element_set_state(element, GST_STATE_NULL);
+    gst_bin_remove(GST_BIN(manager.pipeline), element);
+  }
+  source.nvmm_tee = nullptr;
+  source.mvs_caps = source.mvs_nv_convert = source.mvs_cpu_convert = nullptr;
+  source.mvs_queue = source.mvs_appsrc = nullptr;
+  source.codec.clear();
+  source.decode_codec.clear();
+  log_line(source.spec.camera_key, "MVS raw source stopped");
+}
+
+// build_mvs_preview_session builds a standalone WebRTC leg fed by the MVS grab
+// thread, for a directly-attached GigE camera that is not in the ingest
+// topology:
+//
+//   appsrc(BGR) -> queue -> videoconvert -> x264enc -> h264parse
+//               -> rtph264pay -> capsfilter -> webrtcbin
+//
+// Media goes Edge -> browser directly, like the RTSP preview path; only the
+// SDP/ICE signalling is relayed by the Agent.
+bool build_mvs_preview_session(Manager& manager, JsonObject* obj, PreviewSession& session) {
+#ifndef HAVE_MVS
+  (void)manager;
+  (void)obj;
+  emit_preview_state(session.session_id, "failed", "MVS SDK not built in");
+  return false;
+#else
+  mvs::Request id;
+  id.serial_number = json_object_has_member(obj, "serial_number")
+                         ? json_object_get_string_member(obj, "serial_number")
+                         : "";
+  id.device_ip = json_object_has_member(obj, "device_ip")
+                     ? json_object_get_string_member(obj, "device_ip")
+                     : "";
+  if (id.serial_number.empty() || id.device_ip.empty()) {
+    emit_preview_state(session.session_id, "failed", "GigE camera serial number and IP are required");
+    return false;
+  }
+
+  const std::string name = "mvs-preview-" + session.session_id;
+  GstElement* appsrc = gst_element_factory_make("appsrc", (name + "-src").c_str());
+  GstElement* queue = gst_element_factory_make("queue", (name + "-queue").c_str());
+  GstElement* convert = gst_element_factory_make("videoconvert", (name + "-convert").c_str());
+  GstElement* scale = gst_element_factory_make("videoscale", (name + "-scale").c_str());
+  GstElement* scaps = gst_element_factory_make("capsfilter", (name + "-scaps").c_str());
+  GstElement* enc = gst_element_factory_make("x264enc", (name + "-enc").c_str());
+  GstElement* parse = gst_element_factory_make("h264parse", (name + "-parse").c_str());
+  GstElement* pay = gst_element_factory_make("rtph264pay", (name + "-pay").c_str());
+  GstElement* caps = gst_element_factory_make("capsfilter", (name + "-caps").c_str());
+  GstElement* webrtc = gst_element_factory_make("webrtcbin", (name + "-webrtc").c_str());
+  GstElement* all[] = {appsrc, queue, convert, scale, scaps, enc, parse, pay, caps, webrtc};
+  for (GstElement* e : all) {
+    if (e) continue;
+    log_line(session.camera_key, "missing GStreamer elements for MVS preview");
+    for (GstElement* x : all)
+      if (x) gst_object_unref(x);
+    emit_preview_state(session.session_id, "failed", "preview elements unavailable on this device");
+    return false;
+  }
+
+  g_object_set(appsrc, "is-live", TRUE, "format", GST_FORMAT_TIME, "do-timestamp", TRUE,
+               "max-buffers", static_cast<guint64>(4), "block", FALSE, nullptr);
+  if (g_object_class_find_property(G_OBJECT_GET_CLASS(appsrc), "leaky-type"))
+    g_object_set(appsrc, "leaky-type", 2 /* downstream */, nullptr);
+  g_object_set(queue, "leaky", 2, "max-size-buffers", kPreviewQueueBuffers, "max-size-bytes", 0,
+               "max-size-time", static_cast<guint64>(0), nullptr);
+  // Fixed 1280x720 I420: x264enc runs on the CPU here (no NVENC on this
+  // target) and a 5 MP sensor frame would swamp it; the fixed even size also
+  // pins the encoder to 4:2:0 (webrtcbin / browsers reject H.264 4:4:4, which
+  // videoconvert would otherwise pick coming from BGR). add-borders letterboxes
+  // any sensor aspect ratio into the box without distortion.
+  g_object_set(scale, "add-borders", TRUE, nullptr);
+  {
+    GstCaps* sc = gst_caps_from_string(
+        "video/x-raw,format=I420,width=1280,height=720,pixel-aspect-ratio=(fraction)1/1");
+    g_object_set(scaps, "caps", sc, nullptr);
+    gst_caps_unref(sc);
+  }
+  // zerolatency + ultrafast: this is a config-panel preview, not an archive.
+  g_object_set(enc, "tune", 0x00000004, "speed-preset", 1, "key-int-max", 30, "bitrate", 2000,
+               "bframes", 0, nullptr);
+  g_object_set(parse, "config-interval", -1, nullptr);
+  g_object_set(pay, "config-interval", -1, "pt", 96, "aggregate-mode", 2, nullptr);
+
+  GstCaps* rtp_caps = gst_caps_from_string(
+      "application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000,"
+      "packetization-mode=(string)1");
+  g_object_set(caps, "caps", rtp_caps, nullptr);
+  g_object_set(webrtc, "bundle-policy", 3 /* max-bundle */, "latency", 40, nullptr);
+
+  gst_bin_add_many(GST_BIN(manager.pipeline), appsrc, queue, convert, scale, scaps, enc, parse, pay,
+                   caps, webrtc, nullptr);
+
+  auto fail = [&](const char* why) {
+    gst_caps_unref(rtp_caps);
+    for (GstElement* e : all) {
+      gst_element_set_state(e, GST_STATE_NULL);
+      gst_bin_remove(GST_BIN(manager.pipeline), e);
+    }
+    emit_preview_state(session.session_id, "failed", why);
+    return false;
+  };
+
+  if (!gst_element_link_many(appsrc, queue, convert, scale, scaps, enc, parse, pay, caps, nullptr))
+    return fail("MVS preview leg could not be linked");
+
+  GstPad* webrtc_sink = gst_element_request_pad(
+      webrtc, gst_element_class_get_pad_template(GST_ELEMENT_GET_CLASS(webrtc), "sink_%u"), "sink_0",
+      rtp_caps);
+  gst_caps_unref(rtp_caps);
+  GstPad* caps_src = gst_element_get_static_pad(caps, "src");
+  const bool webrtc_linked =
+      webrtc_sink && gst_pad_link(caps_src, webrtc_sink) == GST_PAD_LINK_OK;
+  gst_object_unref(caps_src);
+  if (webrtc_sink) gst_object_unref(webrtc_sink);
+  if (!webrtc_linked) {
+    for (GstElement* e : all) {
+      gst_element_set_state(e, GST_STATE_NULL);
+      gst_bin_remove(GST_BIN(manager.pipeline), e);
+    }
+    emit_preview_state(session.session_id, "failed", "webrtcbin refused the media pad");
+    return false;
+  }
+
+  g_signal_connect_data(webrtc, "on-negotiation-needed", G_CALLBACK(preview_on_negotiation_needed),
+                        preview_ctx_new(session.session_id, webrtc), preview_ctx_free,
+                        static_cast<GConnectFlags>(0));
+  g_signal_connect_data(webrtc, "on-ice-candidate", G_CALLBACK(preview_on_ice_candidate),
+                        preview_ctx_new(session.session_id, webrtc), preview_ctx_free,
+                        static_cast<GConnectFlags>(0));
+  g_signal_connect_data(webrtc, "notify::ice-connection-state", G_CALLBACK(preview_on_ice_state),
+                        preview_ctx_new(session.session_id, webrtc), preview_ctx_free,
+                        static_cast<GConnectFlags>(0));
+
+  // This bin is attached to an already-PLAYING pipeline. Bring the downstream
+  // side up first so appsrc cannot push its first MVS frame while the encoder
+  // or WebRTC sink is still transitioning from NULL, which otherwise ends the
+  // appsrc task permanently with GST_FLOW_NOT_NEGOTIATED.
+  GstElement* downstream_first[] = {webrtc, caps, pay, parse, enc, scaps,
+                                    scale,  convert, queue, appsrc};
+  for (GstElement* e : downstream_first) gst_element_sync_state_with_parent(e);
+
+  session.is_mvs = true;
+  session.appsrc = appsrc;
+  session.queue = queue;
+  session.convert = convert;
+  session.scale = scale;
+  session.scaps = scaps;
+  session.enc = enc;
+  session.parse = parse;
+  session.pay = pay;
+  session.caps = caps;
+  session.webrtc = webrtc;
+  session.started_us = g_get_monotonic_time();
+
+  mvs::g_worker.start_preview_feed(appsrc, id, session.session_id);
+  log_line(session.camera_key, "MVS preview session " + session.session_id + " attached");
+  return true;
+#endif
+}
+
+void handle_mvs(Manager& /*manager*/, const std::string& op, JsonObject* obj) {
+  const std::string rid = json_object_has_member(obj, "request_id")
+                              ? json_object_get_string_member(obj, "request_id")
+                              : "";
+#ifndef HAVE_MVS
+  (void)op;
+  emit_mvs_error(rid, "MVS SDK not built in");
+#else
+  mvs::Request req;
+  req.request_id = rid;
+  req.op = op.substr(4);  // strip "mvs_"
+  auto s = [&](const char* k) {
+    return json_object_has_member(obj, k) ? std::string(json_object_get_string_member(obj, k))
+                                          : std::string();
+  };
+  // Read numbers via the node so an integer-valued JSON member (e.g. exposure_us:4500)
+  // coerces cleanly instead of tripping json-glib's type-check warning.
+  auto d = [&](const char* k) -> double {
+    if (!json_object_has_member(obj, k)) return 0.0;
+    JsonNode* n = json_object_get_member(obj, k);
+    return (n && JSON_NODE_HOLDS_VALUE(n)) ? json_node_get_double(n) : 0.0;
+  };
+  auto i = [&](const char* k) { return static_cast<int>(std::lround(d(k))); };
+  auto boolean = [&](const char* k) {
+    return json_object_has_member(obj, k) && json_object_get_boolean_member(obj, k);
+  };
+  req.serial_number = s("serial_number");
+  req.device_ip = s("device_ip");
+  req.pixel_format = s("pixel_format");
+  req.exposure_us = d("exposure_us");
+  req.gain_db = d("gain_db");
+  req.frame_rate = d("frame_rate");
+  req.crop_x = d("crop_x");
+  req.crop_y = d("crop_y");
+  req.crop_w = d("crop_w");
+  req.crop_h = d("crop_h");
+  req.width = i("width");
+  req.height = i("height");
+  req.offset_x = i("offset_x");
+  req.offset_y = i("offset_y");
+  req.reverse_x = boolean("reverse_x");
+  req.reverse_y = boolean("reverse_y");
+  req.reset = boolean("reset");
+  req.full_frame = boolean("full_frame");
+  req.auto_config = boolean("auto_config");
+  if ((req.op == "read" || req.op == "apply" || req.op == "live_apply" || req.op == "live_read") &&
+      (req.serial_number.empty() || req.device_ip.empty())) {
+    emit_mvs_error(rid, "GigE camera serial number and IP are required");
+    return;
+  }
+  if ((req.op == "read" || req.op == "apply") && mvs::g_worker.preview_active()) {
+    // The shared MVS ingest feed owns the exclusive camera handle for the
+    // lifetime of a Workflow. Route config through that owner instead of
+    // asking the operator to stop inference just to change exposure/gain.
+    req.op = req.op == "read" ? "live_read" : "live_apply";
+  }
+  mvs::g_worker.submit(std::move(req));
+#endif
+}
+
 void handle_remove_camera(Manager& manager, JsonObject* obj) {
   if (!json_object_has_member(obj, "camera_key")) return;
   const std::string camera_key = json_object_get_string_member(obj, "camera_key");
@@ -3652,7 +5247,11 @@ void handle_remove_camera(Manager& manager, JsonObject* obj) {
   // three hang off the NVMM tee, the last off the encoded tee removed below.
   teardown_snapshot_leg(manager, source);
   teardown_preview_transcode(manager, source);
-  teardown_decode(manager, source);
+  if (source.spec.source_kind == "mvs") {
+    teardown_mvs_ingest_source(manager, source);
+  } else {
+    teardown_decode(manager, source);
+  }
   teardown_evidence(manager, source);
   teardown_source_bin(manager, source);
   for (GstElement* element : {source.tee, source.monitor_queue, source.monitor_sink}) {
@@ -3708,6 +5307,54 @@ void handle_start_preview(Manager& manager, JsonObject* obj) {
   if (manager.previews.count(session_id)) {
     stop_preview_session(manager, session_id, "restarted");
   }
+
+  // A directly-attached GigE/MVS camera is not in the ingest topology: the
+  // Agent flags it with source_kind:"mvs" and carries the camera identity in
+  // the same op. Its leg is fed by the MVS grab thread, not a tee tap.
+  const std::string source_kind =
+      json_object_has_member(obj, "source_kind") ? json_object_get_string_member(obj, "source_kind") : "";
+  if (source_kind == "mvs") {
+    // Once an MVS camera is part of the ingest topology, preview must attach
+    // to that shared raw feed. Opening a standalone SDK handle would either
+    // steal the worker from inference or fail MV_ACCESS_Exclusive.
+    auto shared = manager.sources.find(camera_key);
+    const bool dbg_shared_ok = shared != manager.sources.end();
+    log_line(camera_key, "overlay-dbg start_preview mvs session=" + session_id.substr(0, 8) +
+                             " mode=" + preview_mode + " deployment=" + deployment_id +
+                             " shared_source=" + (dbg_shared_ok ? "found" : "MISSING") +
+                             " shared_kind=" +
+                             (dbg_shared_ok ? shared->second->spec.source_kind : std::string("-")) +
+                             " branch_exists=" +
+                             (manager.branches.count(deployment_id) ? "yes" : "NO"));
+    if (shared != manager.sources.end() && shared->second->spec.source_kind == "mvs") {
+      auto session = std::make_unique<PreviewSession>();
+      session->session_id = session_id;
+      session->camera_key = camera_key;
+      session->mode = preview_mode;
+      session->deployment_id = deployment_id;
+      if (!build_preview_session(manager, *shared->second, *session)) return;
+      manager.previews[session_id] = std::move(session);
+      if (preview_mode == "ai") {
+        std::lock_guard<std::mutex> lock(manager.preview_mutex);
+        manager.overlay_subscriptions[session_id] = OverlaySubscription{camera_key, deployment_id, 0};
+        log_line(camera_key,
+                 "overlay-dbg shared-feed AI preview: overlay subscription registered for deployment=" +
+                     deployment_id);
+      }
+      return;
+    }
+    log_line(camera_key,
+             "overlay-dbg MVS standalone raw fallback — AI overlay NOT available (requested mode=" +
+                 preview_mode + ")");
+    auto session = std::make_unique<PreviewSession>();
+    session->session_id = session_id;
+    session->camera_key = camera_key;
+    session->mode = "raw";
+    if (!build_mvs_preview_session(manager, obj, *session)) return;
+    manager.previews[session_id] = std::move(session);
+    return;
+  }
+
   auto source = manager.sources.find(camera_key);
   if (source == manager.sources.end()) {
     emit_preview_state(session_id, "failed", "camera is not configured on this Edge");
@@ -3771,6 +5418,7 @@ void handle_preview_answer(Manager& manager, JsonObject* obj) {
   gst_promise_interrupt(promise);
   gst_promise_unref(promise);
   gst_webrtc_session_description_free(answer);
+  log_line(it->second->camera_key, "preview session " + session_id + " accepted browser answer");
 }
 
 void handle_preview_ice(Manager& manager, JsonObject* obj) {
@@ -3783,6 +5431,9 @@ void handle_preview_ice(Manager& manager, JsonObject* obj) {
   const guint mline = json_object_has_member(obj, "mline")
                           ? static_cast<guint>(json_object_get_int_member(obj, "mline"))
                           : 0;
+  log_line(it->second->camera_key, "preview session " + session_id +
+                                       " browser ICE candidate=" +
+                                       (candidate.empty() ? "<end>" : candidate));
   // An empty candidate is the browser's end-of-candidates marker; webrtcbin
   // takes NULL for that, and passing "" instead makes it log a parse failure.
   g_signal_emit_by_name(it->second->webrtc, "add-ice-candidate", mline,
@@ -3834,6 +5485,10 @@ gboolean stdin_ready(GIOChannel* channel, GIOCondition condition, gpointer user_
       handle_remove_branch(manager, obj);
     } else if (g_strcmp0(op, "inject_secondary_failure") == 0) {
       handle_inject_secondary_failure(manager, obj);
+    } else if (g_strcmp0(op, "mvs_discover") == 0 || g_strcmp0(op, "mvs_read") == 0 ||
+               g_strcmp0(op, "mvs_apply") == 0 || g_strcmp0(op, "mvs_live_apply") == 0 ||
+               g_strcmp0(op, "mvs_live_read") == 0) {
+      handle_mvs(manager, op, obj);
     } else if (g_strcmp0(op, "start_preview") == 0) {
       handle_start_preview(manager, obj);
     } else if (g_strcmp0(op, "preview_answer") == 0) {
@@ -3961,6 +5616,10 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+#ifdef HAVE_MVS
+  mvs::g_worker.start();
+#endif
+
   {
     JsonBuilder* b = json_builder_new();
     json_builder_begin_object(b);
@@ -3980,11 +5639,18 @@ int main(int argc, char** argv) {
   for (auto& [key, source_ptr] : manager.sources) {
     if (source_ptr->retry_timeout_id != 0) g_source_remove(source_ptr->retry_timeout_id);
     teardown_snapshot_leg(manager, *source_ptr);
-    teardown_decode(manager, *source_ptr);
+    teardown_preview_transcode(manager, *source_ptr);
+    if (source_ptr->spec.source_kind == "mvs")
+      teardown_mvs_ingest_source(manager, *source_ptr);
+    else
+      teardown_decode(manager, *source_ptr);
     teardown_evidence(manager, *source_ptr);
     teardown_source_bin(manager, *source_ptr);
   }
   manager.sources.clear();
+#ifdef HAVE_MVS
+  mvs::g_worker.stop();
+#endif
   gst_element_set_state(manager.pipeline, GST_STATE_NULL);
   g_io_channel_unref(stdin_channel);
   gst_object_unref(manager.pipeline);
