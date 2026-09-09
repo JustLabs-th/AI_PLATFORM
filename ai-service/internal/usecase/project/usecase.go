@@ -116,6 +116,73 @@ func (uc *UseCase) AddMember(ctx context.Context, projectID string, caller Calle
 	})
 }
 
+func (uc *UseCase) ListMembers(ctx context.Context, projectID string, caller Caller) ([]domain.ProjectMember, error) {
+	if err := uc.Authorize(ctx, projectID, caller, domain.ProjectActionRead); err != nil {
+		return nil, err
+	}
+	return uc.repo.ListMembers(ctx, projectID)
+}
+
+func (uc *UseCase) AddMemberByEmployeeID(ctx context.Context, projectID string, caller Caller, employeeID, role string) error {
+	if role != domain.ProjectRoleOwner && role != domain.ProjectRoleMember {
+		return errors.New("invalid project member role")
+	}
+	if err := uc.Authorize(ctx, projectID, caller, domain.ProjectActionAdmin); err != nil {
+		return err
+	}
+	userID, err := uc.repo.GetUserIDByEmployeeID(ctx, strings.TrimSpace(employeeID))
+	if err != nil {
+		return err
+	}
+	return uc.repo.AddMember(ctx, &domain.ProjectMember{
+		ProjectID: projectID,
+		UserID:    userID,
+		Role:      role,
+		InvitedBy: &caller.UserID,
+	})
+}
+
+func (uc *UseCase) UpdateMemberRole(ctx context.Context, projectID string, caller Caller, userID, role string) error {
+	if role != domain.ProjectRoleOwner && role != domain.ProjectRoleMember {
+		return errors.New("invalid project member role")
+	}
+	if err := uc.Authorize(ctx, projectID, caller, domain.ProjectActionAdmin); err != nil {
+		return err
+	}
+	if role == domain.ProjectRoleMember {
+		owners, err := uc.repo.CountOwners(ctx, projectID)
+		if err != nil {
+			return err
+		}
+		current, err := uc.repo.GetMember(ctx, projectID, userID)
+		if err != nil {
+			return err
+		}
+		if current != nil && current.Role == domain.ProjectRoleOwner && owners <= 1 {
+			return errors.New("project must retain at least one owner")
+		}
+	}
+	return uc.repo.UpdateMemberRole(ctx, projectID, userID, role)
+}
+
+func (uc *UseCase) RemoveMember(ctx context.Context, projectID string, caller Caller, userID string) error {
+	if err := uc.Authorize(ctx, projectID, caller, domain.ProjectActionAdmin); err != nil {
+		return err
+	}
+	owners, err := uc.repo.CountOwners(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	current, err := uc.repo.GetMember(ctx, projectID, userID)
+	if err != nil {
+		return err
+	}
+	if current != nil && current.Role == domain.ProjectRoleOwner && owners <= 1 {
+		return errors.New("project must retain at least one owner")
+	}
+	return uc.repo.RemoveMember(ctx, projectID, userID)
+}
+
 // Update patches name and description of a project.
 func (uc *UseCase) Update(ctx context.Context, key, name, description, taskType string, caller Caller) (*domain.Project, error) {
 	p, err := uc.repo.GetByKey(ctx, key)

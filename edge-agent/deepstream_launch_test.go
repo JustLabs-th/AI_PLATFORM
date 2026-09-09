@@ -56,6 +56,36 @@ func TestPrepareDeepStreamLaunchRequiresRuntimeFingerprint(t *testing.T) {
 	}
 }
 
+func TestDeepStreamCameraEnvironmentAcceptsNativeGigE(t *testing.T) {
+	cfg := &Config{
+		FileConfig: FileConfig{Cameras: []CameraConfig{
+			{Key: "gige-da5231116", SourceType: "gige_mvs", GigE: &GigECameraConfig{DeviceIP: "10.10.10.2", SerialNumber: "DA5231116"}},
+			{Key: "rtsp-1", RtspURL: "rtsp://camera/stream"},
+		}},
+		SingleIngestV2: true,
+	}
+	environment, err := deepStreamCameraEnvironment(cfg, []DeepStreamSource{
+		{CameraKey: "gige-da5231116", SourceID: 0},
+		{CameraKey: "rtsp-1", SourceID: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(environment) != 1 || environment[0] != "AI_CAMERA_RTSP_1=rtsp://camera/stream" {
+		t.Fatalf("unexpected camera environment: %v", environment)
+	}
+}
+
+func TestDeepStreamCameraEnvironmentRejectsGigEWithoutSingleIngest(t *testing.T) {
+	cfg := &Config{FileConfig: FileConfig{Cameras: []CameraConfig{
+		{Key: "gige-1", SourceType: "gige_mvs", GigE: &GigECameraConfig{DeviceIP: "10.10.10.2", SerialNumber: "serial"}},
+	}}}
+	_, err := deepStreamCameraEnvironment(cfg, []DeepStreamSource{{CameraKey: "gige-1"}})
+	if err == nil || !strings.Contains(err.Error(), "SINGLE_INGEST_V2") {
+		t.Fatalf("expected explicit single-ingest error, got %v", err)
+	}
+}
+
 func TestPrepareDeepStreamLaunchBuildsEveryModelEngine(t *testing.T) {
 	temp := t.TempDir()
 	definition := []byte(`{"nodes":[

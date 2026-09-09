@@ -147,6 +147,7 @@ const ModelVersionsTab: React.FC<ModelVersionsTabProps> = ({ projectKey, visible
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importName, setImportName] = useState('');
   const [importTaskType, setImportTaskType] = useState<'detect' | 'pose'>('detect');
+  const [importClassNames, setImportClassNames] = useState('');
   const [importing, setImporting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -154,6 +155,7 @@ const ModelVersionsTab: React.FC<ModelVersionsTabProps> = ({ projectKey, visible
     setImportFile(null);
     setImportName('');
     setImportTaskType('detect');
+    setImportClassNames('');
     setImportOpen(true);
   };
 
@@ -176,9 +178,12 @@ const ModelVersionsTab: React.FC<ModelVersionsTabProps> = ({ projectKey, visible
       formData.append('model', importFile);
       if (importName.trim()) formData.append('name', importName.trim());
       formData.append('task_type', importTaskType);
+      const classNames = importClassNames.split(',').map((value) => value.trim()).filter(Boolean);
       formData.append(
         'output_metadata',
-        JSON.stringify(importTaskType === 'pose' ? { keypoint_count: 17, keypoint_format: 'coco17' } : {})
+        JSON.stringify(importTaskType === 'pose'
+          ? { keypoint_count: 17, keypoint_format: 'coco17', class_names: classNames.length ? classNames : ['person'] }
+          : { class_names: classNames })
       );
       const res = await aiFetch(`/projects/${projectKey}/models/import`, {
         method: 'POST',
@@ -502,6 +507,19 @@ const ModelVersionsTab: React.FC<ModelVersionsTabProps> = ({ projectKey, visible
               <MenuItem value="detect">Object detection</MenuItem>
               <MenuItem value="pose">Pose estimation (COCO 17)</MenuItem>
             </TextField>
+            {importTaskType === 'detect' && (
+              <TextField
+                label="Class names (in model index order)"
+                size="small"
+                fullWidth
+                required
+                value={importClassNames}
+                onChange={(event) => setImportClassNames(event.target.value)}
+                disabled={importing}
+                placeholder="0, 1, 2, A, B, C"
+                helperText="Required for DeepStream. Enter every class exactly in the order stored in the model."
+              />
+            )}
           </Box>
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2.5, pt: 2, gap: 0 }}>
@@ -513,7 +531,7 @@ const ModelVersionsTab: React.FC<ModelVersionsTabProps> = ({ projectKey, visible
             variant="contained"
             disableElevation
             size="small"
-            disabled={!importFile || importing}
+            disabled={!importFile || importing || (importTaskType === 'detect' && !importClassNames.trim())}
             sx={{ minWidth: 100, borderRadius: '8px', textTransform: 'none', fontWeight: 700, bgcolor: '#0073EA', '&:hover': { bgcolor: '#005bb8' } }}
           >
             {importing ? <CenteredSpinner size={18} /> : 'Import'}

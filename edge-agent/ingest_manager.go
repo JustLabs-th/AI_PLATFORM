@@ -29,10 +29,12 @@ import (
 
 // ingestCameraBinding is the desired state for one upstream camera session.
 type ingestCameraBinding struct {
-	CameraKey string
-	URI       string // secret — stdin-only, excluded from every status struct
-	LatencyMS int
-	SourceID  int
+	CameraKey  string
+	SourceKind string
+	GigE       GigECameraConfig
+	URI        string // secret — stdin-only, excluded from every status struct
+	LatencyMS  int
+	SourceID   int
 	// EvidenceDir is where the native side should record this camera's
 	// rolling evidence buffer; empty means no recording. Deterministic from
 	// CameraKey (see evidenceDirName), so it never causes a spurious rebind.
@@ -58,9 +60,9 @@ type IngestCameraStatus struct {
 // local camera bindings. Cameras referenced by a Workflow but not configured
 // locally come back as unbound keys — surfaced in health, never fatal.
 func desiredIngestCameras(cfg *Config, topology EdgeIngestTopology) (map[string]ingestCameraBinding, []string) {
-	urls := make(map[string]string, len(cfg.Cameras))
+	cameras := make(map[string]CameraConfig, len(cfg.Cameras))
 	for _, camera := range cfg.Cameras {
-		urls[camera.Key] = camera.RtspURL
+		cameras[camera.Key] = camera
 	}
 	// One camera may be referenced by branches with different latency
 	// requirements; a single upstream session must satisfy the strictest
@@ -77,8 +79,14 @@ func desiredIngestCameras(cfg *Config, topology EdgeIngestTopology) (map[string]
 	desired := make(map[string]ingestCameraBinding, len(topology.Sources))
 	var unbound []string
 	for _, source := range topology.Sources {
-		uri := urls[source.CameraKey]
-		if uri == "" {
+		camera, configured := cameras[source.CameraKey]
+		if !configured {
+			unbound = append(unbound, source.CameraKey)
+			continue
+		}
+		kind := camera.sourceType()
+		if (kind == "rtsp" && camera.RtspURL == "") ||
+			(kind == "gige_mvs" && (camera.GigE == nil || camera.GigE.SerialNumber == "" || camera.GigE.DeviceIP == "")) {
 			unbound = append(unbound, source.CameraKey)
 			continue
 		}
@@ -86,11 +94,15 @@ func desiredIngestCameras(cfg *Config, topology EdgeIngestTopology) (map[string]
 		if latencyMS <= 0 {
 			latencyMS = 200
 		}
-		desired[source.CameraKey] = ingestCameraBinding{
-			CameraKey: source.CameraKey, URI: uri, LatencyMS: latencyMS, SourceID: source.SourceID,
-			EvidenceDir:      filepath.Join(cfg.EvidenceDir, "buffer", evidenceDirName(source.CameraKey)),
-			EvidenceMaxFiles: cfg.EvidenceMaxFiles,
+		binding := ingestCameraBinding{CameraKey: source.CameraKey, URI: camera.RtspURL,
+			SourceKind: kind, LatencyMS: latencyMS, SourceID: source.SourceID}
+		if kind == "gige_mvs" {
+			binding.GigE = *camera.GigE
+		} else {
+			binding.EvidenceDir = filepath.Join(cfg.EvidenceDir, "buffer", evidenceDirName(source.CameraKey))
+			binding.EvidenceMaxFiles = cfg.EvidenceMaxFiles
 		}
+		desired[source.CameraKey] = binding
 	}
 	sort.Strings(unbound)
 	return desired, unbound
@@ -104,6 +116,9 @@ func diffIngestCameras(applied, desired map[string]ingestCameraBinding) (adds []
 	for key, binding := range desired {
 		if current, ok := applied[key]; !ok || current != binding {
 			adds = append(adds, binding)
+			if ok && (current.SourceKind != binding.SourceKind || current.GigE.SerialNumber != binding.GigE.SerialNumber || current.GigE.DeviceIP != binding.GigE.DeviceIP) {
+				removes = append(removes, key)
+			}
 		}
 	}
 	for key := range applied {
@@ -138,9 +153,12 @@ func (m *IngestManager) addPreviewCameras(cfg *Config, desired map[string]ingest
 		for used[nextID] {
 			nextID++
 		}
-		desired[camera.Key] = ingestCameraBinding{
-			CameraKey: camera.Key, URI: camera.RtspURL, LatencyMS: 200, SourceID: nextID,
+		binding := ingestCameraBinding{CameraKey: camera.Key, URI: camera.RtspURL,
+			SourceKind: camera.sourceType(), LatencyMS: 200, SourceID: nextID}
+		if camera.GigE != nil {
+			binding.GigE = *camera.GigE
 		}
+		desired[camera.Key] = binding
 		used[nextID] = true
 		nextID++
 	}
@@ -223,6 +241,18 @@ type ingestControlOp struct {
 	SDP          string               `json:"sdp,omitempty"`
 	Candidate    string               `json:"candidate,omitempty"`
 	MLine        int                  `json:"mline,omitempty"`
+	// GigE/MVS config ops (mvs_discover|mvs_read|mvs_apply). The embedded
+	// pointer flattens the camera identity + desired image controls to the top
+	// level of the op object, matching what ingest_manager.cpp's handle_mvs
+	// reads; nil for every non-MVS op.
+	RequestID string `json:"request_id,omitempty"`
+	*GigECameraConfig
+	Reset      bool `json:"reset,omitempty"`
+	FullFrame  bool `json:"full_frame,omitempty"`
+	AutoConfig bool `json:"auto_config,omitempty"`
+	// SourceKind == "mvs" on a start_preview op tells the runtime this camera
+	// is a directly-attached GigE device, not an ingest-topology source.
+	SourceKind string `json:"source_kind,omitempty"`
 	// Evidence recording for this camera, on add_camera only. Empty
 	// EvidenceDir means this camera does not buffer evidence.
 	EvidenceDir      string `json:"evidence_dir,omitempty"`
@@ -438,8 +468,12 @@ func writeIngestOps(w io.Writer, adds []ingestCameraBinding, removes []string) e
 	}
 	for _, binding := range adds {
 		op := ingestControlOp{Op: "add_camera", CameraKey: binding.CameraKey, URI: binding.URI,
-			LatencyMS: binding.LatencyMS, SourceID: binding.SourceID,
+			LatencyMS: binding.LatencyMS, SourceID: binding.SourceID, SourceKind: binding.SourceKind,
 			EvidenceDir: binding.EvidenceDir, EvidenceMaxFiles: binding.EvidenceMaxFiles}
+		if binding.SourceKind == "gige_mvs" {
+			gige := binding.GigE
+			op.GigECameraConfig = &gige
+		}
 		if err := encoder.Encode(op); err != nil {
 			return fmt.Errorf("write add_camera: %w", err)
 		}
@@ -483,6 +517,12 @@ type ingestStatusLine struct {
 	Candidate    string          `json:"candidate"`
 	MLine        int             `json:"mline"`
 	Metadata     json.RawMessage `json:"metadata"`
+	// mvs_result only: reply to one mvs_discover|mvs_read|mvs_apply, correlated
+	// by RequestID.
+	RequestID string          `json:"request_id"`
+	OK        *bool           `json:"ok"`
+	Error     string          `json:"error"`
+	Data      json.RawMessage `json:"data"`
 }
 
 func parseIngestStatusLine(line []byte) (ingestStatusLine, bool) {
@@ -492,7 +532,7 @@ func parseIngestStatusLine(line []byte) (ingestStatusLine, bool) {
 	}
 	switch status.Type {
 	case "ready", "ingest_state", "ingest_stats", "branch_state", "branch_stats", "event",
-		"preview_offer", "preview_ice", "preview_state", "preview_overlay":
+		"preview_offer", "preview_ice", "preview_state", "preview_overlay", "mvs_result":
 		return status, true
 	}
 	return ingestStatusLine{}, false
@@ -517,9 +557,13 @@ type IngestManager struct {
 	preview              map[string]chan ingestStatusLine
 	previewCameras       map[string]int
 	previewSessionCamera map[string]string
-	controls             chan ingestControlOp
-	restarts             int
-	up                   bool
+	// pendingMVS correlates one in-flight mvs_discover|mvs_read|mvs_apply to
+	// the goroutine waiting on its mvs_result line, keyed by request id.
+	pendingMVS map[string]chan ingestStatusLine
+	mvsSeq     uint64
+	controls   chan ingestControlOp
+	restarts   int
+	up         bool
 }
 
 // RegisterEventSink attaches a deployment's envelope identity and Python logic
@@ -605,6 +649,106 @@ func (m *IngestManager) StartPreviewMode(ctx context.Context, sessionID, cameraK
 	return ch, nil
 }
 
+// StartMVSPreview opens a WebRTC preview leg for a directly-attached GigE
+// camera. Unlike StartPreviewMode there is no ingest source to wait on — the
+// native side owns the camera itself — so this returns as soon as the
+// start_preview op is queued. The returned channel carries preview_offer /
+// preview_ice / preview_state lines for this session.
+func mvsCameraKey(cfg *Config, cam GigECameraConfig) string {
+	cameraKey := "mvs:" + cam.SerialNumber
+	if cfg == nil {
+		return cameraKey
+	}
+	for _, configured := range cfg.Cameras {
+		if configured.sourceType() == "gige_mvs" && configured.GigE != nil &&
+			configured.GigE.SerialNumber == cam.SerialNumber {
+			return configured.Key
+		}
+	}
+	return cameraKey
+}
+
+func (m *IngestManager) StartMVSPreview(ctx context.Context, sessionID string, cam GigECameraConfig) (<-chan ingestStatusLine, error) {
+	return m.StartMVSPreviewMode(ctx, sessionID, cam, "raw", "")
+}
+
+func (m *IngestManager) StartMVSPreviewMode(ctx context.Context, sessionID string, cam GigECameraConfig, mode, deploymentID string) (<-chan ingestStatusLine, error) {
+	if sessionID == "" {
+		return nil, fmt.Errorf("preview session_id is required")
+	}
+	if mode == "" {
+		mode = "raw"
+	}
+	if mode != "raw" && mode != "ai" {
+		return nil, fmt.Errorf("unsupported preview mode %q", mode)
+	}
+	if mode == "ai" && deploymentID == "" {
+		return nil, fmt.Errorf("AI preview requires deployment_id")
+	}
+	ch := make(chan ingestStatusLine, 128)
+	cameraKey := mvsCameraKey(gConfig.Load(), cam)
+	// Prefer the configured Camera Node key so preview and Workflow inference
+	// resolve to the same desired source. The synthetic key remains a fallback
+	// for a discovered-but-not-yet-saved camera.
+	m.mu.Lock()
+	if !m.up {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("GigE camera runtime is unavailable (SINGLE_INGEST_V2 must be enabled)")
+	}
+	if m.preview == nil {
+		m.preview = map[string]chan ingestStatusLine{}
+	}
+	if _, exists := m.preview[sessionID]; exists {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("preview session %s already exists", sessionID)
+	}
+	m.preview[sessionID] = ch
+	m.previewSessionCamera[sessionID] = cameraKey
+	m.previewCameras[cameraKey]++
+	m.mu.Unlock()
+	if !strings.HasPrefix(cameraKey, "mvs:") {
+		deadline := time.NewTimer(12 * time.Second)
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer deadline.Stop()
+		defer tick.Stop()
+		for {
+			m.mu.Lock()
+			status, ready := m.statuses[cameraKey]
+			m.mu.Unlock()
+			if ready && status.State == "streaming" && status.Codec == "raw" {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				m.releasePreview(sessionID, cameraKey)
+				return nil, ctx.Err()
+			case <-deadline.C:
+				m.releasePreview(sessionID, cameraKey)
+				return nil, fmt.Errorf("GigE camera %s did not enter shared ingest", cameraKey)
+			case <-tick.C:
+			}
+		}
+	}
+
+	op := ingestControlOp{
+		Op:               "start_preview",
+		SessionID:        sessionID,
+		CameraKey:        cameraKey,
+		PreviewMode:      mode,
+		DeploymentID:     deploymentID,
+		SourceKind:       "mvs",
+		GigECameraConfig: &cam,
+	}
+	if err := m.sendControl(ctx, op); err != nil {
+		// Pass the real cameraKey: releasePreview only decrements
+		// previewCameras[cameraKey] for a non-empty key, so "" here leaked the
+		// increment taken above and pinned the camera in shared ingest.
+		m.releasePreview(sessionID, cameraKey)
+		return nil, err
+	}
+	return ch, nil
+}
+
 func (m *IngestManager) SendPreviewAnswer(ctx context.Context, sessionID, sdp string) error {
 	return m.sendControl(ctx, ingestControlOp{Op: "preview_answer", SessionID: sessionID, SDP: sdp})
 }
@@ -661,6 +805,113 @@ func (m *IngestManager) routePreview(line ingestStatusLine) {
 	default:
 		log.Printf("[live-preview] signaling queue full for session=%s", line.SessionID)
 	}
+}
+
+// --- GigE / MVS camera control ---------------------------------------------
+//
+// Discovery, read, and apply run in the native ai-edge-ingest-manager process:
+// one owner of the camera handle, one serialising worker, so the exclusive-open
+// race that produced MV_E_ACCESS_DENIED on Apply cannot happen. Each call sends
+// one NDJSON op and blocks on the correlated mvs_result line.
+
+func (m *IngestManager) mvsCall(ctx context.Context, op ingestControlOp) (json.RawMessage, error) {
+	m.mu.Lock()
+	if !m.up {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("GigE camera runtime is unavailable (SINGLE_INGEST_V2 must be enabled)")
+	}
+	if m.pendingMVS == nil {
+		m.pendingMVS = map[string]chan ingestStatusLine{}
+	}
+	m.mvsSeq++
+	id := fmt.Sprintf("mvs-%d", m.mvsSeq)
+	ch := make(chan ingestStatusLine, 1)
+	m.pendingMVS[id] = ch
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.pendingMVS, id)
+		m.mu.Unlock()
+	}()
+
+	op.RequestID = id
+	if err := m.sendControl(ctx, op); err != nil {
+		return nil, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case line := <-ch:
+		if line.OK == nil || !*line.OK {
+			if line.Error != "" {
+				return nil, fmt.Errorf("%s", line.Error)
+			}
+			return nil, fmt.Errorf("MVS operation failed")
+		}
+		return line.Data, nil
+	}
+}
+
+func (m *IngestManager) MVSDiscover(ctx context.Context) ([]GigEDevice, error) {
+	data, err := m.mvsCall(ctx, ingestControlOp{Op: "mvs_discover"})
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Devices []GigEDevice `json:"devices"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode MVS discovery result: %w", err)
+	}
+	return out.Devices, nil
+}
+
+func (m *IngestManager) MVSRead(ctx context.Context, cam GigECameraConfig) (gigeReadResult, error) {
+	var res gigeReadResult
+	data, err := m.mvsCall(ctx, ingestControlOp{Op: "mvs_read", GigECameraConfig: &cam})
+	if err != nil {
+		return res, err
+	}
+	if err := json.Unmarshal(data, &res); err != nil {
+		return res, fmt.Errorf("decode MVS read result: %w", err)
+	}
+	return res, nil
+}
+
+func (m *IngestManager) MVSApply(ctx context.Context, cam GigECameraConfig, reset, fullFrame bool) (gigeApplyResult, error) {
+	var res gigeApplyResult
+	data, err := m.mvsCall(ctx, ingestControlOp{Op: "mvs_apply", GigECameraConfig: &cam, Reset: reset, FullFrame: fullFrame})
+	if err != nil {
+		return res, err
+	}
+	if err := json.Unmarshal(data, &res); err != nil {
+		return res, fmt.Errorf("decode MVS apply result: %w", err)
+	}
+	return res, nil
+}
+
+func (m *IngestManager) MVSLiveApply(ctx context.Context, cam GigECameraConfig, autoConfig bool) (gigeApplyResult, error) {
+	var res gigeApplyResult
+	data, err := m.mvsCall(ctx, ingestControlOp{Op: "mvs_live_apply", GigECameraConfig: &cam, AutoConfig: autoConfig})
+	if err != nil {
+		return res, err
+	}
+	if err := json.Unmarshal(data, &res); err != nil {
+		return res, fmt.Errorf("decode MVS live apply result: %w", err)
+	}
+	return res, nil
+}
+
+func (m *IngestManager) MVSLiveRead(ctx context.Context, cam GigECameraConfig) (gigeReadResult, error) {
+	var res gigeReadResult
+	data, err := m.mvsCall(ctx, ingestControlOp{Op: "mvs_live_read", GigECameraConfig: &cam})
+	if err != nil {
+		return res, err
+	}
+	if err := json.Unmarshal(data, &res); err != nil {
+		return res, fmt.Errorf("decode MVS live read result: %w", err)
+	}
+	return res, nil
 }
 
 func (m *IngestManager) ExpectedBranchToken(deploymentID string) (string, error) {
@@ -921,8 +1172,20 @@ func (m *IngestManager) applyStatus(line ingestStatusLine) {
 		m.routeEvent(line)
 		return
 	}
-	if line.Type == "preview_offer" || line.Type == "preview_ice" || line.Type == "preview_state" {
+	if line.Type == "preview_offer" || line.Type == "preview_ice" || line.Type == "preview_state" || line.Type == "preview_overlay" {
 		m.routePreview(line)
+		return
+	}
+	if line.Type == "mvs_result" {
+		m.mu.Lock()
+		ch := m.pendingMVS[line.RequestID]
+		m.mu.Unlock()
+		if ch != nil {
+			select {
+			case ch <- line:
+			default:
+			}
+		}
 		return
 	}
 	m.mu.Lock()

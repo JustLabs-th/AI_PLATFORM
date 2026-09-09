@@ -160,7 +160,20 @@ func runWebRTCLiveSession(ctx context.Context, client *Client, cfg *Config, sess
 		reportLiveFailure(client, cfg, session.ID, "webrtc_failed", "shared ingest runtime is unavailable")
 		return
 	}
-	nativeSignals, err := gIngestManager.StartPreviewMode(ctx, session.ID, session.CameraKey, session.Mode, session.DeploymentID)
+	cam := lookupCamera(cfg, session.CameraKey)
+	if cam == nil {
+		reportLiveFailure(client, cfg, session.ID, "camera_unreachable", "camera not found in local config")
+		return
+	}
+	var nativeSignals <-chan ingestStatusLine
+	var err error
+	if cam.sourceType() == "gige_mvs" && cam.GigE != nil {
+		// A GigE camera has no RTSP URL. Route the server-initiated session to
+		// the native MVS source, exactly like the Edge-local preview page does.
+		nativeSignals, err = gIngestManager.StartMVSPreviewMode(ctx, session.ID, *cam.GigE, session.Mode, session.DeploymentID)
+	} else {
+		nativeSignals, err = gIngestManager.StartPreviewMode(ctx, session.ID, session.CameraKey, session.Mode, session.DeploymentID)
+	}
 	if err != nil {
 		reportLiveFailure(client, cfg, session.ID, "camera_unreachable", err.Error())
 		return
@@ -292,16 +305,27 @@ func pushLatestFrame(ch chan []byte, data []byte) {
 }
 
 func cameraKeyKnown(cfg *Config, cameraKey string) bool {
-	return lookupCameraURL(cfg, cameraKey) != ""
+	return lookupCamera(cfg, cameraKey) != nil
 }
 
 func lookupCameraURL(cfg *Config, cameraKey string) string {
-	for _, cam := range cfg.Cameras {
-		if cam.Key == cameraKey {
-			return cam.RtspURL
-		}
+	cam := lookupCamera(cfg, cameraKey)
+	if cam != nil && cam.sourceType() == "rtsp" {
+		return cam.RtspURL
 	}
 	return ""
+}
+
+func lookupCamera(cfg *Config, cameraKey string) *CameraConfig {
+	if cfg == nil {
+		return nil
+	}
+	for i := range cfg.Cameras {
+		if cfg.Cameras[i].Key == cameraKey {
+			return &cfg.Cameras[i]
+		}
+	}
+	return nil
 }
 
 func reportLiveFailure(client *Client, cfg *Config, sessionID, code, message string) {

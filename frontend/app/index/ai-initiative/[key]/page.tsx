@@ -16,6 +16,7 @@ import EventHistoryTab from '../EventHistoryTab';
 import LiveAIMonitorTab from '../LiveAIMonitorTab';
 import ProjectPropertiesTab from '../ProjectPropertiesTab';
 import ProjectDashboardsTab from '../ProjectDashboardsTab';
+import ProjectMembersTab from '../ProjectMembersTab';
 import { useAlertDialog } from '@/components/AlertDialog';
 import {
   Box,
@@ -44,6 +45,7 @@ import HistoryIcon from '@mui/icons-material/History';
 import SettingsIcon from '@mui/icons-material/Settings';
 import MonitorHeartIcon from '@mui/icons-material/MonitorHeart';
 import DashboardCustomizeOutlinedIcon from '@mui/icons-material/DashboardCustomizeOutlined';
+import PeopleAltOutlinedIcon from '@mui/icons-material/PeopleAltOutlined';
 import { BrainCircuit, GitBranch, Tag } from 'lucide-react';
 
 interface Project {
@@ -248,6 +250,7 @@ const ProjectDetailPage: React.FC = () => {
               <Tab icon={<HistoryIcon sx={{ fontSize: 17 }} />} iconPosition="start" label="Event History" />
               <Tab icon={<DashboardCustomizeOutlinedIcon sx={{ fontSize: 17 }} />} iconPosition="start" label="Dashboards" />
               <Tab icon={<MonitorHeartIcon sx={{ fontSize: 17 }} />} iconPosition="start" label="Live AI Monitor" />
+              <Tab icon={<PeopleAltOutlinedIcon sx={{ fontSize: 17 }} />} iconPosition="start" label="Project Members" />
               <Tab icon={<SettingsIcon sx={{ fontSize: 17 }} />} iconPosition="start" label="Project Properties" />
             </Tabs>
 
@@ -336,6 +339,9 @@ const ProjectDetailPage: React.FC = () => {
             <LiveAIMonitorTab key={projectKey} projectKey={projectKey} visible={activeTab === 7} />
           </Box>
           <Box sx={{ display: activeTab === 8 ? 'block' : 'none' }}>
+            <ProjectMembersTab key={projectKey} projectKey={projectKey} visible={activeTab === 8} />
+          </Box>
+          <Box sx={{ display: activeTab === 9 ? 'block' : 'none' }}>
             <ProjectPropertiesTab
               key={projectKey}
               projectKey={projectKey}

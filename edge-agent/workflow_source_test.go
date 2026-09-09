@@ -310,7 +310,7 @@ func TestInjectModelClassNamesFromArtifactMetadata(t *testing.T) {
 	}
 }
 
-func TestInjectModelClassNamesPreservesAuthorOverride(t *testing.T) {
+func TestInjectModelClassNamesReplacesAuthorOverride(t *testing.T) {
 	def := modelNodeDefinition(`{"class_names":["custom"]}`)
 	got, err := injectModelClassNames(def, map[string]*ModelDownloadInfo{
 		"model_1": {OutputMetadata: json.RawMessage(`{"class_names":["artifact"]}`)},
@@ -318,8 +318,14 @@ func TestInjectModelClassNamesPreservesAuthorOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != string(def) {
-		t.Fatal("author class_names must win over artifact metadata")
+	var parsed map[string]any
+	if err := json.Unmarshal(got, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	cfg := parsed["nodes"].([]any)[0].(map[string]any)["data"].(map[string]any)["config"].(map[string]any)
+	names := cfg["class_names"].([]any)
+	if len(names) != 1 || names[0] != "artifact" {
+		t.Fatalf("artifact class names must replace workflow override: %+v", names)
 	}
 }
 

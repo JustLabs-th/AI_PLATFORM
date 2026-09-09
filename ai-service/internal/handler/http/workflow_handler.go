@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"net/http"
 	"regexp"
 	"sort"
@@ -312,12 +313,11 @@ func normalizeVisionWorkflowRuntime(definitionJSON json.RawMessage) json.RawMess
 			hasCamera = true
 		case "model":
 			hasModel = true
-			// Definitions created before the primary/secondary pipeline UI may
-			// not contain track at all (or may retain the old false default).
-			// DeepStream zone transitions require stable object IDs, and the
-			// editor now treats tracking as mandatory for every primary model.
-			// Persist that invariant here as well so Validate, Publish, and
-			// deployments all see the same canonical definition.
+			// Tracking is opt-in. OCR/detection-only workflows do not need stable
+			// object IDs, and forcing nvtracker here made the published definition
+			// disagree with the editor while also exposing every such workflow to
+			// tracker GPU failures. Preserve an explicit value and default legacy
+			// definitions to the safer detection-only path.
 			config, _ := data["config"].(map[string]any)
 			if config == nil {
 				config = map[string]any{}
@@ -327,7 +327,9 @@ func normalizeVisionWorkflowRuntime(definitionJSON json.RawMessage) json.RawMess
 			if stage == "" || stage == "primary" {
 				config["stage"] = "primary"
 				config["task"] = "detect"
-				config["track"] = true
+				if _, exists := config["track"]; !exists {
+					config["track"] = false
+				}
 			}
 		}
 	}
@@ -546,17 +548,23 @@ func validateWorkflowGraph(defJSON []byte) ValidationResult {
 		bindings[key] = true
 	}
 
-	// Warn about unconnected tool nodes.
+	// Every DeepStream tool participates in the runtime contract. Publishing an
+	// unconnected graph used to report running even though routing was undefined.
 	connectedSources := map[string]bool{}
 	for _, e := range def.Edges {
 		connectedSources[e.Source] = true
 	}
 	for id := range toolNodeIDs {
 		if !connectedSources[id] {
-			res.Warnings = append(res.Warnings, ValidationError{
+			validationError := ValidationError{
 				NodeID: ptr(id), Field: "edges", Code: "unconnected_tool",
 				Message: "tool node is not connected to the main node and will not be injected into runtime",
-			})
+			}
+			if def.Runtime.Backend == "deepstream" {
+				res.Errors = append(res.Errors, validationError)
+			} else {
+				res.Warnings = append(res.Warnings, validationError)
+			}
 		}
 	}
 
@@ -606,10 +614,6 @@ func validateDeepStreamGraph(def graphDef) []ValidationError {
 			}
 			if stage == "primary" {
 				primaryCount++
-				tracking, _ := n.Data.Config["track"].(bool)
-				if !tracking {
-					errors = append(errors, ValidationError{NodeID: ptr(n.ID), Field: "data.config.track", Code: "required", Message: "DeepStream primary zone-entry detection requires tracking"})
-				}
 				if task != "detect" {
 					errors = append(errors, ValidationError{NodeID: ptr(n.ID), Field: "data.config.task", Code: "unsupported_primary_task", Message: "the primary model must be a detect model"})
 				}
@@ -2307,7 +2311,7 @@ func (h *WorkflowHandler) installRuntime(ctx context.Context, input *InstallRunt
 	if err != nil {
 		return nil, huma.Error404NotFound("edge not found")
 	}
-	if edge.ProjectID != p.ID {
+	if edge.AssignedProjectID() != p.ID {
 		return nil, huma.Error403Forbidden("edge does not belong to this project")
 	}
 	rt, err := h.workflowUC.GetRuntimeByID(ctx, input.RuntimeID)
@@ -3129,7 +3133,7 @@ func (h *WorkflowHandler) createDeployment(ctx context.Context, input *CreateDep
 		return nil, huma.Error403Forbidden("access denied")
 	}
 	edge, err := h.edgeUC.GetByID(ctx, input.Body.EdgeID)
-	if err != nil || edge == nil || edge.ProjectID != p.ID {
+	if err != nil || edge == nil || edge.AssignedProjectID() != p.ID {
 		return nil, huma.Error404NotFound("edge not found")
 	}
 	version, err := h.workflowUC.GetWorkflowVersionByID(ctx, input.Body.WorkflowVersionID)
@@ -3140,7 +3144,21 @@ func (h *WorkflowHandler) createDeployment(ctx context.Context, input *CreateDep
 	if err != nil || workflow.ProjectID != p.ID {
 		return nil, huma.Error404NotFound("workflow version not found")
 	}
+	// The workflow version was already validated against the graph rules in
+	// force when it was published, and published versions are immutable. Do
+	// not re-gate a deployment on the *current* rule set — a rule promoted to
+	// an error since publish (e.g. unconnected_tool for deepstream) would make
+	// an existing, running version undeployable with no way to fix it. Log for
+	// visibility only; the deploy-specific checks below still hard-fail.
+	if graphResult := validateWorkflowGraph(version.DefinitionJSON); !graphResult.Valid {
+		errDetail, _ := json.Marshal(graphResult.Errors)
+		log.Printf("createDeployment: published workflow version %s no longer passes current graph validation (deploying anyway): %s",
+			input.Body.WorkflowVersionID, string(errDetail))
+	}
 	if err := validateDeploymentCameraTarget(version.DefinitionJSON, input.Body.EdgeID); err != nil {
+		return nil, huma.Error422UnprocessableEntity(err.Error())
+	}
+	if err := h.validateDeploymentModels(ctx, p.ID, version.DefinitionJSON); err != nil {
 		return nil, huma.Error422UnprocessableEntity(err.Error())
 	}
 	var modelVerID *string
@@ -3162,6 +3180,64 @@ func (h *WorkflowHandler) createDeployment(ctx context.Context, input *CreateDep
 	out := &DeploymentOutput{}
 	out.Body.Data = d
 	return out, nil
+}
+
+func (h *WorkflowHandler) validateDeploymentModels(ctx context.Context, projectID string, definition json.RawMessage) error {
+	var graph graphDef
+	if err := json.Unmarshal(definition, &graph); err != nil {
+		return errors.New("workflow definition is invalid")
+	}
+	var projectModels []domain.ModelVersion
+	for _, node := range graph.Nodes {
+		if graphNodeType(node.Type, node.Data.ToolType) != "model" {
+			continue
+		}
+		task, _ := node.Data.Config["task"].(string)
+		if task == "" {
+			task = "detect"
+		}
+		modelKey, _ := node.Data.Config["model_key"].(string)
+		if modelKey != "" {
+			if _, err := uuid.Parse(modelKey); err != nil {
+				// Built-in model names are resolved by the Edge runtime.
+				continue
+			}
+			modelVersion, err := h.modelUC.GetModelVersion(ctx, modelKey)
+			if err != nil || modelVersion == nil || modelVersion.ProjectID != projectID {
+				return fmt.Errorf("model node %q references an unavailable project model", node.Data.ToolKey)
+			}
+			if err := validateModelOutputMetadata(task, modelVersion.OutputMetadata, false); err != nil {
+				return fmt.Errorf("model node %q: %w", node.Data.ToolKey, err)
+			}
+			continue
+		}
+		if projectModels == nil {
+			models, err := h.modelUC.ListModelVersions(ctx, projectID)
+			if err != nil {
+				return errors.New("failed to resolve project models")
+			}
+			projectModels = models
+		}
+		found := false
+		for i := range projectModels {
+			modelTask := projectModels[i].TaskType
+			if modelTask == "" {
+				modelTask = "detect"
+			}
+			if modelTask != task {
+				continue
+			}
+			found = true
+			if err := validateModelOutputMetadata(task, projectModels[i].OutputMetadata, false); err != nil {
+				return fmt.Errorf("model node %q: latest model metadata is invalid: %w", node.Data.ToolKey, err)
+			}
+			break
+		}
+		if !found {
+			return fmt.Errorf("model node %q has no compatible project model", node.Data.ToolKey)
+		}
+	}
+	return nil
 }
 
 func validateDeploymentCameraTarget(definition json.RawMessage, edgeID string) error {

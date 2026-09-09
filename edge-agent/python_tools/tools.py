@@ -362,11 +362,28 @@ class HTTPTool:
                     return _health_call("http", tool_key, lambda: opener.open(
                         request, timeout=timeout).read())
                 except Exception as error:
-                    # Some deployments still expose the platform's internal
-                    # self-signed certificate. Retry only that TLS failure,
-                    # directly on the LAN; all other errors remain fatal.
+                    # A certificate that will not verify is NOT retried without
+                    # verification by default: doing so silently turns every
+                    # POST — including to operator-configured external URLs —
+                    # into a MITM-open request, and the downgrade is invisible.
+                    # An operator who genuinely faces the platform's legacy
+                    # self-signed internal cert must opt in explicitly per Edge
+                    # with AI_HTTP_TOOL_ALLOW_INSECURE_TLS=1; even then it is
+                    # logged loudly on every use.
                     if "CERTIFICATE_VERIFY_FAILED" not in str(error):
                         raise
+                    if os.environ.get("AI_HTTP_TOOL_ALLOW_INSECURE_TLS", "").strip().lower() not in ("1", "true", "yes"):
+                        raise RuntimeError(
+                            f"[tools.http.post] TLS certificate verification failed for {tool_key}: "
+                            f"{error}. Install the endpoint's CA on this Edge, or set "
+                            f"AI_HTTP_TOOL_ALLOW_INSECURE_TLS=1 to deliberately disable verification "
+                            f"for this Edge (unsafe — exposes this request to interception)."
+                        ) from error
+                    logger.warning(
+                        "[tools.http.post] SENDING WITHOUT TLS VERIFICATION to %s "
+                        "(AI_HTTP_TOOL_ALLOW_INSECURE_TLS is set) — this request can be intercepted",
+                        tool_key,
+                    )
                     insecure = ssl._create_unverified_context()
                     insecure_opener = urllib.request.build_opener(
                         urllib.request.ProxyHandler({}),
@@ -932,7 +949,10 @@ class EventTool:
     def _enqueue(self, event_id: str, record: Dict[str, Any]):
         spool_dir = os.environ.get("EVENT_SPOOL_DIR", "/var/lib/edge-agent/event-spool")
         max_items = int(os.environ.get("EVENT_SPOOL_MAX_ITEMS", "10000"))
-        max_bytes = int(os.environ.get("EVENT_SPOOL_MAX_BYTES", str(256 * 1024 * 1024)))
+        # Default MUST match config.go's EVENT_SPOOL_MAX_BYTES default. If the
+        # two disagree, the Go disk-guardian frees space up to its own limit
+        # while tools.event.emit keeps rejecting against a lower one.
+        max_bytes = int(os.environ.get("EVENT_SPOOL_MAX_BYTES", str(512 * 1024 * 1024)))
         os.makedirs(spool_dir, mode=0o700, exist_ok=True)
         encoded = json.dumps(record, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 

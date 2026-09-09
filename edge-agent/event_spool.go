@@ -17,6 +17,9 @@ const (
 	eventSpoolSuffix      = ".event.json"
 	eventDispatchInterval = 2 * time.Second
 	maxEventRetryBackoff  = 5 * time.Minute
+	// eventQuotaSidecar mirrors python_tools/tools.py: tools.event.emit keeps
+	// an incremental spool-usage count here and only rescans it periodically.
+	eventQuotaSidecar = ".event-quota.json"
 )
 
 type EventSpoolRecord struct {

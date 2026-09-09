@@ -356,6 +356,10 @@ export default function LabelingTab({
   const [imageFiles, setImageFiles] = useState<Record<string, ImageFileData>>({});
   const [selectedImageName, setSelectedImageName] = useState<string | null>(null);
   const [batchImageObject, setBatchImageObject] = useState<HTMLImageElement | null>(null);
+  // An image load is asynchronous. Keep its owner alongside the element so
+  // annotations for a newly-selected image can never be converted using the
+  // previous image's dimensions.
+  const [batchImageName, setBatchImageName] = useState<string | null>(null);
   // Every blob URL ever created for a lazily-fetched image, so they can all
   // be revoked on unmount instead of leaking for the life of the tab.
   const imageObjectUrlsRef = useRef<string[]>([]);
@@ -484,7 +488,7 @@ export default function LabelingTab({
     if (!selectedImageName) return;
     const entry = imageFiles[selectedImageName];
     if (!entry?.imageId) return;
-    if (!batchImageObject) return;
+    if (!batchImageObject || batchImageName !== selectedImageName) return;
     if (loadedAnnotationsRef.current.has(entry.imageId)) return;
     loadedAnnotationsRef.current.add(entry.imageId);
     const imageId = entry.imageId;
@@ -509,7 +513,7 @@ export default function LabelingTab({
         });
       })
       .catch(() => {});
-  }, [selectedImageName, imageFiles, batchImageObject]);
+  }, [selectedImageName, imageFiles, batchImageObject, batchImageName]);
 
   const handleSaveAnnotations = async () => {
     if (!selectedImageName) return;
@@ -518,7 +522,7 @@ export default function LabelingTab({
       showSnackbar("This image isn't linked to a dataset — nothing to save to.", "warning");
       return;
     }
-    if (!batchImageObject?.naturalWidth || !batchImageObject?.naturalHeight) {
+    if (batchImageName !== selectedImageName || !batchImageObject?.naturalWidth || !batchImageObject?.naturalHeight) {
       showSnackbar("Image is still loading. Try saving again in a moment.", "warning");
       return;
     }
@@ -624,9 +628,18 @@ export default function LabelingTab({
       return;
     }
 
+    const targetName = selectedImageName;
+    setBatchImageObject(null);
+    setBatchImageName(null);
     const img = new Image();
+    let cancelled = false;
     img.src = entry.preview;
-    img.onload = () => setBatchImageObject(img);
+    img.onload = () => {
+      if (cancelled) return;
+      setBatchImageObject(img);
+      setBatchImageName(targetName);
+    };
+    return () => { cancelled = true; };
   }, [selectedImageName, imageFiles]);
 
   // ===== DATASET PICKER (replaces local file upload — images now come from
@@ -634,7 +647,7 @@ export default function LabelingTab({
   // Prediction annotations stay normalized until their image is opened.
   // Convert only the current image so Auto-label remains cheap on large datasets.
   useEffect(() => {
-    if (!selectedImageName || !batchImageObject) return;
+    if (!selectedImageName || !batchImageObject || batchImageName !== selectedImageName) return;
     const imageId = imageFiles[selectedImageName]?.imageId;
     if (!imageId || appliedAutoLabelImagesRef.current.has(imageId)) return;
     const suggestions = autoLabelAnnotationsRef.current[imageId];
@@ -655,7 +668,7 @@ export default function LabelingTab({
         [selectedImageName]: { ...image, labels: [...image.labels, ...additions] },
       };
     });
-  }, [selectedImageName, imageFiles, batchImageObject]);
+  }, [selectedImageName, imageFiles, batchImageObject, batchImageName]);
 
   const [datasetPickerOpen, setDatasetPickerOpen] = useState(false);
   const [datasets, setDatasets] = useState<{ id: string; name: string; description?: string; image_count: number }[]>([]);
@@ -870,7 +883,7 @@ export default function LabelingTab({
   };
 
   const findLabelAtPoint = (point: Point): { label: Label; anchor: Point } | null => {
-    if (!selectedImageName || !batchImageObject) return null;
+    if (!selectedImageName || !batchImageObject || batchImageName !== selectedImageName) return null;
     const labels = imageFiles[selectedImageName]?.labels || [];
 
     // Reverse order matches canvas stacking: the last-drawn annotation wins
@@ -878,15 +891,7 @@ export default function LabelingTab({
     for (let index = labels.length - 1; index >= 0; index -= 1) {
       const label = labels[index];
       if (label.type === "bbox") {
-        const normalized =
-          label.x >= 0 && label.x <= 1 &&
-          label.y >= 0 && label.y <= 1 &&
-          label.width >= 0 && label.width <= 1 &&
-          label.height >= 0 && label.height <= 1;
-        const width = normalized ? label.width * batchImageObject.width : label.width;
-        const height = normalized ? label.height * batchImageObject.height : label.height;
-        const x = normalized ? label.x * batchImageObject.width - width / 2 : label.x;
-        const y = normalized ? label.y * batchImageObject.height - height / 2 : label.y;
+        const { x, y, width, height } = label;
         if (
           point.x >= x &&
           point.x <= x + width &&
@@ -898,12 +903,7 @@ export default function LabelingTab({
         continue;
       }
 
-      const points = label.points.every((p) => p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1)
-        ? label.points.map((p) => ({
-            x: p.x * batchImageObject.width,
-            y: p.y * batchImageObject.height,
-          }))
-        : label.points;
+      const points = label.points;
       if (points.length < 3) continue;
 
       let inside = false;
@@ -1013,20 +1013,23 @@ export default function LabelingTab({
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
 
-    if (!ctx || !batchImageObject) return;
+    if (!ctx || !batchImageObject || batchImageName !== selectedImageName) return;
+
+    const imageWidth = batchImageObject.naturalWidth;
+    const imageHeight = batchImageObject.naturalHeight;
 
     const currentLabels = selectedImageName ? imageFiles[selectedImageName]?.labels || [] : [];
 
-    canvas!.width = batchImageObject.width;
-    canvas!.height = batchImageObject.height;
+    canvas!.width = imageWidth;
+    canvas!.height = imageHeight;
     const interactionCanvas = interactionCanvasRef.current;
     if (interactionCanvas) {
-      interactionCanvas.width = batchImageObject.width;
-      interactionCanvas.height = batchImageObject.height;
+      interactionCanvas.width = imageWidth;
+      interactionCanvas.height = imageHeight;
     }
 
     ctx.clearRect(0, 0, canvas!.width, canvas!.height);
-    ctx.drawImage(batchImageObject, 0, 0);
+    ctx.drawImage(batchImageObject, 0, 0, imageWidth, imageHeight);
 
     // Draw existing labels
     currentLabels.forEach((label) => {
@@ -1044,12 +1047,7 @@ export default function LabelingTab({
         // top-left corner, hence the extra `- bw/2` / `- bh/2` below.
         // TEMP — remove this whole normalized/center guess once confirmed
         // via the [get-annotations] console log what the server actually sends.
-        const looksNormalized = label.x <= 1.5 && label.y <= 1.5 && label.width <= 1.5 && label.height <= 1.5
-          && batchImageObject.width > 10 && batchImageObject.height > 10;
-        const bw = looksNormalized ? label.width * batchImageObject.width : label.width;
-        const bh = looksNormalized ? label.height * batchImageObject.height : label.height;
-        const bx = looksNormalized ? (label.x * batchImageObject.width) - bw / 2 : label.x;
-        const by = looksNormalized ? (label.y * batchImageObject.height) - bh / 2 : label.y;
+        const { x: bx, y: by, width: bw, height: bh } = label;
 
         ctx.fillStyle = fillColor;
         ctx.fillRect(bx, by, bw, bh);
@@ -1061,7 +1059,7 @@ export default function LabelingTab({
         // which is exactly what made a loaded box's name invisible even
         // when the box itself had a plausible position.
         ctx.fillStyle = strokeColor;
-        const fontSize = Math.max(16, batchImageObject.width * 0.018);
+        const fontSize = Math.max(16, imageWidth * 0.018);
         ctx.font = `bold ${fontSize}px sans-serif`;
         const txtWidth = ctx.measureText(label.name).width;
         const textY = Math.max(fontSize + 10, by);
@@ -1071,11 +1069,7 @@ export default function LabelingTab({
       } else {
         // Polygon
         if (label.points.length > 0) {
-          const looksNormalized = label.points.every((p) => p.x <= 1.5 && p.y <= 1.5)
-            && batchImageObject.width > 10 && batchImageObject.height > 10;
-          const pts = looksNormalized
-            ? label.points.map((p) => ({ x: p.x * batchImageObject.width, y: p.y * batchImageObject.height }))
-            : label.points;
+          const pts = label.points;
 
           ctx.beginPath();
           ctx.moveTo(pts[0].x, pts[0].y);
@@ -1093,7 +1087,7 @@ export default function LabelingTab({
           const centerY = Math.max(pts.reduce((sum, p) => sum + p.y, 0) / pts.length, 30);
 
           ctx.fillStyle = strokeColor;
-          const fontSize = Math.max(16, batchImageObject.width * 0.018);
+          const fontSize = Math.max(16, imageWidth * 0.018);
           ctx.font = `bold ${fontSize}px sans-serif`;
           const txtWidth = ctx.measureText(label.name).width;
           ctx.fillRect(centerX - txtWidth / 2 - 10, centerY - fontSize - 5, txtWidth + 20, fontSize + 10);
@@ -1127,6 +1121,7 @@ export default function LabelingTab({
     }
   }, [
     batchImageObject,
+    batchImageName,
     imageFiles,
     selectedImageName,
     polygonPoints,
@@ -1667,20 +1662,9 @@ export default function LabelingTab({
                       cursor: drawMode === "polygon" ? "pointer" : "crosshair",
                     }}
                   />
-                  {batchImageObject && (imageFiles[selectedImageName]?.labels || []).map((label) => {
+                  {batchImageObject && batchImageName === selectedImageName && (imageFiles[selectedImageName]?.labels || []).map((label) => {
                     if (label.type !== "bbox") return null;
-                    const normalized =
-                      label.x >= 0 && label.x <= 1 &&
-                      label.y >= 0 && label.y <= 1 &&
-                      label.width >= 0 && label.width <= 1 &&
-                      label.height >= 0 && label.height <= 1;
-                    const width = normalized ? label.width * batchImageObject.width : label.width;
-                    const x = normalized
-                      ? label.x * batchImageObject.width - width / 2
-                      : label.x;
-                    const y = normalized
-                      ? label.y * batchImageObject.height - (label.height * batchImageObject.height) / 2
-                      : label.y;
+                    const { x, y, width } = label;
 
                     return (
                       <IconButton
@@ -1703,8 +1687,8 @@ export default function LabelingTab({
                         sx={{
                           position: "absolute",
                           zIndex: 2,
-                          left: `${Math.max(0, Math.min(100, ((x + width) / batchImageObject.width) * 100))}%`,
-                          top: `${Math.max(0, Math.min(100, (y / batchImageObject.height) * 100))}%`,
+                          left: `${Math.max(0, Math.min(100, ((x + width) / batchImageObject.naturalWidth) * 100))}%`,
+                          top: `${Math.max(0, Math.min(100, (y / batchImageObject.naturalHeight) * 100))}%`,
                           transform: "translate(-100%, -100%)",
                           width: 18,
                           height: 18,
@@ -1723,7 +1707,7 @@ export default function LabelingTab({
                       </IconButton>
                     );
                   })}
-                  {inlineLabelEdit && batchImageObject && selectedImageName === inlineLabelEdit.imageName && (
+                  {inlineLabelEdit && batchImageObject && batchImageName === selectedImageName && selectedImageName === inlineLabelEdit.imageName && (
                     <CanvasLabelEditor
                       initialValue={inlineLabelEdit.value}
                       options={Array.from(
@@ -1732,8 +1716,8 @@ export default function LabelingTab({
                           ...allLabelClasses,
                         ])
                       ).sort((a, b) => a.localeCompare(b))}
-                      xPercent={Math.max(0, Math.min(100, (inlineLabelEdit.x / batchImageObject.width) * 100))}
-                      yPercent={Math.max(0, Math.min(100, (inlineLabelEdit.y / batchImageObject.height) * 100))}
+                      xPercent={Math.max(0, Math.min(100, (inlineLabelEdit.x / batchImageObject.naturalWidth) * 100))}
+                      yPercent={Math.max(0, Math.min(100, (inlineLabelEdit.y / batchImageObject.naturalHeight) * 100))}
                       placeAbove={inlineLabelEdit.y > 48}
                       onCommit={commitInlineLabelEdit}
                       onCancel={() => setInlineLabelEdit(null)}

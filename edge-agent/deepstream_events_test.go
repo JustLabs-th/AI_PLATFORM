@@ -71,3 +71,21 @@ func TestDeepStreamEventSinkRemovesTemporarySnapshotAfterHandoff(t *testing.T) {
 		t.Fatalf("temporary snapshot was not removed: %v", err)
 	}
 }
+
+func TestEvidenceSupportedByDetectionDropsUnavailableStills(t *testing.T) {
+	request := &EvidenceRequest{Snapshot: true, ObjectCrop: true}
+	if got := evidenceSupportedByDetection(request, ""); got != nil {
+		t.Fatalf("still-only request without an exact frame must be dropped: %+v", got)
+	}
+	if !request.Snapshot || !request.ObjectCrop {
+		t.Fatal("normalization mutated the caller's request")
+	}
+}
+
+func TestEvidenceSupportedByDetectionKeepsVideoWithoutSnapshot(t *testing.T) {
+	request := &EvidenceRequest{Snapshot: true, ObjectCrop: true, VideoBeforeSec: 3}
+	got := evidenceSupportedByDetection(request, "")
+	if got == nil || got.Snapshot || got.ObjectCrop || got.VideoBeforeSec != 3 {
+		t.Fatalf("expected video request with unavailable stills removed: %+v", got)
+	}
+}

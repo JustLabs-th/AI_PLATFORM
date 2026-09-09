@@ -1,4 +1,4 @@
-# AI Vision Platform
+# SRT Vision Intelligence Platform (S-VIP)
 
 Production-oriented industrial computer-vision platform for managing datasets, training models,
 deploying multi-camera AI Workflows to NVIDIA Jetson devices, and turning governed Edge Events into
@@ -33,7 +33,7 @@ flowchart LR
     Worker[GPU AI Worker] -->|Jobs and heartbeat| API
     Worker --> Objects
     Edge[Jetson Edge Agent] -->|Control, Events and health| API
-    Edge --> Cameras[RTSP Cameras]
+    Edge --> Cameras[RTSP / GigE Cameras]
     Edge --> DS[DeepStream / TensorRT]
     DS --> Logic[Python Metadata Logic]
     DS --> Preview[Live Preview]

@@ -86,14 +86,18 @@ func TestCompileDeepStreamManifestSupportsDetectToPoseCascade(t *testing.T) {
 	}
 }
 
-func TestCompileDeepStreamManifestRejectsONNXAndTrackingDisabled(t *testing.T) {
+func TestCompileDeepStreamManifestRejectsONNXAndAllowsTrackingDisabled(t *testing.T) {
 	d := DeploymentDTO{ID: "deployment-1"}
 	if _, err := compileDeepStreamManifest(deepStreamDefinition(), d, map[string]string{"model-1": "/models/model-v1.onnx"}); err == nil || !strings.Contains(err.Error(), "PyTorch") {
 		t.Fatalf("expected PyTorch error, got %v", err)
 	}
 	definition := strings.Replace(string(deepStreamDefinition()), `"track":true`, `"track":false`, 1)
-	if _, err := compileDeepStreamManifest([]byte(definition), d, map[string]string{"model-1": "/models/model-v1.pt"}); err == nil || !strings.Contains(err.Error(), "tracking") {
-		t.Fatalf("expected tracking error, got %v", err)
+	manifest, err := compileDeepStreamManifest([]byte(definition), d, map[string]string{"model-1": "/models/model-v1.pt"})
+	if err != nil {
+		t.Fatalf("tracking-disabled metadata workflow was rejected: %v", err)
+	}
+	if manifest.Tracker.Enabled {
+		t.Fatal("tracker must remain disabled when the primary model disables tracking")
 	}
 }
 

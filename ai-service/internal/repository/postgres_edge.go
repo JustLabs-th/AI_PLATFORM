@@ -19,8 +19,8 @@ func NewPostgresEdgeRepo(db *sqlx.DB) EdgeRepository {
 
 func (r *postgresEdgeRepo) CreateEdge(ctx context.Context, e *domain.Edge) error {
 	q := `INSERT INTO edges
-		(project_id, edge_key, name, device_type, api_token_hash, status)
-		VALUES (:project_id, :edge_key, :name, :device_type, :api_token_hash, :status)
+		(project_id, edge_key, name, edge_model, serial_number, device_type, api_token_hash, status, access_status)
+		VALUES (:project_id, :edge_key, :name, :edge_model, :serial_number, :device_type, :api_token_hash, :status, :access_status)
 		RETURNING id, created_at, updated_at`
 	rows, err := r.db.NamedQueryContext(ctx, q, e)
 	if err != nil {
@@ -98,6 +98,36 @@ func (r *postgresEdgeRepo) UpdateEdgeToken(ctx context.Context, id, tokenHash st
 	return err
 }
 
+func (r *postgresEdgeRepo) AssignEdgeToProject(ctx context.Context, id, projectID, assignedBy string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE edges
+		SET project_id=$1, assigned_by=$2, assigned_at=NOW(), updated_at=NOW()
+		WHERE id=$3 AND deleted_at IS NULL`, projectID, assignedBy, id)
+	return err
+}
+
+func (r *postgresEdgeRepo) UnassignEdgeFromProject(ctx context.Context, id string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE edges
+		SET project_id=NULL, assigned_by=NULL, assigned_at=NULL, updated_at=NOW()
+		WHERE id=$1 AND deleted_at IS NULL`, id)
+	return err
+}
+
+func (r *postgresEdgeRepo) UpdateEdgeAccess(ctx context.Context, id, accessStatus string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE edges
+		SET access_status=$1, status=CASE WHEN $1='disabled' THEN 'offline' ELSE status END, updated_at=NOW()
+		WHERE id=$2 AND deleted_at IS NULL`, accessStatus, id)
+	return err
+}
+
+func (r *postgresEdgeRepo) HasActiveEdgeDeployments(ctx context.Context, id string) (bool, error) {
+	var active bool
+	err := r.db.GetContext(ctx, &active, `SELECT EXISTS (
+		SELECT 1 FROM workflow_deployments
+		WHERE edge_id=$1 AND status NOT IN ('stopped', 'failed', 'removed')
+	)`, id)
+	return active, err
+}
+
 func (r *postgresEdgeRepo) ListAllEdgesWithDetails(ctx context.Context, limit int) ([]domain.EdgeWithCameras, error) {
 	if limit <= 0 {
 		limit = 50
@@ -109,9 +139,9 @@ func (r *postgresEdgeRepo) ListAllEdgesWithDetails(ctx context.Context, limit in
 	}
 	var rows []edgeRow
 	err := r.db.SelectContext(ctx, &rows, `
-		SELECT e.*, p.name AS project_name, p.project_key AS project_key
+		SELECT e.*, COALESCE(p.name, '') AS project_name, COALESCE(p.project_key, '') AS project_key
 		FROM edges e
-		JOIN projects p ON p.id = e.project_id
+		LEFT JOIN projects p ON p.id = e.project_id
 		WHERE e.deleted_at IS NULL
 		ORDER BY e.status DESC, e.last_heartbeat_at DESC NULLS LAST
 		LIMIT $1`, limit)

@@ -1,6 +1,6 @@
 # TIANYAN Industrial Vision & Edge AI Platform — Plan & Status
 
-**Last updated:** 2026-08-11 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
+**Last updated:** 2026-09-08 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
 > **How to use this file**
 > - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
@@ -28,7 +28,7 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 | 7 | Edge Deploy & Execution | ✅ | **Completed on the Jetson 16 GB target.** Edge-owned Single-ingest/DeepStream, persisted desired topology, multi-camera/multi-Workflow isolation, multi-model cascades, TensorRT cache, Python metadata logic, evidence, shared WebRTC preview, recovery, rollback, and outbound control plane are live-verified. `pland.md` + `multimodel.md` contain the detailed proof. |
 | 8 | Interactive Sessions | 🟡 | Slice 8.0 contract/auth foundation started. Must reuse the selected Edge's installed runtime, Tool bindings, model cache, and Single-ingest camera pipeline; no second server-side vision runtime. Left: Edge session control, bounded Python runner, output stream/history, cancellation/expiry, frontend Run/Stop. |
 | 9 | Deploy Ops & Observability | 🟡 | Deployment WebSocket transcript, install progress, structured Edge journal relay, heartbeat resources, ingest/camera/branch/per-model metrics, Event/evidence history, and local Edge health are delivered. Left: durable searchable log retention, alerts, fleet capacity/SLO UI, audit timeline. |
-| 10 | Admin, Governance & Security | 🟡 | Admin nav, member mgmt, package registry, guards. Left: secret vault, policies, audit browser. |
+| 10 | Admin, Governance & Security | 🟡 | Admin nav, member mgmt, package registry, guards, and central admin-owned Edge Registry with project assignment and device-access control. Left: secret vault, broader policies, durable Edge audit browser. |
 | 11 | Production Hardening | 🟡 | AI Worker production baseline delivered and locally verified. Left: platform-wide rollback/DR, signing/SBOM, load/soak tests, SLOs and alerts. |
 | 12 | Advanced Capabilities | ⬜ | Backlog; gated behind production baseline. |
 | 13 | Events, Analytics & Dashboards | 🟡 | Contract + ingestion + Edge delivery (live-proven) + schema catalog/field-discovery + Event History screen + retention cleanup done. Left: analytics, dashboards. |
@@ -692,6 +692,54 @@ duration; stable error code; redacted error message; core resource metrics.
 ---
 
 ## 10. Change Log
+
+### 2026-09-08 (edge — GigE/MVS ingest surface alignment)
+
+- **Directly-attached GigE (MVS raw) camera at a non-16-aligned crop crashed the whole
+  DeepStream pipeline; fixed by padding the pushed frame to a 16-aligned surface.**
+  `edge-agent/deepstream-runtime/src/ingest_manager.cpp` `grab_and_push` (the MVS worker's
+  frame feed shared by the browser preview and the shared NVMM ingest) now rounds the grabbed
+  BGR frame up to the next multiple of 16 in width and height, filling the added right/bottom
+  margin with black and advertising the padded size on the appsrc caps. Real pixels stay 1:1 at
+  the top-left so detection coordinates still land on the operator's crop.
+  **Why:** on `sizemark-no03` (192.168.98.246, project `size-mark-detection`) a camera cropped to
+  2124x844 (both multiples of 4, neither of 16) made `NvBufSurfTransform` in nvstreammux/nvinfer
+  fail with `gst_nvinfer_process_full_frame ... error: Buffer conversion failed`, immediately
+  followed by a TensorRT `cudaErrorIllegalAddress` (700) that aborted `ai-edge-ingest-manager`;
+  edge-agent restarted it every ~2 min (454 GPU-assert log lines in the first 5 minutes after a
+  reboot). The RTSP/IP-camera path is unaffected — `nvv4l2decoder` always emits 16-aligned
+  surfaces, and the fix is confined to the MVS feed (`build_mvs_ingest_source` /
+  `build_inference_chain` / the shared `nvstreammux` are untouched). Live AI Monitor showed raw
+  video but no boxes because the WebRTC preview path is CPU-only and never reached nvinfer.
+  **Verification:** code change only; **not yet built or deployed** — needs a Jetson cross-build
+  of `ai-edge-ingest-manager` (`cmake --build`) and binary swap on 192.168.98.246, then confirm
+  `GR3D_FREQ > 0`, `event spool` filling, and boxes back in Live AI Monitor. If it still fails,
+  capture `GST_DEBUG=nvbufsurftransform:5,nvvideoconvert:4` for one crash cycle. Version bump:
+  `edge_agent` 1.0.4→1.0.5, `edge-agent/main.go` const 1.9.17→1.9.18, `platform_version`
+  0.1.12→0.1.13.
+
+### 2026-09-08
+
+- **Non-admin route access aligned with the navigation registry (frontend).** `app/providers.tsx`
+  `canAccessRoute` no longer hard-codes an About-only allow-list for non-system-admin users; it now
+  derives the allowed routes from `pageRouterSafety` (`router/index.tsx`) — every nav item whose
+  `access` is not `"system_admin"` is reachable, matched by exact path or `path + "/"` prefix (query
+  strings stripped) so sub-routes like `/index/ai-initiative/[key]` pass. Fixes visible menu items
+  (Project, Release Management, System Architecture) bouncing non-admins straight to
+  `/index/about`, and drops the stale `/index/document` vs `/index/docs` mismatch. `Factory
+  Mapping` (`/index/training-ai`) had its `access: "system_admin"` removed so the labeling flow is
+  reachable by all authenticated users; backend endpoint authorization is unchanged. Verification:
+  `npx tsc --noEmit` clean, `npm run build` green (21 routes). Version bump: `platform_version`
+  0.1.4→0.1.12, `frontend` 0.1.1→0.1.2, `frontend/package.json` 0.1.1→0.1.2. **Deploy:** Gitea
+  Actions CI is disabled, so deployed by hand. `registry.dxfa.srt` push fails with 503 on blob
+  HEAD (nginx `registry-tls` in front of the registry; request never reaches either container per
+  `docker logs`; root cause unresolved — tracked separately), so the image was moved with
+  `docker save | ssh jmadmin@192.168.100.6 docker load` and rolled out manually mirroring
+  `~/ai-frontend-cd/frontend-deploy.sh` (record previous image, swap `.env` `FRONTEND_IMAGE`,
+  `docker compose -p ai-frontend-cd up -d --no-deps frontend`, health-gate, auto-rollback).
+  Production frontend image is tagged on the `1.11.x-<feature>` scheme, not `0.1.x`; deployed as
+  `ai-frontend:1.11.2-route-access`, previous `1.11.1-model-contract`. Container healthy;
+  `https://ai.dxfa.srt/` and `/index/ai-initiative` return 200 through the gateway.
 
 ### 2026-08-04
 
@@ -2716,6 +2764,217 @@ duration; stable error code; redacted error message; core resource metrics.
     (`torchvision` wheel sourcing, see the 2026-07-30 entries) is still open. This is the most
     important remaining verification gap for this feature — unit tests cover the logic in isolation,
     not real pip output parsing or real WebSocket timing under a multi-minute install.
+
+### 2026-08-28
+
+- **Central admin-owned Edge Registry implemented (Phase 10).** Edge hardware is no longer created,
+  token-rotated, or deleted by project users. Migration `033_central_edge_registry.sql` makes the
+  existing project binding optional, preserves current assignments, changes project deletion to
+  unassign rather than delete hardware, and adds assignment actor/time, Edge model, globally unique
+  active serial number, and `active|disabled` API-access state. New admin-only endpoints register,
+  assign/unassign, rotate tokens, enable/disable access, and delete registry records. Device
+  self-registration was removed; disabled device tokens are rejected immediately. Reassignment and
+  unassignment fail with 409 while an active deployment exists. The frontend now has an admin-only
+  `Edge Registry` page for inventory, assignment, access control, token rotation, and deletion; the
+  Project Edge tab is monitoring-only with an admin-assignment empty state. The admin fleet response
+  was also changed to a redacted camera DTO so RTSP URLs/credentials never reach the browser. Initial scope deliberately
+  supports one project per Edge at a time to preserve deployment/event isolation. Verification:
+  AI Service `go test ./...`, `go vet ./...`, and `go build ./...` pass; frontend TypeScript typecheck,
+  ESLint (0 errors; existing warning baseline plus no remaining Edge-tab dead-code warnings), and
+  optimized production build pass, including static generation of `/index/admin/edge-registry`.
+  Production deployment completed on 2026-08-28 as immutable version
+  `1.10.3-edge-registry`: database backup
+  `/home/jmadmin/backups/ai_db_pre_033_2026-08-28.dump` was created before migration 033, the
+  migration applied successfully in one transaction, and post-migration checks confirmed nullable
+  project assignment, all six registry/access columns, both new indexes, and preservation of the two
+  existing assigned Edges. AI Service and frontend containers were recreated with the new version;
+  health, admin route protection, OpenAPI registry routes, and the public admin page were smoke-tested
+  successfully. The registry returned HTTP 503 while pushing blobs, so images were securely copied
+  and loaded directly on their target hosts; publishing this version to the registry remains an
+  infrastructure follow-up. Real-device access-disable behavior remains untested because disabling a
+  live production Edge solely for a smoke test would interrupt its API access.
+
+### 2026-08-31
+
+- **GigE / MVS camera configuration slice on the Edge Agent (Phase 7 follow-up).** The Edge status
+  web app can now add a directly-connected GigE Vision (Hikrobot MVS) camera alongside RTSP
+  streams, all behind the existing local Basic Auth boundary. Delivered: on-demand broadcast
+  discovery (`GET /api/gige/discover`) that shells out to the vendor Python binding rather than
+  linking the proprietary SDK into the Go binary; `POST /api/gige/read` to read live
+  exposure/gain/frame-rate/pixel-format/ROI/flip off the camera; `POST /api/gige/apply` (with a
+  `reset` mode) to push the saved image controls or restore camera defaults; and a
+  `GET /api/gige/preview` MJPEG stream sourced directly from the MVS grab loop. `CameraConfig`
+  gained `source_type` (`rtsp` | `gige_mvs`) and a Edge-local `gige` block (identity + image
+  controls); `validateCameraConfigs` enforces a unique key plus a discovered serial/IP for GigE
+  entries and runs on every config save. The sensor ROI is authored visually: the operator drags
+  a rectangle on the live preview (`crop_x/y/w/h` stored normalized in [0,1]) and the Edge
+  resolves it against the camera's `WidthMax/HeightMax` and alignment increment at apply time, so
+  the crop stays correct across sensor resolutions; a **Full frame** action clears it. GigE ROI is
+  hardware-rectangular only — non-rectangular / tilted regions remain a workflow-zone concern.
+  `POST /api/gige/read` also returns `width_max/height_max` for the crop tool's pixel readout.
+
+- **GigE / MVS moved to a native runtime (no Python outside `python_tools/`).** The initial slice
+  shelled out to `python3 -c "<embedded MVS script>"` per operation; each spawn opened the camera
+  `MV_ACCESS_Exclusive`, so a live preview process racing an Apply produced `MV_E_ACCESS_DENIED`
+  (`0x80000203`) with no single owner of the handle. Per team decision, MVS integration is now
+  entirely in the existing `ai-edge-ingest-manager` (C++, `deepstream-runtime/`):
+  - **CMake** links `libMvCameraControl` behind a soft `HAVE_MVS` guard (found under `/opt/MVS`);
+    a machine without the SDK still compiles and the `mvs_*` ops answer "MVS SDK not built in".
+  - **One worker thread owns the camera.** New NDJSON ops `mvs_discover` / `mvs_read` /
+    `mvs_apply` (reply `{"type":"mvs_result","request_id",...}`); the same worker runs the preview
+    grab loop, so only one `MV_CC_OpenDevice(MV_ACCESS_Exclusive)` is ever in flight and the race
+    is gone by construction. `mvs_apply`/`mvs_read` while a preview holds the camera are rejected
+    immediately with "stop Live preview first".
+  - **Live preview is WebRTC.** `handle_start_preview` gained a `source_kind:"mvs"` branch that
+    builds a standalone `appsrc → videoconvert → x264enc → rtph264pay → webrtcbin` leg fed by the
+    grab thread (`MV_CC_ConvertPixelType` → BGR → `gst_app_src_push_buffer`); SDP/ICE are relayed
+    by the Agent over `/api/gige/preview/events` (SSE) + `/answer` + `/ice` + `/stop`, media goes
+    Edge→browser directly. The status-UI preview element is now `<video>` + `RTCPeerConnection`
+    (crop `<canvas>` overlays it unchanged).
+  - Go: `gige_discovery.go` + Python preview deleted; `IngestManager` gained request/response
+    correlation and `MVSDiscover` / `MVSRead` / `MVSApply` / `StartMVSPreview`; `server.go`
+    handlers call the runtime and return 503 when `SINGLE_INGEST_V2` is off (GigE now requires it).
+  - Verification: `edge-agent` `go build`/`go vet`/`go test` pass; `ai-edge-ingest-manager` builds
+    clean (`-Wall -Wextra -Wpedantic`) on the GigE Jetson `192.168.98.246`. On-device end-to-end:
+    Scan / Read (with `width_max`) / draw-crop + Apply (no `0x80000203`) / Full frame / Reset all
+    verified. WebRTC preview verified: <pending user confirmation on device>.
+  - **Known limitation (unchanged):** GigE identity is configurable but still **not in the data
+    plane** — `injectEdgeCameraURLs` / `desiredIngestCameras` / single-ingest / evidence are
+    RTSP-only, so a published Workflow referencing a GigE camera key still fails. The MVS→single-
+    ingest bridge (reusing the standalone preview `appsrc` front-end as a real `CameraSource`)
+    remains the next step. MVS SDK is installed manually at `/opt/MVS`; bundling it into
+    `install-jetson-edge-remote.sh` is a follow-up before this ships to a fresh Edge.
+    Operator troubleshooting checklist: `edge-agent/GIGE_CAMERA_CHECKPOINT.md`.
+
+### 2026-09-04
+
+- **Regression sweep on the `feat/workflow-sessions-phase8` hardening round.** Fixed defects that
+  would silently break flows that worked before this branch, found in code review. Versions bumped:
+  `platform_version` 0.1.0→0.1.1, `ai_service` →0.1.1, `edge_agent` →1.0.1 (agent const 1.9.13→1.9.14).
+  - **`completeJob` force-failed every non-detect training job.** The worker completion endpoint
+    routed `train_verify` / `infer_test` success reports into the detect class-metadata gate,
+    marking them failed and discarding artifacts. They now complete without a ModelVersion, like
+    `predict`. (`ai-service/internal/handler/http/worker_handler.go`)
+  - **Deployment creation 422'd on the pre-existing model/workflow inventory.** `validateDeploymentModels`
+    required `output_metadata.class_names` on every referenced model version — every model trained
+    before that field existed has an empty blob, so creating / scaling / rolling back a deployment
+    of a previously-working published workflow failed with no backfill path. Metadata validation at
+    deploy time is now lenient (empty blob tolerated; malformed/duplicate class names still
+    rejected); the strict form stays on the fresh-training and import paths. The Edge-side
+    `validateModelArtifactContract` was softened to match so a permitted deploy does not then fail
+    on download. (`worker_handler.go`, `workflow_handler.go`, `edge-agent/deployment_model.go`)
+  - **Deployment creation re-ran full graph validation against the current rule set.** A workflow
+    version published when `unconnected_tool` was only a warning for deepstream became undeployable
+    after that rule was promoted to an error — published versions are immutable, so there was no
+    recovery. Deploy no longer re-gates on `validateWorkflowGraph`; the version was already
+    validated at publish. Logs a warning for visibility. Deploy-specific checks (camera target,
+    model availability) still hard-fail. (`workflow_handler.go`)
+  - **Owner-count guard miscounted after a JOIN change.** `ListMembers` became an INNER JOIN on
+    `users`, so a member whose user row was deactivated/deleted vanished from the list that
+    `UpdateMemberRole` / `RemoveMember` iterate to enforce "retain at least one owner" — it could
+    wrongly block or wrongly allow removing the last owner. Both guards now count owners with a
+    dedicated `CountOwners` SQL query independent of the join.
+    (`postgres_project.go`, `repository/interfaces.go`, `usecase/project/usecase.go`)
+  - **Metadata-logic validator lost its unbounded-loop guard.** Removing the blanket `"for "` ban
+    let `for _ in [0]*10**9:` / `for b in bytes(10**9)` / large comprehensions through into the
+    DeepStream metadata callback. Re-added targeted denials (`**`, `]*`, `] *`, `*[`, `* [`,
+    `bytes(`, `bytearray(`) so bounded aggregation over event lists still works but the sequence
+    builders that sidestep the loop-source guard do not. (`usecase/quicksetup/logic.go`)
+  - **Verification:** `go build ./...`, `go vet ./...`, `go test ./...` pass in both `ai-service`
+    and `edge-agent`.
+
+- **Regression sweep round 2 — DeepStream runtime event-volume defects.** Versions bumped again:
+  `platform_version` →0.1.2, `edge_agent` →1.0.2 (agent const 1.9.14→1.9.15). `ai-service`
+  untouched this round.
+  - **Model-only deepstream workflows flooded the spool with schema-invalid events.**
+    `emit_primary_metadata` / `emit_pose_metadata` push a per-frame metadata line (~5 Hz) for user
+    logic to aggregate. With no `python_main` node the fallback logic was
+    `return {"payload": event}`, so every one of those frames spooled as an Event that fails the
+    published output schema → ai-service 422 → Edge retries 422 as transient → spool grows
+    ~5 files/sec/camera unbounded. The no-`python_main` fallback now drops frames with no
+    `transition` field (real zone transitions still pass through unchanged).
+    (`edge-agent/deepstream_launch.go` + `python_metadata_filter_test.go`)
+  - **Zone occupancy latched when a track was lost inside a zone.** `branch_zone_probe` only emits
+    `transition:"exited"` for a track still present and measured outside the polygon; a track that
+    goes stale while `inside==true` (occlusion / left frame / dropped track id) was erased by the
+    stale sweep with no exit, so `trigger_mode:"occupancy"` logic that pairs entered/exited by
+    `track_id` never released the slot and an NG threshold latched forever. The stale sweep now
+    emits a synthetic `exited` (bbox/class zeroed, track_id+zone+camera carried) before erasing an
+    `inside` track. (`edge-agent/deepstream-runtime/src/ingest_manager.cpp` —
+    `emit_zone_exit_for_lost_track`)
+  - **Native runtime NOT compiled here** (no CUDA/DeepStream/CMake toolchain on this machine). The
+    C++ change follows `emit_zone_event`'s existing shape and adds no new deref, but **must be
+    built on the Jetson / CI before release.** Go side: `go build`, `go vet`, `go test ./...` pass;
+    new `TestNoPythonMainFallbackDropsMetadataFrames` passes.
+  - **Deliberately not changed — needs a product decision:** `branch_zone_probe` dropping the
+    `class_id == 0` filter. That filter was a documented traffic-demo assumption and wrong for
+    custom multi-class models, so "all classes" is the correct default — but it silently multiplies
+    event/evidence volume for multi-class workflows already deployed. The real fix is a per-zone
+    class allowlist (frontend → workflow def → manifest → native), a feature, not a patch. Ship as
+    a noted behavior change; track the class filter separately.
+
+- **Regression sweep round 3 — TLS downgrade + committed secrets.** Versions: `platform_version`
+  →0.1.3, `edge_agent` →1.0.3 (agent const 1.9.15→1.9.16).
+  - **`tools.http.post` urllib fallback silently disabled TLS verification.** On
+    `CERTIFICATE_VERIFY_FAILED` it retried with `ssl._create_unverified_context()` with no signal,
+    so any POST (including to operator-configured external URLs) became MITM-open and invisible.
+    Now the unverified retry requires an explicit per-Edge opt-in `AI_HTTP_TOOL_ALLOW_INSECURE_TLS=1`
+    and logs a loud warning on every use; without it the cert failure raises with remediation text.
+    (`edge-agent/python_tools/tools.py` + new `test_tools_http.py`, `python3 -m pytest -q` 27 passed)
+  - **`SESSION_CHECKPOINT_2026-08-26.md` committed internal topology, the Kepware IoT Gateway
+    endpoint (`https://10.88.54.2:39320`, auth disabled), a live PLC tag address
+    (`BB_006.167.D5553`) and its write payload.** File removed (`git rm`); `.gitignore` now blocks
+    `SESSION_CHECKPOINT_*.md` / `*_CHECKPOINT_*.md` / `CHECKPOINT_*.md`. The commit that added it
+    (`ed7454c`) is local-only / unpushed, so a `filter-repo`/rebase purge from history is still
+    possible and is the stronger fix — **operator decision** before this branch is pushed.
+
+- **Regression sweep round 4 — remaining review items cleared.** Versions: `platform_version`
+  →0.1.4, `edge_agent` →1.0.4 (agent const 1.9.16→1.9.17), `frontend` →0.1.1. All Go + Python +
+  tsc checks pass; the C++ diagnostic-block removal still needs a Jetson/CI build.
+  - **Device self-registration is gone from the Edge side too.** `ai-service` deleted
+    `POST /v1/edge/register` (deliberate — registration is admin-driven, tokens pasted via the
+    console's existing "API Token" field / `POST /api/token`). `client.Register` now turns the 404
+    into an actionable error ("an administrator must register this Edge…"), the boot log points at
+    the token-paste UI, and the dead "Register with Server" button + `doRegister()` + its CSS were
+    removed from the console. The `POST /api/register` handler stays as a clear-error stub.
+    (`edge-agent/client.go`, `main.go`, `server.go`)
+  - **`EVENT_SPOOL_MAX_BYTES` default mismatch.** `config.go` defaulted 512 MiB, `tools.py` 256
+    MiB, so `tools.event.emit` rejected space the Go disk-guardian had freed. Both are 512 MiB now,
+    with a comment on each pinning them together. The guardian also removes the `.event-quota.json`
+    sidecar after pruning spool files so the next emit rescans immediately instead of waiting out
+    the 2 s incremental-quota window. (`config.go`, `event_spool.go`, `disk_guardian.go`,
+    `python_tools/tools.py`)
+  - **`StartMVSPreviewMode` leaked the preview refcount** on `sendControl` failure — it passed `""`
+    to `releasePreview`, which only decrements for a non-empty key, pinning the camera in shared
+    ingest. Now passes the real `cameraKey` like every other failure path. (`ingest_manager.go`)
+  - **`setGigELive` rewrote the whole config to eMMC + hot-reloaded on every slider `input`.** The
+    live path now does only the transient `/api/gige/apply`; the settled value is persisted once by
+    a new `persistGigE` bound to the slider's `change` event. (`server.go`)
+  - **Committed per-frame diagnostic block removed** from `emit_preview_overlays` — it took a
+    static mutex on the streaming thread every frame just to log at ~1 Hz. (`ingest_manager.cpp` —
+    needs Jetson/CI build)
+  - **Install script aborted a healthy upgrade** when an older `edge-agent.env` lacked
+    `WEB_USERNAME`/`WEB_PASSWORD` (health check ran as `:` auth → 401 → `fail`). Now: authenticated
+    check when both are present; otherwise a warning + an unauthenticated liveness check that
+    accepts 200 or 401 as "server up". (`deploy/install-jetson-edge-remote.sh`)
+  - **`ProjectMembersTab.tsx` now uses a typed API module.** New `lib/projectMembersApi.ts` owns
+    the paths (with `encodeURIComponent` on `projectKey` and `user_id`), methods, DTOs, envelope
+    unwrapping, and error conversion (`ProjectMembersApiError`); the component lost its duplicated
+    `ProjectMember` DTO, inline `aiFetch`, and in-component `readError`.
+
+- **Still open — needs a decision, not a patch:**
+  - **Per-zone class allowlist** (finding #6). `branch_zone_probe` correctly evaluates all classes
+    now (the old `class_id == 0` filter was wrong for custom models) but that multiplies
+    event/evidence volume for already-deployed multi-class workflows. The real fix is an author-set
+    class filter on the zone — frontend → workflow def → manifest → native — which is a feature.
+  - **`fail_evidence` recovery gap.** A transient splitmuxsink fault clears `source.evidence_dir`
+    and video/crop evidence stays off until the Agent restarts. The native reconcile path can
+    already re-adopt a re-supplied `evidence_dir`, but the Go supervisor never re-sends
+    `add_camera` unless its own desired state changed, and the native side only logs the failure
+    (no structured status for Go to react to). Closing it needs an NDJSON status + supervisor
+    handling — the same gap Phase 6 tracks for branches.
+  - **C++ runtime changes across rounds 2–4 are unbuilt here** (no CUDA/DeepStream/CMake). Must be
+    compiled on the Jetson / CI before this branch is released.
 
 ---
 

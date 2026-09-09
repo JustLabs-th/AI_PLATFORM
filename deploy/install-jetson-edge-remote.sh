@@ -7,9 +7,9 @@ if [[ "${EUID}" -ne 0 ]]; then
 fi
 
 BUNDLE_DIR="${1:-/tmp/jetson-edge-install-bundle}"
-EXPECTED_L4T='R36 (release), REVISION: 4.4'
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
+warn() { echo "WARNING: $*" >&2; }
 step() { echo; echo "==> $*"; }
 
 prepare_offline_apt() {
@@ -28,7 +28,13 @@ prepare_offline_apt() {
 }
 
 [[ "$(uname -m)" == "aarch64" ]] || fail "expected aarch64, got $(uname -m)"
-grep -Fq "${EXPECTED_L4T}" /etc/nv_tegra_release || fail "JetPack 6.2.1 / L4T 36.4.4 is required"
+L4T_RELEASE="$(head -n1 /etc/nv_tegra_release)"
+L4T_RELEASE="${L4T_RELEASE#\# }"
+case "${L4T_RELEASE}" in
+  'R36 (release), REVISION: 4.3'*) RUNTIME_FINGERPRINT='jetpack-6.1_l4t-36.4_deepstream-7.1.0_tensorrt-10.3_cuda-12.6' ;;
+  'R36 (release), REVISION: 4.4'*) RUNTIME_FINGERPRINT='jetpack-6.2_l4t-36.4_deepstream-7.1.0_tensorrt-10.3_cuda-12.6' ;;
+  *) fail "JetPack 6.1 or 6.2 / L4T 36.4.x is required; found ${L4T_RELEASE}" ;;
+esac
 python3 -c 'import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 10) else 1)' || fail "Python 3.10 is required"
 
 for file in deepstream-7.1_arm64.deb edge-agent edge-engine-builder-jp62.tar.gz edge-agent.service SHA256SUMS; do
@@ -54,12 +60,6 @@ PYTHONPATH="${PIP_WHEEL}" python3 -m pip install \
   --no-index \
   --find-links="${BUNDLE_DIR}/jetson-stats" \
   pip==25.3
-if compgen -G "${BUNDLE_DIR}/os-debs/*.deb" >/dev/null; then
-  apt-get --no-download install -y "${BUNDLE_DIR}"/os-debs/*.deb
-elif compgen -G "/tmp/jetson-edge-debs/*.deb" >/dev/null; then
-  apt-get --no-download install -y /tmp/jetson-edge-debs/*.deb
-fi
-
 DEEPSTREAM_WHEELS="${BUNDLE_DIR}/deepstream-python-wheels"
 if [[ ! -d "${DEEPSTREAM_WHEELS}" ]]; then
   DEEPSTREAM_WHEELS=/tmp/deepstream-python-wheels
@@ -71,9 +71,31 @@ python3 -m pip install \
   --find-links="${DEEPSTREAM_WHEELS}" \
   'pyyaml>=6.0'
 
+# Make the bundled Ubuntu packages available before installing DeepStream or
+# its helper packages. The target has no network access.
+RUNTIME_DEBS="${BUNDLE_DIR}/runtime-debs"
+if [[ ! -d "${RUNTIME_DEBS}" ]]; then
+  RUNTIME_DEBS=/tmp/jetson-edge-runtime-debs
+fi
+[[ -d "${RUNTIME_DEBS}" ]] || fail "offline native runtime .deb bundle is missing"
+compgen -G "${RUNTIME_DEBS}/*.deb" >/dev/null || fail "offline native runtime .deb bundle is empty"
+[[ -s "${RUNTIME_DEBS}/Packages.gz" ]] || fail "offline native runtime APT index is missing"
+OFFLINE_SOURCE=/tmp/ai-edge-offline-runtime.list
+printf 'deb [trusted=yes] file:%s ./\n' "${RUNTIME_DEBS}" >"${OFFLINE_SOURCE}"
+apt-get -o Dir::Etc::sourcelist="${OFFLINE_SOURCE}" -o Dir::Etc::sourceparts='-' -o APT::Get::List-Cleanup='0' update
+
+step "Installing bundled DeepStream prerequisites"
+apt-get \
+  -o Dir::Etc::sourcelist="${OFFLINE_SOURCE}" \
+  -o Dir::Etc::sourceparts='-' \
+  install -y "${BUNDLE_DIR}"/os-debs/*.deb
+
 step "Installing DeepStream 7.1"
 if ! dpkg-query -W deepstream-7.1 >/dev/null 2>&1; then
-  apt-get --no-download install -y "${BUNDLE_DIR}/deepstream-7.1_arm64.deb"
+  apt-get \
+    -o Dir::Etc::sourcelist="${OFFLINE_SOURCE}" \
+    -o Dir::Etc::sourceparts='-' \
+    install -y "${BUNDLE_DIR}/deepstream-7.1_arm64.deb"
 fi
 if [[ -x /opt/nvidia/deepstream/deepstream-7.1/install.sh ]]; then
   PIP_NO_INDEX=1 PIP_FIND_LINKS="${DEEPSTREAM_WHEELS}" \
@@ -84,24 +106,11 @@ command -v deepstream-app >/dev/null || fail "deepstream-app was not installed"
 deepstream-app --version-all
 
 step "Installing native runtime build dependencies"
-RUNTIME_DEBS="${BUNDLE_DIR}/runtime-debs"
-if [[ ! -d "${RUNTIME_DEBS}" ]]; then
-  RUNTIME_DEBS=/tmp/jetson-edge-runtime-debs
-fi
-[[ -d "${RUNTIME_DEBS}" ]] || fail "offline native runtime .deb bundle is missing"
-compgen -G "${RUNTIME_DEBS}/*.deb" >/dev/null || fail "offline native runtime .deb bundle is empty"
-[[ -s "${RUNTIME_DEBS}/Packages.gz" ]] || fail "offline native runtime APT index is missing"
-OFFLINE_SOURCE=/tmp/ai-edge-offline-runtime.list
-printf 'deb [trusted=yes] file:%s ./\n' "${RUNTIME_DEBS}" >"${OFFLINE_SOURCE}"
-apt-get \
-  -o Dir::Etc::sourcelist="${OFFLINE_SOURCE}" \
-  -o Dir::Etc::sourceparts='-' \
-  -o APT::Get::List-Cleanup='0' \
-  update
 apt-get \
   -o Dir::Etc::sourcelist="${OFFLINE_SOURCE}" \
   -o Dir::Etc::sourceparts='-' \
   install -y \
+  "${BUNDLE_DIR}"/os-debs/*.deb \
   build-essential cmake pkg-config libjson-glib-dev \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   libgstreamer-plugins-bad1.0-dev gstreamer1.0-nice \
@@ -153,7 +162,7 @@ if [[ ! -f "${ENV_FILE}" ]]; then
     printf 'WEB_PORT=9090\n'
     printf 'SINGLE_INGEST_V2=true\n'
     printf 'INGEST_MANAGER_BINARY=/usr/local/bin/ai-edge-ingest-manager\n'
-    printf 'DEEPSTREAM_RUNTIME_FINGERPRINT=jetpack-6.2_l4t-36.4.4_deepstream-7.1.0_tensorrt-10.3_cuda-12.6\n'
+    printf 'DEEPSTREAM_RUNTIME_FINGERPRINT=%s\n' "${RUNTIME_FINGERPRINT}"
     printf 'ENGINE_BUILDER_PYTHON=/opt/ai-edge-engine-builder/bin/python3\n'
     printf 'LD_LIBRARY_PATH=/opt/ai-edge-engine-builder/lib/python3.10/site-packages/nvidia/cusparselt/lib:/usr/local/cuda/lib64:/opt/nvidia/deepstream/deepstream/lib\n'
   } >"${ENV_FILE}"
@@ -177,8 +186,27 @@ chmod 0755 "${ENGINE_BUNDLE}/install-edge-engine-builder-jp62.sh"
 step "Final health checks"
 systemctl is-active --quiet edge-agent.service || fail "edge-agent is not active"
 systemctl is-active --quiet jtop.service || fail "jtop is not active"
-python3 -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:9090/api/status", timeout=5).read()' || \
-  fail "Edge local health endpoint failed"
+set -a
+. "${ENV_FILE}"
+set +a
+: "${WEB_PORT:=9090}"
+if [[ -n "${WEB_USERNAME:-}" && -n "${WEB_PASSWORD:-}" ]]; then
+  curl --fail --silent --show-error --max-time 5 \
+    --user "${WEB_USERNAME}:${WEB_PASSWORD}" \
+    "http://127.0.0.1:${WEB_PORT}/api/status" >/dev/null || \
+    fail "Edge local health endpoint failed"
+else
+  # An env file written by an older installer may predate WEB_USERNAME /
+  # WEB_PASSWORD. Do not abort a working upgrade over missing check
+  # credentials: a 401 still proves the server is up and serving.
+  warn "WEB_USERNAME/WEB_PASSWORD not set in ${ENV_FILE}; running an unauthenticated liveness check"
+  code="$(curl --silent --show-error --max-time 5 -o /dev/null -w '%{http_code}' \
+    "http://127.0.0.1:${WEB_PORT}/api/status" || true)"
+  case "${code}" in
+    200|401) : ;;
+    *) fail "Edge local health endpoint failed (HTTP ${code:-no response})" ;;
+  esac
+fi
 systemctl unmask --runtime packagekit.service >/dev/null 2>&1 || true
 
 echo

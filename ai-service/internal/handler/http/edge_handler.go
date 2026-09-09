@@ -31,7 +31,9 @@ type EdgeHandler struct {
 
 func NewEdgeHandler(router chi.Router, edgeUC *edgeuc.UseCase, modelUC *modeluc.UseCase, mediaUC *mediauc.UseCase, projectUC *projectuc.UseCase, s3 *storage.S3, bucket string) {
 	h := &EdgeHandler{edgeUC: edgeUC, modelUC: modelUC, mediaUC: mediaUC, projectUC: projectUC, storage: s3, bucket: bucket}
-	router.Post("/v1/edge/register", h.register)
+	// Edge registration is intentionally admin-driven through /v1/admin/edges.
+	// Physical devices receive the one-time token issued by that workflow and
+	// cannot claim inventory or project ownership themselves.
 	router.Post("/v1/edge/heartbeat", h.heartbeat)
 	router.Get("/v1/edge/datasets", h.getDatasets)
 	router.Post("/v1/edge/datasets/{datasetId}/images/upload", h.uploadImage)
@@ -193,7 +195,12 @@ func (h *EdgeHandler) getDatasets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	datasets, err := h.mediaUC.ListDatasets(r.Context(), edge.ProjectID)
+	projectID := edge.AssignedProjectID()
+	if projectID == "" {
+		jsonError(w, "edge is not assigned to a project", http.StatusForbidden)
+		return
+	}
+	datasets, err := h.mediaUC.ListDatasets(r.Context(), projectID)
 	if err != nil {
 		jsonError(w, "failed to list datasets", http.StatusInternalServerError)
 		return
@@ -224,7 +231,7 @@ func (h *EdgeHandler) uploadImage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Verify the dataset belongs to the Edge device's project
-	if dataset.ProjectID != edge.ProjectID {
+	if dataset.ProjectID != edge.AssignedProjectID() {
 		jsonError(w, "access denied", http.StatusForbidden)
 		return
 	}

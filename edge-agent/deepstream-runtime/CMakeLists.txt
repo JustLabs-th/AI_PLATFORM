@@ -19,6 +19,24 @@ pkg_check_modules(GST_WEBRTC REQUIRED gstreamer-webrtc-1.0 gstreamer-sdp-1.0)
 
 set(DEEPSTREAM_ROOT "/opt/nvidia/deepstream/deepstream" CACHE PATH "DeepStream installation root")
 
+# Hikrobot MVS SDK, for directly-attached GigE Vision cameras (config, preview,
+# and shared raw-to-NVMM ingest). Soft-guarded: a
+# machine without the SDK still compiles ai-edge-ingest-manager, and the mvs_*
+# control ops answer "MVS SDK not built in". On a Jetson the SDK lives at
+# /opt/MVS (installed manually today; bundle it in the installer before shipping
+# GigE to a fresh Edge).
+set(MVS_ROOT "/opt/MVS" CACHE PATH "Hikrobot MVS SDK root")
+find_path(MVS_INCLUDE_DIR NAMES MvCameraControl.h
+  HINTS "${MVS_ROOT}/include")
+find_library(MVS_LIBRARY NAMES MvCameraControl
+  HINTS "${MVS_ROOT}/lib/aarch64" "${MVS_ROOT}/lib/64" "${MVS_ROOT}/lib")
+if(MVS_INCLUDE_DIR AND MVS_LIBRARY)
+  message(STATUS "MVS SDK found: ${MVS_LIBRARY}")
+  get_filename_component(MVS_LIBRARY_DIR "${MVS_LIBRARY}" DIRECTORY)
+else()
+  message(STATUS "MVS SDK not found under ${MVS_ROOT} - GigE/MVS ops disabled in ai-edge-ingest-manager")
+endif()
+
 add_executable(ai-deepstream-runtime src/main.cpp)
 target_include_directories(ai-deepstream-runtime PRIVATE
   ${GSTREAMER_INCLUDE_DIRS}
@@ -79,6 +97,15 @@ target_link_libraries(ai-edge-ingest-manager PRIVATE
 )
 target_link_options(ai-edge-ingest-manager PRIVATE "-Wl,-rpath,${DEEPSTREAM_ROOT}/lib")
 target_compile_options(ai-edge-ingest-manager PRIVATE -Wall -Wextra -Wpedantic)
+
+if(MVS_INCLUDE_DIR AND MVS_LIBRARY)
+  target_compile_definitions(ai-edge-ingest-manager PRIVATE HAVE_MVS=1)
+  # MVS headers are third-party and not -Wpedantic clean; keep them SYSTEM.
+  target_include_directories(ai-edge-ingest-manager SYSTEM PRIVATE ${MVS_INCLUDE_DIR})
+  target_link_directories(ai-edge-ingest-manager PRIVATE ${MVS_LIBRARY_DIR})
+  target_link_libraries(ai-edge-ingest-manager PRIVATE ${MVS_LIBRARY} pthread)
+  target_link_options(ai-edge-ingest-manager PRIVATE "-Wl,-rpath,${MVS_LIBRARY_DIR}")
+endif()
 
 install(TARGETS ai-edge-ingest-manager RUNTIME DESTINATION bin)
 

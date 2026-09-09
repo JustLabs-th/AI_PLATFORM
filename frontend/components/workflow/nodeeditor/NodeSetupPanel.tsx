@@ -186,9 +186,14 @@ export default function NodeSetupPanel({
                 disableGutters
                 expanded={expandedKey === nodeKey}
                 onChange={() => setExpandedKey((current) => (current === nodeKey ? null : nodeKey))}
-                sx={{ position: 'relative' }}
               >
-                <AccordionSummary expandIcon={<ExpandMoreIcon />} sx={{ pr: 6 }}>
+                <AccordionSummary
+                  expandIcon={<ExpandMoreIcon />}
+                  sx={{
+                    '& .MuiAccordionSummary-content': { minWidth: 0 },
+                    '& .MuiAccordionSummary-expandIconWrapper': { ml: 0.5 },
+                  }}
+                >
                   <Stack direction="row" alignItems="center" gap={1} flex={1} minWidth={0}>
                     {touched && validation.valid && (
                       <CheckCircleIcon color="success" fontSize="small" />
@@ -203,18 +208,22 @@ export default function NodeSetupPanel({
                       {nodeKey}
                     </Typography>
                     <Box flex={1} />
+                    <Tooltip title="Remove node">
+                      <IconButton
+                        size="small"
+                        aria-label={`Remove ${String(node.data.label)}`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onRemoveNode(nodeKey);
+                        }}
+                        onFocus={(event) => event.stopPropagation()}
+                        sx={{ flexShrink: 0 }}
+                      >
+                        <DeleteOutlineIcon fontSize="small" />
+                      </IconButton>
+                    </Tooltip>
                   </Stack>
                 </AccordionSummary>
-                <Tooltip title="Remove node">
-                  <IconButton
-                    size="small"
-                    aria-label={`Remove ${String(node.data.label)}`}
-                    onClick={() => onRemoveNode(nodeKey)}
-                    sx={{ position: 'absolute', right: 36, top: 8, zIndex: 1 }}
-                  >
-                    <DeleteOutlineIcon fontSize="small" />
-                  </IconButton>
-                </Tooltip>
                 {expandedKey === nodeKey && (
                   <AccordionDetails>
                     <toolDef.PropertyEditor

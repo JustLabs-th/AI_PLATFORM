@@ -1,6 +1,6 @@
 # ADR 005: Separate camera preview from dataset capture
 
-- Status: Accepted
+- Status: Accepted; runtime transport/ownership partially superseded by ADR 007
 - Date: 2026-07-30
 
 ## Context
@@ -15,8 +15,11 @@ full-resolution one-shot request. Live preview is a separate bounded session and
 resolution/frame rate through an authenticated backend relay. Backend-direct RTSP is separately
 allowlisted.
 
+For the current single-ingest and native WebRTC camera path, see
+[`../decisions/007-native-single-owner-camera-ingest.md`](../decisions/007-native-single-owner-camera-ingest.md).
+
 ## Consequences
 
-Stopping a preview must terminate FFmpeg promptly. Preview frames are ephemeral and are not dataset
-images until an explicit capture succeeds. A future WebRTC/TURN transport may replace the relay
-without changing authorization/session semantics.
+Stopping a legacy FFmpeg preview must terminate it promptly. Preview frames are ephemeral and are
+not dataset images until an explicit capture succeeds. WebRTC now implements the native Edge media
+path without changing authorization/session semantics; TURN remains environment-dependent.

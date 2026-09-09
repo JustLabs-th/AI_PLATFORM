@@ -27,8 +27,8 @@ func TestNormalizeVisionWorkflowRuntimeMigratesStalePythonBackend(t *testing.T) 
 	nodes := raw["nodes"].([]any)
 	modelData := nodes[1].(map[string]any)["data"].(map[string]any)
 	modelConfig := modelData["config"].(map[string]any)
-	if track, _ := modelConfig["track"].(bool); !track {
-		t.Fatalf("expected legacy primary model tracking to be enabled, got %#v", modelConfig)
+	if track, _ := modelConfig["track"].(bool); track {
+		t.Fatalf("expected legacy primary model tracking to default off, got %#v", modelConfig)
 	}
 	result := ResolveRuntime(definition, testAllowlist())
 	if !result.Valid || len(result.Packages) != 0 {
@@ -36,7 +36,7 @@ func TestNormalizeVisionWorkflowRuntimeMigratesStalePythonBackend(t *testing.T) 
 	}
 }
 
-func TestNormalizeVisionWorkflowRuntimePreservesSecondaryTrackingPolicy(t *testing.T) {
+func TestNormalizeVisionWorkflowRuntimePreservesTrackingPolicy(t *testing.T) {
 	definition := []byte(`{
 		"runtime":{"backend":"deepstream"},
 		"nodes":[
@@ -52,8 +52,8 @@ func TestNormalizeVisionWorkflowRuntimePreservesSecondaryTrackingPolicy(t *testi
 	nodes := raw["nodes"].([]any)
 	primary := nodes[1].(map[string]any)["data"].(map[string]any)["config"].(map[string]any)
 	secondary := nodes[2].(map[string]any)["data"].(map[string]any)["config"].(map[string]any)
-	if primary["track"] != true {
-		t.Fatalf("expected primary tracking to be canonicalized, got %#v", primary)
+	if primary["track"] != false {
+		t.Fatalf("expected explicit primary tracking policy to be preserved, got %#v", primary)
 	}
 	if secondary["track"] != false || secondary["task"] != "pose" {
 		t.Fatalf("expected secondary config to remain unchanged, got %#v", secondary)

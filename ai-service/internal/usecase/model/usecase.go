@@ -140,13 +140,15 @@ func (uc *UseCase) ListCancellingJobsForWorker(ctx context.Context, workerID str
 
 // CompleteJobParams carries what the worker reports on job completion.
 type CompleteJobParams struct {
-	JobID      string
-	ProjectID  string
-	StorageKey string
-	OnnxKey    string
-	Bucket     string
-	Metrics    []byte
-	Result     []byte
+	JobID          string
+	ProjectID      string
+	StorageKey     string
+	OnnxKey        string
+	Bucket         string
+	Metrics        []byte
+	Result         []byte
+	TaskType       string
+	OutputMetadata []byte
 }
 
 // CompleteJobOnly marks a job complete without creating a model version.
@@ -183,14 +185,16 @@ func (uc *UseCase) CompleteJobWithVersion(ctx context.Context, p CompleteJobPara
 	}
 
 	mv := &domain.ModelVersion{
-		JobID:         &jobIDPtr,
-		ProjectID:     p.ProjectID,
-		VersionNum:    versionNum,
-		StorageKey:    storageKeyPtr,
-		StorageBucket: &bucketPtr,
-		OnnxKey:       onnxKeyPtr,
-		Metrics:       metricsPtr,
-		IsPretrained:  false,
+		JobID:          &jobIDPtr,
+		ProjectID:      p.ProjectID,
+		VersionNum:     versionNum,
+		StorageKey:     storageKeyPtr,
+		StorageBucket:  &bucketPtr,
+		OnnxKey:        onnxKeyPtr,
+		Metrics:        metricsPtr,
+		IsPretrained:   false,
+		TaskType:       p.TaskType,
+		OutputMetadata: domain.RawJSON(p.OutputMetadata),
 	}
 	return uc.repo.CreateModelVersion(ctx, mv)
 }

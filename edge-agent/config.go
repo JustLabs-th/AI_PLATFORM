@@ -66,6 +66,17 @@ type Config struct {
 	// runaway Workflow can't take down the whole device. Linux-only
 	// enforcement (see resource_limits.go); 0 disables the check.
 	DeploymentMemoryLimitMB int
+
+	// DiskGuardian* settings bound data owned by the agent before a full disk
+	// can take down inference. Warning cleanup only removes disposable files;
+	// critical cleanup may also evict downloadable, inactive model versions.
+	DiskGuardianEnabled     bool
+	DiskGuardianIntervalSec int
+	DiskWarningPercent      int
+	DiskCriticalPercent     int
+	EventSpoolMaxItems      int
+	EventSpoolMaxBytes      int64
+	EvidencePendingMaxBytes int64
 }
 
 // gConfig is the live config, hot-reloadable from the web UI.
@@ -144,9 +155,29 @@ func loadConfig() *Config {
 		WebPassword:             os.Getenv("WEB_PASSWORD"),
 		HeartbeatDuration:       time.Duration(fc.HeartbeatInterval) * time.Second,
 		DeploymentMemoryLimitMB: getEnvInt("DEPLOYMENT_MEMORY_LIMIT_MB", 1024),
+		DiskGuardianEnabled:     getEnvBool("DISK_GUARDIAN_ENABLED", true),
+		DiskGuardianIntervalSec: getEnvInt("DISK_GUARDIAN_INTERVAL_SEC", 60),
+		DiskWarningPercent:      getEnvInt("DISK_WARNING_PERCENT", 80),
+		DiskCriticalPercent:     getEnvInt("DISK_CRITICAL_PERCENT", 90),
+		// These two defaults MUST stay equal to python_tools/tools.py's
+		// EVENT_SPOOL_MAX_ITEMS / EVENT_SPOOL_MAX_BYTES defaults: the guardian
+		// enforces the Go value, tools.event.emit rejects against the Python
+		// value, and a mismatch makes emit reject space the guardian just freed.
+		EventSpoolMaxItems:      getEnvInt("EVENT_SPOOL_MAX_ITEMS", 10000),
+		EventSpoolMaxBytes:      getEnvInt64("EVENT_SPOOL_MAX_BYTES", 512*1024*1024),
+		EvidencePendingMaxBytes: getEnvInt64("EVIDENCE_PENDING_MAX_BYTES", 2*1024*1024*1024),
 	}
 	if cfg.LivePreviewMaxSessions < 1 {
 		cfg.LivePreviewMaxSessions = 1
+	}
+	if cfg.DiskGuardianIntervalSec < 10 {
+		cfg.DiskGuardianIntervalSec = 10
+	}
+	if cfg.DiskWarningPercent < 1 || cfg.DiskWarningPercent > 99 {
+		cfg.DiskWarningPercent = 80
+	}
+	if cfg.DiskCriticalPercent <= cfg.DiskWarningPercent || cfg.DiskCriticalPercent > 100 {
+		cfg.DiskCriticalPercent = 90
 	}
 
 	// Load token: env first, then token file
@@ -207,6 +238,18 @@ func getEnvInt(key string, fallback int) int {
 		return fallback
 	}
 	n, err := strconv.Atoi(v)
+	if err != nil {
+		return fallback
+	}
+	return n
+}
+
+func getEnvInt64(key string, fallback int64) int64 {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil {
 		return fallback
 	}

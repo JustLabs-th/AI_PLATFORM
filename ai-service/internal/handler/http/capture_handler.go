@@ -168,7 +168,7 @@ func (h *CaptureHandler) createCaptureRequest(ctx context.Context, input *Create
 		return nil, huma.Error404NotFound("camera not found")
 	}
 	edge, err := h.edgeUC.GetByID(ctx, camera.EdgeID)
-	if err != nil || edge.ProjectID != p.ID {
+	if err != nil || edge.AssignedProjectID() != p.ID {
 		return nil, huma.Error404NotFound("camera not found")
 	}
 

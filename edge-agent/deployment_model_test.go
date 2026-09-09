@@ -16,7 +16,12 @@ func TestValidateModelArtifactContract(t *testing.T) {
 		info     *ModelDownloadInfo
 		wantErr  bool
 	}{
-		{name: "legacy detect", declared: "detect", info: &ModelDownloadInfo{}},
+		// Legacy detect model versions predate output_metadata; the control
+		// plane allows deploying them, so the Edge must not fail here.
+		{name: "detect missing classes tolerated", declared: "detect", info: &ModelDownloadInfo{}},
+		{name: "detect empty object tolerated", declared: "detect", info: &ModelDownloadInfo{TaskType: "detect", OutputMetadata: json.RawMessage(`{}`)}},
+		{name: "detect malformed metadata", declared: "detect", info: &ModelDownloadInfo{TaskType: "detect", OutputMetadata: json.RawMessage(`{bad`)}, wantErr: true},
+		{name: "detect valid", declared: "detect", info: &ModelDownloadInfo{TaskType: "detect", OutputMetadata: json.RawMessage(`{"class_names":["car","truck"]}`)}},
 		{name: "task mismatch", declared: "pose", info: &ModelDownloadInfo{TaskType: "detect"}, wantErr: true},
 		{name: "pose missing metadata", declared: "pose", info: &ModelDownloadInfo{TaskType: "pose", OutputMetadata: json.RawMessage(`{}`)}, wantErr: true},
 		{name: "pose valid", declared: "pose", info: &ModelDownloadInfo{TaskType: "pose", OutputMetadata: json.RawMessage(`{"keypoint_count":17}`)}},

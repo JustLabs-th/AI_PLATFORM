@@ -176,7 +176,9 @@ const toolDefinitions: Record<string, ToolDefinition> = {
     defaultConfig: () => ({
       stage: 'primary',
       task: 'detect',
-      track: true,
+      // Tracking is opt-in. Detection/OCR does not need nvtracker, and keeping
+      // it off avoids spending GPU memory or inheriting tracker instability.
+      track: false,
       confidence: 0.5,
       device: 'auto',
     }),
@@ -184,7 +186,8 @@ const toolDefinitions: Record<string, ToolDefinition> = {
       ...config,
       stage: config.stage || 'primary',
       task: config.task || 'detect',
-      track: (config.stage || 'primary') === 'primary' ? true : Boolean(config.track),
+      track: Boolean(config.track),
+      class_names: undefined,
       ...((config.task === 'pose') ? { operate_on: 'full_frame', max_det: Math.min(10, Number(config.max_det) || 10) } : {}),
     }),
     validate: (config: Record<string, any>): ToolValidationResult => {

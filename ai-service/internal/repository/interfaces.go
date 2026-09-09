@@ -65,8 +65,12 @@ type ProjectRepository interface {
 	AddMember(ctx context.Context, m *domain.ProjectMember) error
 	GetMember(ctx context.Context, projectID, userID string) (*domain.ProjectMember, error)
 	ListMembers(ctx context.Context, projectID string) ([]domain.ProjectMember, error)
+	// CountOwners counts owner rows directly from project_members, independent
+	// of whether each owner's user row still resolves in `users`.
+	CountOwners(ctx context.Context, projectID string) (int, error)
 	UpdateMemberRole(ctx context.Context, projectID, userID, role string) error
 	RemoveMember(ctx context.Context, projectID, userID string) error
+	GetUserIDByEmployeeID(ctx context.Context, employeeID string) (string, error)
 }
 
 // EventRepository stores governed Workflow Event metadata and optional payloads.
@@ -107,6 +111,10 @@ type EdgeRepository interface {
 	UpdateEdgeHeartbeat(ctx context.Context, id string, meta []byte, ip, platform, appVersion, deviceType string) error
 	UpdateEdgeStatus(ctx context.Context, id, status string) error
 	UpdateEdgeToken(ctx context.Context, id, tokenHash string) error
+	AssignEdgeToProject(ctx context.Context, id, projectID, assignedBy string) error
+	UnassignEdgeFromProject(ctx context.Context, id string) error
+	UpdateEdgeAccess(ctx context.Context, id, accessStatus string) error
+	HasActiveEdgeDeployments(ctx context.Context, id string) (bool, error)
 	DeleteEdge(ctx context.Context, id string) error
 
 	CreateCamera(ctx context.Context, c *domain.Camera) error

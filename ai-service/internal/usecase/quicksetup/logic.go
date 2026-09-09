@@ -125,13 +125,15 @@ func logicSystemPrompt(capabilities []capabilityNode, packages PackageContext) s
 Return one JSON object only: {"code":"...","explanation":"...","warnings":[]}.
 Rules:
 - Generate exactly one top-level function: def main(event):
-- main(event) is invoked once for each metadata event. Never add while or for loops; the runtime owns iteration.
+- main(event) is invoked once for each metadata event. It must return promptly and must not poll for more frames or events.
 - DeepStream already decodes cameras, runs models, tracks objects, and evaluates zones.
-- Never capture frames, run inference, create loops, or install/request packages.
+- Never capture frames, run inference, create continuous/service loops, or install/request packages.
+- Bounded for loops over collections already present in the current event (for example model detections) are allowed for sorting, grouping, counting, and OCR text assembly. Never use while loops, async loops, range-based workload generation, or unbounded iterators.
 - Imports are allowed only from the listed Python standard-library allowlist or installed Workflow packages.
 - Registry packages not installed in this Workflow may only be recommended in warnings; never import them yet.
 - Return None to ignore metadata or EventLog(payload=dict, evidence=Evidence(...)) to create an event.
 - Only use documented event fields: camera_key, track_id, class_id, class_name, confidence, bbox, zone_id, zone_name, inside, transition, occurred_at, models, and event.to_dict().
+- Model results are keyed objects, never lists: event.models["model-key"].objects contains detect objects; event.models["model-key"].people contains pose results. Never use a field named detections.
 - Evidence supports snapshot, object_crop, video_before_sec, video_after_sec.
 - Do not use filesystem, network, subprocess, threads, eval, exec, dynamic attributes, or dunder names.
 - Do not invent node keys, zones, models, fields, functions, or packages.
@@ -233,7 +235,7 @@ func (uc *UseCase) GenerateLogicCode(ctx context.Context, draft json.RawMessage,
 		if attempt == 0 {
 			body.Messages = append(body.Messages,
 				chatMessage{Role: "assistant", Content: raw},
-				chatMessage{Role: "user", Content: "Your previous response failed validation: " + lastReason + ". Return corrected JSON only. The code must contain exactly one def main(event), with no while or for loops."},
+				chatMessage{Role: "user", Content: "Your previous response failed validation: " + lastReason + ". Return corrected JSON only. The code must contain exactly one def main(event). Do not write camera capture, inference, polling, while, async, or service loops. Bounded for loops over collections already contained in the current event are allowed."},
 			)
 		}
 	}
@@ -349,6 +351,9 @@ func metadataLogicValidationError(code string, allowedImports map[string]bool) s
 	if !mainFunctionRe.MatchString(code) {
 		return "generated code must define exactly def main(event):"
 	}
+	if strings.Contains(code, `.get("detections"`) || strings.Contains(code, `["detections"]`) || strings.Contains(code, "['detections']") {
+		return "unsupported metadata field: detections; use event.models[model_key].objects"
+	}
 	if len(anyDefinitionRe.FindAllStringIndex(code, -1)) != 1 {
 		return "additional functions or classes are not allowed"
 	}
@@ -371,13 +376,32 @@ func metadataLogicValidationError(code string, allowedImports map[string]bool) s
 		}
 	}
 	for _, forbidden := range []string{
-		"__", "while ", "for ", "open(", "eval(", "exec(", "compile(",
+		"__", "while ", "async for ", "open(", "eval(", "exec(", "compile(",
 		"getattr(", "setattr(", "globals(", "locals(", "breakpoint(",
 		"subprocess", "socket", "threading", "multiprocessing", "requests.",
 		"tools.camera.capture", "tools.model.predict", "pip ",
+		// Bounded aggregation over event-owned lists is allowed, but these
+		// build or iterate arbitrarily large sequences with no `while` and no
+		// enumerated iterator source: `for _ in [0]*10**9`, `for b in
+		// bytes(10**9)`, comprehensions over a synthesized range. Block the
+		// building blocks so the loop guard below cannot be sidestepped.
+		"**", "]*", "] *", "*[", "* [", "bytes(", "bytearray(",
 	} {
 		if strings.Contains(code, forbidden) {
 			return "unsupported operation: " + strings.TrimSpace(forbidden)
+		}
+	}
+	// A for loop over event-owned detections is finite and is required for
+	// aggregation workloads such as OCR. Workload-generating and potentially
+	// endless iterators remain forbidden even though they use valid Python
+	// syntax and do not contain `while`.
+	lowerCode := strings.ToLower(code)
+	for _, forbiddenLoop := range []string{
+		" in range(", " in iter(", " in itertools.count(",
+		" in itertools.cycle(", " in itertools.repeat(",
+	} {
+		if strings.Contains(lowerCode, forbiddenLoop) {
+			return "unsupported loop source: " + strings.TrimSpace(forbiddenLoop)
 		}
 	}
 	return ""

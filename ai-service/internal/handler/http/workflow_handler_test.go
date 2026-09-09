@@ -237,7 +237,7 @@ func TestValidateWorkflowGraph_DeepStreamAcceptsMultipleCameras(t *testing.T) {
 	}
 }
 
-func TestValidateWorkflowGraph_DeepStreamRequiresZonesAndTracking(t *testing.T) {
+func TestValidateWorkflowGraph_DeepStreamRequiresZonesButAllowsTrackingDisabled(t *testing.T) {
 	definition := []byte(`{
 		"schema_version": 1, "main_node_id": "main1", "runtime": {"backend": "deepstream"},
 		"nodes": [
@@ -256,7 +256,12 @@ func TestValidateWorkflowGraph_DeepStreamRequiresZonesAndTracking(t *testing.T) 
 		codes[validationError.Code] = true
 	}
 	if !codes["required"] {
-		t.Fatalf("expected required errors for zones and tracking, got: %#v", result.Errors)
+		t.Fatalf("expected required errors for missing zones/bindings, got: %#v", result.Errors)
+	}
+	for _, validationError := range result.Errors {
+		if validationError.Field == "data.config.track" {
+			t.Fatalf("tracking-disabled detection must not be rejected: %#v", result.Errors)
+		}
 	}
 }
 
@@ -269,7 +274,12 @@ func TestValidateWorkflowGraph_DeepStreamAcceptsDetectToPoseCascade(t *testing.T
 			{"id":"detector","type":"model","data":{"tool_key":"pallet-detector","config":{"stage":"primary","task":"detect","track":true}}},
 			{"id":"pose","type":"model","data":{"tool_key":"person-pose","config":{"stage":"secondary","task":"pose","operate_on":"full_frame","trigger_model":"pallet-detector","trigger_classes":["stacked_pallet"]}}},
 			{"id":"event1","type":"event","data":{"tool_key":"event-1","config":{"event_type":"safety.manual_pallet_move","schema_version":1,"output_schema":{"type":"object","properties":{}},"persistence_mode":"full_payload","retention_days":30}}}
-		],"edges":[]}`)
+		],"edges":[
+			{"id":"e1","source":"cam1","target":"main1","type":"tool_binding"},
+			{"id":"e2","source":"detector","target":"main1","type":"tool_binding"},
+			{"id":"e3","source":"pose","target":"main1","type":"tool_binding"},
+			{"id":"e4","source":"event1","target":"main1","type":"tool_binding"}
+		]}`)
 	result := validateWorkflowGraph(definition)
 	if !result.Valid {
 		encoded, _ := json.Marshal(result.Errors)

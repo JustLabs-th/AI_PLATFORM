@@ -142,6 +142,7 @@ func compileDeepStreamManifest(definitionJSON []byte, deployment DeploymentDTO, 
 	var primary DeepStreamInference
 	primaryCount := 0
 	primaryMinTrackFrames := 3
+	primaryTracking := false
 	for _, modelNode := range modelNodes {
 		modelData, modelCfg := nodeDataConfig(modelNode)
 		toolKey := nodeToolKey(modelData)
@@ -160,9 +161,7 @@ func compileDeepStreamManifest(definitionJSON []byte, deployment DeploymentDTO, 
 		if stage == "primary" {
 			primaryCount++
 			primaryMinTrackFrames = maxInt(3, intValue(modelCfg["min_track_frames"], 3))
-			if !boolValue(modelCfg["track"]) {
-				return DeepStreamManifest{}, fmt.Errorf("DeepStream primary model %q requires tracking enabled", toolKey)
-			}
+			primaryTracking = boolValue(modelCfg["track"])
 		}
 		classNames := stringSliceValue(modelCfg["class_names"])
 		if task == "detect" && len(classNames) == 0 {
@@ -198,7 +197,7 @@ func compileDeepStreamManifest(definitionJSON []byte, deployment DeploymentDTO, 
 		Sources:       sources,
 		Inference:     primary,
 		Models:        models,
-		Tracker:       DeepStreamTracker{Enabled: true, MinTrackFrames: primaryMinTrackFrames, StaleTrackFrames: 90},
+		Tracker:       DeepStreamTracker{Enabled: primaryTracking, MinTrackFrames: primaryMinTrackFrames, StaleTrackFrames: 90},
 		Event:         DeepStreamEvent{NodeID: stringValue(eventNode["id"]), ToolKey: nodeToolKey(eventData), EventType: eventType, SchemaVersion: intValue(eventCfg["schema_version"], 1), PersistenceMode: persistence, Classes: append([]string(nil), primary.ClassNames...)},
 		WebRTC:        DeepStreamWebRTC{Enabled: true, Codec: "h264", Width: 1280, Height: 720, FPS: 15, BitrateKbps: 2000},
 	}, nil

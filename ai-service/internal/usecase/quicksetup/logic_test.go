@@ -87,6 +87,8 @@ func TestValidateMetadataLogicRejectsUnsafeCode(t *testing.T) {
 		"import os\n\ndef main(event):\n    return None",
 		"def main(event):\n    return open('/etc/passwd').read()",
 		"def main(event):\n    while True:\n        pass",
+		"def main(event):\n    for index in range(1000000000):\n        pass",
+		"import itertools\n\ndef main(event):\n    for item in itertools.cycle(event.models):\n        pass",
 		"def main(event):\n    tools.model.predict('model-1', event)",
 		"def helper(event):\n    return None\n\ndef main(event):\n    return helper(event)",
 	}
@@ -94,6 +96,26 @@ func TestValidateMetadataLogicRejectsUnsafeCode(t *testing.T) {
 		if validateMetadataLogic(code) {
 			t.Fatalf("accepted unsafe code:\n%s", code)
 		}
+	}
+}
+
+func TestValidateMetadataLogicAllowsBoundedDetectionLoop(t *testing.T) {
+	code := `def main(event):
+    detections = event.models["ocr-model"]["objects"]
+    characters = []
+    for detection in detections:
+        characters.append(detection["class_name"])
+    return EventLog(payload={"text": "".join(characters)})`
+	if reason := metadataLogicValidationError(code, allowedImportRoots(nil)); reason != "" {
+		t.Fatalf("bounded event detection loop rejected: %s", reason)
+	}
+}
+
+func TestValidateMetadataLogicRejectsLegacyDetectionsField(t *testing.T) {
+	code := `def main(event):
+    return EventLog(payload={"items": event.models["model-1"]["detections"]})`
+	if reason := metadataLogicValidationError(code, allowedImportRoots(nil)); !strings.Contains(reason, "objects") {
+		t.Fatalf("expected canonical objects-field error, got %q", reason)
 	}
 }
 

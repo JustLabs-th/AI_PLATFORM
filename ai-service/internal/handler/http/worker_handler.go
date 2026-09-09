@@ -11,6 +11,7 @@ import (
 	"ai-service/pkg/storage"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -506,6 +507,21 @@ func (h *WorkerHandler) completeJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Verification / inference-only training jobs run through the same
+	// completion endpoint but never produce a project ModelVersion and carry
+	// no detect class metadata. Treat them like predict: record the result and
+	// stop. Routing them into the detect-metadata gate below force-failed every
+	// successful run and discarded its artifacts.
+	if job.JobType == "train_verify" || job.JobType == "infer_test" {
+		if err := h.modelUC.CompleteJobOnly(ctx, jobID, metricsBytes, metricsBytes); err != nil {
+			http.Error(w, `{"error":"complete failed"}`, http.StatusInternalServerError)
+			return
+		}
+		h.hub.Publish(jobID, hub.Event{Type: "complete", Status: "completed", Progress: 100})
+		writeJSON(w, map[string]string{"ok": "1"})
+		return
+	}
+
 	if job.JobType == "predict_video" {
 		// Find annotated .mp4 artifact and expose its public URL in the result.
 		var mp4Key string
@@ -536,14 +552,28 @@ func (h *WorkerHandler) completeJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	outputMetadata := []byte(`{}`)
+	if value, ok := body.ResultJSON["output_metadata"]; ok {
+		outputMetadata, _ = json.Marshal(value)
+	}
+	if err := validateModelOutputMetadata("detect", outputMetadata, true); err != nil {
+		errMsg := "training result is missing valid class metadata: " + err.Error()
+		_ = h.modelUC.FailJob(ctx, jobID, errMsg)
+		h.hub.Publish(jobID, hub.Event{Type: "error", Status: "failed", Message: errMsg})
+		http.Error(w, fmt.Sprintf(`{"error":%q}`, errMsg), http.StatusUnprocessableEntity)
+		return
+	}
+
 	if err := h.modelUC.CompleteJobWithVersion(ctx, modeluc.CompleteJobParams{
-		JobID:      jobID,
-		ProjectID:  job.ProjectID,
-		StorageKey: ptKey,
-		OnnxKey:    onnxKey,
-		Bucket:     h.bucket,
-		Metrics:    metricsBytes,
-		Result:     metricsBytes,
+		JobID:          jobID,
+		ProjectID:      job.ProjectID,
+		StorageKey:     ptKey,
+		OnnxKey:        onnxKey,
+		Bucket:         h.bucket,
+		Metrics:        metricsBytes,
+		Result:         metricsBytes,
+		TaskType:       "detect",
+		OutputMetadata: outputMetadata,
 	}); err != nil {
 		http.Error(w, `{"error":"complete failed"}`, http.StatusInternalServerError)
 		return
@@ -733,6 +763,11 @@ func (h *WorkerHandler) importModel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"output_metadata must be valid JSON"}`, http.StatusBadRequest)
 		return
 	}
+	if err := validateModelOutputMetadata(taskType, outputMetadata, true); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		writeJSON(w, map[string]string{"error": err.Error()})
+		return
+	}
 
 	ctx := r.Context()
 
@@ -774,6 +809,52 @@ func (h *WorkerHandler) importModel(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, map[string]any{"data": mv})
+}
+
+// validateModelOutputMetadata checks a model's output_metadata blob.
+//
+// requirePresence=true is the strict form used when a worker reports a freshly
+// trained model: the task-appropriate metadata (detect class_names, pose
+// keypoint_count) MUST be present. requirePresence=false is the lenient form
+// used at deployment time, where a model version trained before this metadata
+// existed legitimately has an empty blob — that must not block deploying an
+// already-published workflow. Malformed JSON and empty/duplicate class names
+// are rejected in both modes.
+func validateModelOutputMetadata(taskType string, raw []byte, requirePresence bool) error {
+	var metadata struct {
+		ClassNames    []string `json:"class_names"`
+		KeypointCount int      `json:"keypoint_count"`
+	}
+	if len(raw) == 0 {
+		if requirePresence {
+			return errors.New("output_metadata is empty")
+		}
+		return nil
+	}
+	if err := json.Unmarshal(raw, &metadata); err != nil {
+		return errors.New("output_metadata must be valid JSON")
+	}
+	seen := map[string]bool{}
+	for i, name := range metadata.ClassNames {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return fmt.Errorf("class_names[%d] must not be empty", i)
+		}
+		if seen[name] {
+			return fmt.Errorf("class_names contains duplicate %q", name)
+		}
+		seen[name] = true
+	}
+	if !requirePresence {
+		return nil
+	}
+	if taskType == "detect" && len(metadata.ClassNames) == 0 {
+		return errors.New("detect models require output_metadata.class_names in model index order")
+	}
+	if taskType == "pose" && metadata.KeypointCount <= 0 {
+		return errors.New("pose models require output_metadata.keypoint_count")
+	}
+	return nil
 }
 
 // ── WebSocket job stream ───────────────────────────────────────────────────────

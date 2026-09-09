@@ -8,6 +8,8 @@ import type { ReactNode } from "react";
 import HourglassBottomIcon from '@mui/icons-material/HourglassBottom';
 import MapIcon from '@mui/icons-material/Map';
 import Inventory2OutlinedIcon from '@mui/icons-material/Inventory2Outlined';
+import MemoryOutlinedIcon from '@mui/icons-material/MemoryOutlined';
+import DnsOutlinedIcon from '@mui/icons-material/DnsOutlined';
 export interface NavSubItem {
   path: string;
   title: string;
@@ -54,12 +56,27 @@ export const pageRouterSafety: NavItem[] = [
     icon: <MapIcon sx={{ color: "#64748B" }} />,
     color: "#64748B",
     section: "administration",
-    access: "system_admin",
   },
   {
     path: "/index/manage-member",
     title: "Manage Member",
     icon: <PeopleIcon sx={{ color: "#64748B" }} />,
+    color: "#64748B",
+    section: "administration",
+    access: "system_admin",
+  },
+  {
+    path: "/index/admin/edge-registry",
+    title: "Edge Registry",
+    icon: <MemoryOutlinedIcon sx={{ color: "#64748B" }} />,
+    color: "#64748B",
+    section: "administration",
+    access: "system_admin",
+  },
+  {
+    path: "/index/admin/workers",
+    title: "Worker Monitor",
+    icon: <DnsOutlinedIcon sx={{ color: "#64748B" }} />,
     color: "#64748B",
     section: "administration",
     access: "system_admin",

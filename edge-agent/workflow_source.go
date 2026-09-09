@@ -278,9 +278,9 @@ func injectModelKeysIfUnset(definitionJSON []byte, modelPaths map[string]string)
 }
 
 // injectModelClassNames copies the immutable class contract stored with each
-// model artifact into the runtime definition. An author-supplied class_names
-// list wins, which keeps legacy artifacts usable while new artifacts remain
-// self-describing.
+// model artifact into the runtime definition. Artifact metadata is the only
+// source of truth: workflow-authored labels may be stale or in a different
+// index order and must never override the model contract.
 func injectModelClassNames(definitionJSON []byte, modelInfos map[string]*ModelDownloadInfo) ([]byte, error) {
 	if len(modelInfos) == 0 {
 		return definitionJSON, nil
@@ -298,9 +298,6 @@ func injectModelClassNames(definitionJSON []byte, modelInfos map[string]*ModelDo
 			continue
 		}
 		cfg, _ := data["config"].(map[string]any)
-		if len(stringSliceValue(cfg["class_names"])) > 0 {
-			continue
-		}
 		info := modelInfos[nodeToolKey(data)]
 		if info == nil || len(info.OutputMetadata) == 0 {
 			continue
@@ -317,10 +314,11 @@ func injectModelClassNames(definitionJSON []byte, modelInfos map[string]*ModelDo
 				items = append(items, name)
 			}
 		}
-		if len(items) > 0 {
-			cfg["class_names"] = items
-			changed = true
+		if len(items) == 0 {
+			continue
 		}
+		cfg["class_names"] = items
+		changed = true
 	}
 	if !changed {
 		return definitionJSON, nil

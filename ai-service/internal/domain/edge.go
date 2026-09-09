@@ -7,9 +7,11 @@ import (
 
 type Edge struct {
 	ID                string     `db:"id"                   json:"id"`
-	ProjectID         string     `db:"project_id"           json:"project_id"`
+	ProjectID         *string    `db:"project_id"           json:"project_id,omitempty"`
 	EdgeKey           string     `db:"edge_key"             json:"edge_key"`
 	Name              string     `db:"name"                 json:"name"`
+	EdgeModel         string     `db:"edge_model"           json:"edge_model"`
+	SerialNumber      *string    `db:"serial_number"        json:"serial_number,omitempty"`
 	APITokenHash      string     `db:"api_token_hash"       json:"-"`
 	DeviceType        string     `db:"device_type"          json:"device_type"` // computer_runtime | mobile
 	Platform          *string    `db:"platform"             json:"platform,omitempty"`
@@ -17,7 +19,10 @@ type Edge struct {
 	LastHeartbeatAt   *time.Time `db:"last_heartbeat_at"    json:"last_heartbeat_at,omitempty"`
 	LastHeartbeatIP   *string    `db:"last_heartbeat_ip"    json:"last_heartbeat_ip,omitempty"`
 	LastHeartbeatMeta *[]byte    `db:"last_heartbeat_meta"  json:"last_heartbeat_meta,omitempty"`
-	Status            string     `db:"status"               json:"status"` // online | offline
+	Status            string     `db:"status"               json:"status"`        // online | offline
+	AccessStatus      string     `db:"access_status"        json:"access_status"` // active | disabled
+	AssignedBy        *string    `db:"assigned_by"           json:"assigned_by,omitempty"`
+	AssignedAt        *time.Time `db:"assigned_at"           json:"assigned_at,omitempty"`
 	CreatedAt         time.Time  `db:"created_at"           json:"created_at"`
 	UpdatedAt         time.Time  `db:"updated_at"           json:"updated_at"`
 	DeletedAt         *time.Time `db:"deleted_at"           json:"-"`
@@ -48,9 +53,18 @@ type EdgeWithCameras struct {
 	ProjectKey  string   `json:"project_key"`
 }
 
+func (e Edge) AssignedProjectID() string {
+	if e.ProjectID == nil {
+		return ""
+	}
+	return *e.ProjectID
+}
+
 const (
-	EdgeStatusOnline  = "online"
-	EdgeStatusOffline = "offline"
+	EdgeStatusOnline   = "online"
+	EdgeStatusOffline  = "offline"
+	EdgeAccessActive   = "active"
+	EdgeAccessDisabled = "disabled"
 
 	DeviceTypeComputerRuntime = "computer_runtime"
 	DeviceTypeMobile          = "mobile"

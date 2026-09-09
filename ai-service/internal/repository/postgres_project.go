@@ -119,8 +119,26 @@ func (r *postgresProjectRepo) GetMember(ctx context.Context, projectID, userID s
 func (r *postgresProjectRepo) ListMembers(ctx context.Context, projectID string) ([]domain.ProjectMember, error) {
 	rows := []domain.ProjectMember{}
 	err := r.db.SelectContext(ctx, &rows,
-		`SELECT * FROM project_members WHERE project_id=$1 ORDER BY created_at ASC`, projectID)
+		`SELECT pm.*, u.employee_id, u.name AS user_name
+		 FROM project_members pm
+		 JOIN users u ON u.id = pm.user_id
+		 WHERE pm.project_id=$1
+		 ORDER BY CASE pm.role WHEN 'owner' THEN 0 ELSE 1 END, pm.created_at ASC`, projectID)
 	return rows, err
+}
+
+func (r *postgresProjectRepo) CountOwners(ctx context.Context, projectID string) (int, error) {
+	var n int
+	err := r.db.GetContext(ctx, &n,
+		`SELECT COUNT(*) FROM project_members WHERE project_id=$1 AND role='owner'`, projectID)
+	return n, err
+}
+
+func (r *postgresProjectRepo) GetUserIDByEmployeeID(ctx context.Context, employeeID string) (string, error) {
+	var userID string
+	err := r.db.GetContext(ctx, &userID,
+		`SELECT id FROM users WHERE employee_id=$1 AND is_active=true`, employeeID)
+	return userID, err
 }
 
 func (r *postgresProjectRepo) UpdateMemberRole(ctx context.Context, projectID, userID, role string) error {

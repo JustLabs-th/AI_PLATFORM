@@ -94,7 +94,7 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin, error }) => {
                 },
               }}
             >
-              TIANYAN
+              S-VIP
               <br />
               <Box
                 component="span"
@@ -122,7 +122,7 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin, error }) => {
                   },
                 }}
               >
-                Real-Time AI Vision Control
+                SRT Vision Intelligence Platform
               </Box>
             </Typography>
             <Typography variant="body1" sx={{ color: "rgba(255,255,255,0.45)", maxWidth: 1000, lineHeight: 1.8, mb: 6 }}>
@@ -193,7 +193,10 @@ const LoginView: React.FC<LoginViewProps> = ({ onLogin, error }) => {
                     filter: "drop-shadow(0 4px 12px rgba(37,99,235,.4))",
                   },
                 }}>
-                TIANYAN
+                S-VIP
+              </Typography>
+              <Typography variant="caption" sx={{ display: "block", color: "rgba(255,255,255,0.48)", mb: 2, letterSpacing: "0.08em" }}>
+                SRT Vision Intelligence Platform · by piepie
               </Typography>
 
               <form onSubmit={handleSubmit}>

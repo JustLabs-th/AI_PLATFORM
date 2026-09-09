@@ -1,11 +1,38 @@
 #include <nvdsinfer_custom_impl.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <vector>
 
 namespace {
+
+std::atomic<unsigned long long> parser_calls{0};
+
+void log_parser_sample(const NvDsInferLayerInfo& layer, int rows, int columns,
+                       float max_confidence, std::size_t parsed_objects) {
+  const auto call = parser_calls.fetch_add(1, std::memory_order_relaxed) + 1;
+  // Keep this diagnostic cheap enough for production while still making parser
+  // regressions visible in journalctl. The first sample confirms the deployed
+  // engine contract; periodic samples distinguish "model returned nothing"
+  // from "the parser was never called" without logging every frame.
+  if (call != 1 && call % 300 != 0) return;
+  std::fprintf(stderr,
+               "[yolo-parser] call=%llu dims=%dx%d dtype=%d max_conf=%.5f objects=%zu\n",
+               call, rows, columns, static_cast<int>(layer.dataType), max_confidence,
+               parsed_objects);
+  if (call == 1 && columns == 6 && layer.buffer) {
+    const auto* output = static_cast<const float*>(layer.buffer);
+    for (int row = 0; row < std::min(rows, 5); ++row) {
+      const float* value = output + row * 6;
+      std::fprintf(stderr,
+                   "[yolo-parser] row=%d values=%.5f,%.5f,%.5f,%.5f,%.5f,%.5f\n",
+                   row, value[0], value[1], value[2], value[3], value[4], value[5]);
+    }
+  }
+}
 
 float value_at(const float* data, bool features_first, int feature, int candidate,
                int feature_count, int candidate_count) {
@@ -36,11 +63,13 @@ extern "C" bool NvDsInferParseYolo(
   // the raw YOLO tensor handled below.
   if (!features_first && b == 6) {
     const auto* output = static_cast<const float*>(layer.buffer);
+    float max_confidence = 0.0F;
     for (int candidate = 0; candidate < a; ++candidate) {
       const float* row = output + candidate * 6;
       const int class_id = static_cast<int>(std::lround(row[5]));
       if (class_id < 0 || class_id >= static_cast<int>(parameters.numClassesConfigured)) continue;
       const float score = row[4];
+      if (std::isfinite(score)) max_confidence = std::max(max_confidence, score);
       if (score < parameters.perClassPreclusterThreshold[class_id]) continue;
       const float left = std::clamp(row[0], 0.0F, static_cast<float>(network.width));
       const float top = std::clamp(row[1], 0.0F, static_cast<float>(network.height));
@@ -56,11 +85,13 @@ extern "C" bool NvDsInferParseYolo(
       object.detectionConfidence = score;
       objects.push_back(object);
     }
+    log_parser_sample(layer, a, b, max_confidence, objects.size());
     return true;
   }
   if (feature_count < expected_features || feature_count > 512 || candidate_count <= 0) return false;
 
   const auto* output = static_cast<const float*>(layer.buffer);
+  float max_confidence = 0.0F;
   for (int candidate = 0; candidate < candidate_count; ++candidate) {
     int best_class = -1;
     float best_score = 0.0F;
@@ -72,6 +103,7 @@ extern "C" bool NvDsInferParseYolo(
         best_class = static_cast<int>(class_id);
       }
     }
+    if (std::isfinite(best_score)) max_confidence = std::max(max_confidence, best_score);
     if (best_class < 0 || best_score < parameters.perClassPreclusterThreshold[best_class]) continue;
 
     const float center_x = value_at(output, features_first, 0, candidate, feature_count, candidate_count);
@@ -97,6 +129,7 @@ extern "C" bool NvDsInferParseYolo(
     object.detectionConfidence = best_score;
     objects.push_back(object);
   }
+  log_parser_sample(layer, a, b, max_confidence, objects.size());
   return true;
 }
 

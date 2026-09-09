@@ -12,8 +12,10 @@ import (
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
@@ -192,11 +194,37 @@ func (h *LivePreviewHandler) postBrowserSignal(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
+	if signal.Kind == domain.LiveSignalICE {
+		signal.Candidate = replaceMDNSHostCandidate(signal.Candidate, requestClientHost(r))
+	}
 	if err := h.uc.PushBrowserSignal(r.Context(), chi.URLParam(r, "id"), p.ID, signal); err != nil {
 		jsonError(w, "failed to relay signal", livePreviewErrStatus(err))
 		return
 	}
 	jsonOK(w, map[string]any{"data": map[string]bool{"accepted": true}})
+}
+
+// Chromium protects the browser's LAN address by publishing an mDNS name in
+// host ICE candidates. The Edge cannot resolve that browser-local name after
+// signaling has crossed ai-service, so replace only that address token with
+// the authenticated HTTP client's IP. Ports, priorities and candidate type
+// remain untouched. Non-host and already-routable candidates pass through.
+func replaceMDNSHostCandidate(candidate, clientHost string) string {
+	parts := strings.Fields(candidate)
+	if len(parts) < 8 || parts[6] != "typ" || parts[7] != "host" ||
+		!strings.HasSuffix(strings.ToLower(parts[4]), ".local") || net.ParseIP(clientHost) == nil {
+		return candidate
+	}
+	parts[4] = clientHost
+	return strings.Join(parts, " ")
+}
+
+func requestClientHost(r *http.Request) string {
+	host := strings.TrimSpace(clientIP(r))
+	if parsed, _, err := net.SplitHostPort(host); err == nil {
+		return parsed
+	}
+	return strings.Trim(host, "[]")
 }
 
 func (h *LivePreviewHandler) getEdgeSignals(w http.ResponseWriter, r *http.Request) {
@@ -243,7 +271,7 @@ func (h *LivePreviewHandler) createLiveSession(ctx context.Context, input *Creat
 		return nil, huma.Error404NotFound("camera not found")
 	}
 	edge, err := h.edgeUC.GetByID(ctx, camera.EdgeID)
-	if err != nil || edge.ProjectID != p.ID {
+	if err != nil || edge.AssignedProjectID() != p.ID {
 		return nil, huma.Error404NotFound("camera not found")
 	}
 	if err := h.projectUC.Authorize(ctx, p.ID, caller, domain.ProjectActionRead); err != nil {

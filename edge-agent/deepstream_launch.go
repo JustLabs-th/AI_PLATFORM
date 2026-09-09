@@ -16,15 +16,26 @@ type deepStreamLaunchPlan struct {
 	PythonSource string
 }
 
+// noPythonMainFallbackSource is the metadata logic used when a published
+// definition has no python_main node. It preserves the pre-Hybrid Runtime
+// direct-event behavior for real zone transitions (payload carries
+// "transition") but drops per-frame detector/pose metadata frames, which are
+// pushed to metadata logic only for aggregation: with nothing to consume them
+// each frame would spool as an Event that fails the published output schema,
+// ai-service rejects it 422, the Edge retries 422 as transient, and the spool
+// grows ~5 files/sec/camera without bound.
+const noPythonMainFallbackSource = "def main(event):\n" +
+	"    if isinstance(event, dict) and \"transition\" not in event:\n" +
+	"        return None\n" +
+	"    return {\"payload\": event}\n"
+
 // prepareDeepStreamLaunch creates every device-specific artifact before the
 // native runtime is started. RTSP URLs are process-only environment values;
 // neither the manifest nor its metadata contains camera credentials.
 func prepareDeepStreamLaunch(ctx context.Context, cfg *Config, deployment DeploymentDTO, definitionJSON []byte, modelPaths map[string]string, run ultralyticsEngineRunner) (deepStreamLaunchPlan, error) {
 	pythonSource, err := buildBootstrapScript(definitionJSON, deploymentEventContext(deployment))
 	if err != nil {
-		// Definitions published before Hybrid Runtime did not carry a
-		// python_main node. Preserve their previous direct-event behavior.
-		pythonSource = "def main(event):\n    return {\"payload\": event}\n"
+		pythonSource = noPythonMainFallbackSource
 	}
 	manifest, err := compileDeepStreamManifest(definitionJSON, deployment, modelPaths)
 	if err != nil {
@@ -55,17 +66,9 @@ func prepareDeepStreamLaunch(ctx context.Context, cfg *Config, deployment Deploy
 		}
 	}
 
-	cameraURLs := make(map[string]string, len(cfg.Cameras))
-	for _, camera := range cfg.Cameras {
-		cameraURLs[camera.Key] = camera.RtspURL
-	}
-	environment := make([]string, 0, len(manifest.Sources))
-	for _, source := range manifest.Sources {
-		rtspURL := cameraURLs[source.CameraKey]
-		if rtspURL == "" {
-			return deepStreamLaunchPlan{}, fmt.Errorf("camera_key %q is not configured on this Edge", source.CameraKey)
-		}
-		environment = append(environment, fmt.Sprintf("AI_CAMERA_RTSP_%d=%s", source.SourceID, rtspURL))
+	environment, err := deepStreamCameraEnvironment(cfg, manifest.Sources)
+	if err != nil {
+		return deepStreamLaunchPlan{}, err
 	}
 
 	workDir := filepath.Join(cfg.RuntimeDir, "deployments", deployment.ID)
@@ -81,4 +84,36 @@ func prepareDeepStreamLaunch(ctx context.Context, cfg *Config, deployment Deploy
 		return deepStreamLaunchPlan{}, fmt.Errorf("write DeepStream manifest: %w", err)
 	}
 	return deepStreamLaunchPlan{Executable: cfg.DeepStreamBinary, ManifestPath: manifestPath, Environment: environment, Manifest: manifest, PythonSource: pythonSource}, nil
+}
+
+// deepStreamCameraEnvironment validates every source against the Edge's full
+// camera registry. RTSP credentials remain process-only environment values.
+// Native GigE sources need no URL: SINGLE_INGEST_V2 binds their saved MVS
+// identity/config directly when it constructs the shared ingest topology.
+func deepStreamCameraEnvironment(cfg *Config, sources []DeepStreamSource) ([]string, error) {
+	configured := make(map[string]CameraConfig, len(cfg.Cameras))
+	for _, camera := range cfg.Cameras {
+		configured[camera.Key] = camera
+	}
+	environment := make([]string, 0, len(sources))
+	for _, source := range sources {
+		camera, ok := configured[source.CameraKey]
+		if !ok {
+			return nil, fmt.Errorf("camera_key %q is not configured on this Edge", source.CameraKey)
+		}
+		if camera.sourceType() == "gige_mvs" {
+			if camera.GigE == nil {
+				return nil, fmt.Errorf("camera_key %q has incomplete GigE configuration", source.CameraKey)
+			}
+			if !cfg.SingleIngestV2 {
+				return nil, fmt.Errorf("camera_key %q requires SINGLE_INGEST_V2 for GigE", source.CameraKey)
+			}
+			continue
+		}
+		if camera.RtspURL == "" {
+			return nil, fmt.Errorf("camera_key %q has no RTSP URL", source.CameraKey)
+		}
+		environment = append(environment, fmt.Sprintf("AI_CAMERA_RTSP_%d=%s", source.SourceID, camera.RtspURL))
+	}
+	return environment, nil
 }

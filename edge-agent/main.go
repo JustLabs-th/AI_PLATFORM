@@ -9,7 +9,7 @@ import (
 	"syscall"
 )
 
-const version = "1.9.4"
+const version = "1.9.18"
 
 var gRuntimeManager *RuntimeManager
 var gPythonToolsDir string
@@ -31,7 +31,7 @@ func main() {
 			log.Printf("no token found — self-registering with server...")
 			token, err := client.Register(cfg)
 			if err != nil {
-				log.Printf("self-register failed: %v (will retry on next heartbeat or configure via web UI)", err)
+				log.Printf("self-register failed: %v — paste an admin-issued API token at http://localhost:%s to finish setup", err, cfg.WebPort)
 			} else {
 				cfg.APIToken = token
 				if err := saveToken(cfg.TokenFile, token); err != nil {
@@ -85,6 +85,9 @@ func main() {
 	gEvidenceManager = NewEvidenceManager(cfg, client)
 	go gEvidenceManager.Run(ctx)
 	go RunHeartbeatHealthCollector(ctx)
+	if cfg.DiskGuardianEnabled {
+		go RunDiskGuardian(ctx)
+	}
 
 	if gIngestManager != nil {
 		go gIngestManager.Run(ctx)

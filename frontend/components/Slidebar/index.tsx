@@ -325,10 +325,10 @@ const ResponsiveDrawer: React.FC<TemporaryDrawerProps> = ({
                 }}
               >
                 <Box component="span" sx={{ color: textColor }}>
-                  TIAN
+                  S-
                 </Box>{" "}
                 <Box component="span" sx={{ color: accent, fontWeight: 800 }}>
-                  YAN
+                  VIP
                 </Box>
               </Typography>
             </Box>
