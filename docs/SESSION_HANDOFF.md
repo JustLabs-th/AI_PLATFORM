@@ -47,14 +47,14 @@ stability are not yet settled.
   and project-page 200 responses plus signed 200 and anonymous 403 object checks.
 - SEC-04 is implemented in source: `/v1/auth/` has bounded per-IP throttling, login has normalized
   per-employee throttling and persistent progressive lockout, and setup/create/reset enforce a
-  12-character minimum in the use case. Migration 034 and the new AI Service image are not deployed.
+  12-character minimum in the use case. Migration 034 is deployed; the new AI Service image is not.
 - SEC-05 is implemented in source: job/deployment WebSockets obtain a random 30-second, path-bound,
   single-use ticket through authenticated `POST /v1/auth/stream-ticket`; query-string JWT support is removed.
 
 ## Recommended Next Task
 
-Proceed to `SEC-06`, then `SEC-07` and `SEC-10`. Apply migration 034 before deploying the
-SEC-04 AI Service image. AI Service and Worker are already deployed with the Critical fixes; do not repeat
+Proceed to `SEC-06`, then `SEC-07` and `SEC-10`. Migration 034 is already applied, so deploy the
+compatible SEC-04/SEC-05 AI Service before its frontend when rollout is requested. AI Service and Worker are already deployed with the Critical fixes; do not repeat
 their rollout unless a new image or rollback is required. The next release still needs version
 reconciliation and the separate GigE hardware soak.
 

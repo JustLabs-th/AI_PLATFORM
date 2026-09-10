@@ -41,8 +41,8 @@ under Known Issues is resolved.
   downloads return 200 from both platform and Edge paths. Microsoft Edge also reaches the object
   origin with certificate validation and receives MinIO `AccessDenied` anonymously.
   SEC-04 and SEC-05 are now source-remediated with bounded auth throttling, persistent progressive login
-  lockout, and a use-case-level 12-character password minimum; migration 034 and the new AI Service
-  image are not deployed yet. Browser WebSockets use 30-second, path-bound, single-use tickets, so
+  lockout, and a use-case-level 12-character password minimum; migration 034 is deployed while the
+  new AI Service image is not deployed yet. Browser WebSockets use 30-second, path-bound, single-use tickets, so
   access JWTs no longer travel in stream query strings. Other High, Medium, and Low findings remain mostly unimplemented.
 
 ## Known Issues
@@ -109,6 +109,8 @@ addresses, and browser token storage.
 
 - Replaced WebSocket query-string JWTs with authenticated, random 30-second tickets that are bound
   to one stream path and consumed once; job and deployment clients fetch a new ticket per connect.
+- Applied migration 034 transactionally to production after a custom-format logical backup and
+  verified its restore catalog, users columns/default, constraint/index, and API health.
 - Added per-IP and per-employee auth throttling, persistent progressive login lockout, and a
   12-character password minimum for SEC-04. Also corrected the existing password reset persistence
   path so the accepted password hash is written. This source change awaits migration 034 and an

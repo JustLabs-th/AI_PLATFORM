@@ -3436,7 +3436,8 @@ duration; stable error code; redacted error message; core resource metrics.
   failed passwords, and a 12-character minimum enforced by both Huma schemas and the auth use case.
   Successful login clears the failure state. Migration 034 adds the lockout fields and index. The
   existing reset-password repository path now persists the new hash. Source validation passes; the
-  migration and AI Service image are not deployed. Next audit item: SEC-06.
+  migration is deployed after a verified logical backup; the AI Service image is not deployed.
+  Next audit item: SEC-06.
 - **Critical QC source remediation (Phase 11; SEC-01, SEC-02, SEC-03 plus HARD-06 dependency).**
   AI Service now fails before external connections when JWT, service, database, or S3 secrets are
   absent, placeholders, or (for JWT) shorter than 32 bytes; the destructive Event purge command no
