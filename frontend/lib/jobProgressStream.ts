@@ -1,6 +1,6 @@
 "use client";
 
-import { AI_API_BASE, getAccessToken } from "@/lib/aiAuth";
+import { AI_API_BASE, getStreamTicket } from "@/lib/aiAuth";
 
 export type JobProgressEvent =
   | { type: "progress"; progress: number; message: string; metrics?: Record<string, unknown> }
@@ -15,10 +15,11 @@ export function subscribeToJobProgress(
   let socket: WebSocket | null = null;
   let cancelled = false;
 
-  void getAccessToken().then((token) => {
-    if (cancelled || !token) return;
+  const path = `/v1/jobs/${encodeURIComponent(jobId)}/stream`;
+  void getStreamTicket(path).then((ticket) => {
+    if (cancelled || !ticket) return;
     const base = AI_API_BASE.replace(/^https:/, "wss:").replace(/^http:/, "ws:");
-    const url = `${base}/v1/jobs/${encodeURIComponent(jobId)}/stream?token=${encodeURIComponent(token)}`;
+    const url = `${base}${path}?ticket=${encodeURIComponent(ticket)}`;
     socket = new WebSocket(url);
     socket.onopen = () => onConnectionChange?.(true);
     socket.onmessage = (message) => {

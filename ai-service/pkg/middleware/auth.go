@@ -38,7 +38,7 @@ var workerPaths = []string{
 var workerJobSuffixes = []string{"/progress", "/artifacts", "/complete"}
 
 // Auth validates the Bearer token and stores claims in context.
-func Auth(jwtManager *jwt.Manager) func(http.Handler) http.Handler {
+func Auth(jwtManager *jwt.Manager, streamTickets *StreamTicketManager) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Skip JWT for explicitly excluded path prefixes.
@@ -58,22 +58,23 @@ func Auth(jwtManager *jwt.Manager) func(http.Handler) http.Handler {
 				}
 			}
 
-			// WebSocket stream (/v1/jobs/{id}/stream) passes JWT via ?token= query param.
-			var tokenStr string
-			if strings.HasSuffix(r.URL.Path, "/stream") {
-				tokenStr = r.URL.Query().Get("token")
+			if streamTickets != nil && isBrowserStreamPath(r.URL.Path) {
+				claims, ok := streamTickets.Consume(r.URL.Query().Get("ticket"), r.URL.Path)
+				if ok {
+					ctx := context.WithValue(r.Context(), ClaimsKey, claims)
+					next.ServeHTTP(w, r.WithContext(ctx))
+					return
+				}
 			}
 
-			// For all other routes, expect Authorization: Bearer <jwt> or auth_token cookie.
-			if tokenStr == "" {
-				authHeader := r.Header.Get("Authorization")
-				if authHeader != "" && strings.HasPrefix(authHeader, "Bearer ") {
-					tokenStr = strings.TrimPrefix(authHeader, "Bearer ")
-				} else {
-					cookie, err := r.Cookie("auth_token")
-					if err == nil {
-						tokenStr = cookie.Value
-					}
+			var tokenStr string
+			authHeader := r.Header.Get("Authorization")
+			if authHeader != "" && strings.HasPrefix(authHeader, "Bearer ") {
+				tokenStr = strings.TrimPrefix(authHeader, "Bearer ")
+			} else {
+				cookie, err := r.Cookie("auth_token")
+				if err == nil {
+					tokenStr = cookie.Value
 				}
 			}
 

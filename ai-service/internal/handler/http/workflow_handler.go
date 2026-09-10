@@ -1146,8 +1146,8 @@ func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.
 
 	// ── Browser-facing deployment status stream (raw chi: WebSocket upgrade) ────
 	// Auth: the global Auth middleware already validates the JWT for any path
-	// ending in "/stream" via ?token= (see pkg/middleware/auth.go), the same
-	// mechanism /v1/jobs/{id}/stream relies on — no separate token handling
+	// ending in "/stream" via a single-use ticket (see pkg/middleware/auth.go),
+	// the same mechanism /v1/jobs/{id}/stream relies on — no separate token handling
 	// needed here, just read claims from context like every other handler.
 	router.Get("/v1/deployments/{deployment_id}/stream", h.streamDeployment)
 
@@ -1899,10 +1899,8 @@ func (h *WorkflowHandler) edgeReportDeploymentStatus(w http.ResponseWriter, r *h
 
 // streamDeployment upgrades to WebSocket and streams hub.Events for a single
 // deployment's status and (if it shares a runtime install with other
-// deployments) that install's progress. Any path ending in "/stream" is
-// already exempted from requiring the standard header-based JWT by the
-// global Auth middleware, which instead validates ?token= itself and
-// populates the same claims context — so this reads claims exactly like
+// deployments) that install's progress. The global Auth middleware consumes
+// the path-bound stream ticket and populates the same claims context, so this reads claims exactly like
 // every huma-registered handler does, no separate token handling needed.
 func (h *WorkflowHandler) streamDeployment(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.ClaimsFrom(r.Context())

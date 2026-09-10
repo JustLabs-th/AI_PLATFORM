@@ -158,6 +158,16 @@ export async function getAccessToken(): Promise<string | null> {
   return token;
 }
 
+export async function getStreamTicket(path: string): Promise<string | null> {
+	const response = await aiFetch("/auth/stream-ticket", {
+		method: "POST",
+		body: { path },
+	});
+	if (!response.ok) return null;
+	const body = (await response.json()) as { ticket?: string };
+	return body.ticket || null;
+}
+
 // Counts consecutive "refreshed successfully, but the retried request was
 // STILL 401'd" events across all aiFetch() calls app-wide. A single one of
 // these can be a one-off blip (e.g. a just-issued token not yet fully

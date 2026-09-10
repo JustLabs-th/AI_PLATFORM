@@ -1,10 +1,13 @@
 package middleware
 
 import (
+	"ai-service/internal/domain"
 	"ai-service/pkg/jwt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
+	"time"
 )
 
 // Regression: /v1/pip/simple/ (the internal PEP 503 package index edge-agent's
@@ -20,7 +23,7 @@ func TestAuth_ExemptsPipSimpleIndexFromJWT(t *testing.T) {
 		called = true
 		w.WriteHeader(http.StatusOK)
 	})
-	handler := Auth(mgr)(next)
+	handler := Auth(mgr, nil)(next)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/pip/simple/somepkg/", nil)
 	rec := httptest.NewRecorder()
@@ -40,7 +43,7 @@ func TestAuth_StillRejectsUnauthenticatedAdminRoutes(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
 	})
-	handler := Auth(mgr)(next)
+	handler := Auth(mgr, nil)(next)
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/admin/python-packages/somepkg/files", nil)
 	rec := httptest.NewRecorder()
@@ -51,5 +54,22 @@ func TestAuth_StillRejectsUnauthenticatedAdminRoutes(t *testing.T) {
 	}
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rec.Code)
+	}
+}
+
+func TestAuth_RejectsAccessTokenInQueryString(t *testing.T) {
+	mgr := jwt.NewManager("test-secret")
+	token, err := mgr.GenerateAccessToken(domain.TokenClaims{UserID: "user-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := Auth(mgr, NewStreamTicketManager(30*time.Second))(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Fatal("query-string access token must not reach the handler")
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/v1/jobs/job-1/stream?token="+url.QueryEscape(token), nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("got status %d, want 401", rec.Code)
 	}
 }

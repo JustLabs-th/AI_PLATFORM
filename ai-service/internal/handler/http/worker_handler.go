@@ -163,8 +163,8 @@ func NewWorkerHandler(
 	router.Post("/internal/datasets/{datasetID}/images/upload", h.uploadImageInternal)
 
 	// GET /v1/jobs/{jobID}/stream — WebSocket endpoint; frontend subscribes to
-	// receive real-time progress events for a running job. Auth via ?token=<jwt>
-	// query param (browser WebSocket API does not support custom headers).
+	// receive real-time progress events for a running job. Auth uses a short-lived
+	// stream ticket because the browser WebSocket API does not support custom headers.
 	// Path starts with /v1/jobs/ so the global JWT middleware is bypassed;
 	// token is validated manually inside the handler.
 	router.Get("/v1/jobs/{jobID}/stream", h.streamJob)
@@ -867,21 +867,12 @@ func validateModelOutputMetadata(taskType string, raw []byte, requirePresence bo
 // ── WebSocket job stream ───────────────────────────────────────────────────────
 
 // streamJob upgrades to WebSocket and streams hub.Events for the given job ID.
-// Because this path starts with /v1/jobs/ (excluded from global JWT middleware),
-// the token must be supplied as ?token=<jwt> or Authorization: Bearer <jwt>.
+// Authentication is established by the global middleware from a short-lived,
+// single-use stream ticket before this handler runs.
 // Connecting to an already-complete job sends the terminal event immediately.
 func (h *WorkerHandler) streamJob(w http.ResponseWriter, r *http.Request) {
-	// Validate JWT manually (middleware skipped for /v1/jobs/ paths).
-	tokenStr := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if tokenStr == "" {
-		tokenStr = r.URL.Query().Get("token")
-	}
-	if tokenStr == "" {
+	if middleware.ClaimsFrom(r.Context()) == nil {
 		http.Error(w, `{"error":"missing token"}`, http.StatusUnauthorized)
-		return
-	}
-	if _, err := h.jwtMgr.ValidateAccessToken(tokenStr); err != nil {
-		http.Error(w, `{"error":"invalid token"}`, http.StatusUnauthorized)
 		return
 	}
 

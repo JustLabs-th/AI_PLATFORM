@@ -133,11 +133,18 @@ func main() {
 		JPEGQuality:    getEnvInt("LIVE_PREVIEW_JPEG_QUALITY", 5),
 	})
 
+	streamTickets := apimiddleware.NewStreamTicketManager(30 * time.Second)
+
 	// router
 	router := chi.NewMux()
 	router.Use(middleware.Logger)
 	router.Use(middleware.Recoverer)
 	router.Use(middleware.RequestID)
+	router.Use(apimiddleware.NewAuthRateLimiter(
+		getEnvInt("AUTH_RATE_LIMIT_PER_IP", 300),
+		getEnvInt("AUTH_RATE_LIMIT_PER_EMPLOYEE", 10),
+		time.Minute,
+	).Handler)
 	router.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			origin := r.Header.Get("Origin")
@@ -161,7 +168,7 @@ func main() {
 			next.ServeHTTP(w, r)
 		})
 	})
-	router.Use(apimiddleware.Auth(jwtManager))
+	router.Use(apimiddleware.Auth(jwtManager, streamTickets))
 
 	// Huma's built-in /docs page hardcodes apiDescriptionUrl="/openapi.yaml"
 	// (a root-absolute path). That's correct when the app is served at the
@@ -185,7 +192,7 @@ func main() {
 	deployStatusHub := hub.NewRetained(500)
 
 	// handlers
-	httphandler.NewAuthHandler(api, authUC)
+	httphandler.NewAuthHandler(api, authUC, streamTickets)
 	httphandler.NewDashboardHandler(api, projectUC, edgeUC)
 	httphandler.NewMediaHandler(api, router, mediaUC, projectUC, s3)
 	httphandler.NewModelHandler(api, modelUC, projectUC, mediaUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))

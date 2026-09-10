@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -17,6 +19,7 @@ var (
 	ErrUserNotFound       = errors.New("user not found")
 	ErrUserInactive       = errors.New("account is inactive")
 	ErrSetupDone          = errors.New("setup already completed")
+	ErrPasswordTooShort   = errors.New("password must be at least 12 characters")
 )
 
 var ErrDeptNotFound = errors.New("department not found")
@@ -64,11 +67,20 @@ func (uc *UseCase) Login(ctx context.Context, employeeID, password string) (*dom
 	if user == nil {
 		return nil, ErrInvalidCredentials
 	}
+	if user.LockedUntil != nil && user.LockedUntil.After(time.Now()) {
+		return nil, ErrInvalidCredentials
+	}
 	if !user.IsActive {
 		return nil, ErrUserInactive
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)); err != nil {
+		if recordErr := uc.repo.RecordLoginFailure(ctx, user.ID); recordErr != nil {
+			return nil, fmt.Errorf("record login failure: %w", recordErr)
+		}
 		return nil, ErrInvalidCredentials
+	}
+	if err := uc.repo.ResetLoginFailures(ctx, user.ID); err != nil {
+		return nil, fmt.Errorf("reset login failures: %w", err)
 	}
 	return uc.issueTokens(ctx, user)
 }
@@ -150,6 +162,9 @@ func (uc *UseCase) UpdateUser(ctx context.Context, id, name string, isAdmin bool
 }
 
 func (uc *UseCase) ResetPassword(ctx context.Context, id, newPassword string) error {
+	if err := validatePassword(newPassword); err != nil {
+		return err
+	}
 	user, err := uc.repo.GetUserByID(ctx, id)
 	if err != nil || user == nil {
 		return ErrUserNotFound
@@ -191,6 +206,9 @@ func (uc *UseCase) issueTokens(ctx context.Context, user *domain.User) (*domain.
 }
 
 func (uc *UseCase) createUser(ctx context.Context, employeeID, name, password string, isAdmin bool) (*domain.User, error) {
+	if err := validatePassword(password); err != nil {
+		return nil, err
+	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return nil, err
@@ -205,4 +223,11 @@ func (uc *UseCase) createUser(ctx context.Context, employeeID, name, password st
 		return nil, err
 	}
 	return u, nil
+}
+
+func validatePassword(password string) error {
+	if len([]rune(strings.TrimSpace(password))) < 12 {
+		return ErrPasswordTooShort
+	}
+	return nil
 }

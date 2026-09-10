@@ -58,14 +58,37 @@ func (r *postgresAuthRepo) CreateUser(ctx context.Context, u *domain.User) error
 
 func (r *postgresAuthRepo) UpdateUser(ctx context.Context, u *domain.User) error {
 	_, err := r.db.ExecContext(ctx,
-		`UPDATE users SET name=$1, is_system_admin=$2, updated_at=NOW() WHERE id=$3`,
-		u.Name, u.IsAdmin, u.ID)
+		`UPDATE users SET name=$1, is_system_admin=$2, password_hash=$3, updated_at=NOW() WHERE id=$4`,
+		u.Name, u.IsAdmin, u.PasswordHash, u.ID)
 	return err
 }
 
 func (r *postgresAuthRepo) DeactivateUser(ctx context.Context, id string) error {
 	_, err := r.db.ExecContext(ctx,
 		`UPDATE users SET is_active=FALSE, updated_at=NOW() WHERE id=$1`, id)
+	return err
+}
+
+func (r *postgresAuthRepo) RecordLoginFailure(ctx context.Context, userID string) error {
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE users
+		SET failed_login_attempts = failed_login_attempts + 1,
+			locked_until = CASE
+				WHEN failed_login_attempts + 1 >= 15 THEN NOW() + INTERVAL '15 minutes'
+				WHEN failed_login_attempts + 1 >= 10 THEN NOW() + INTERVAL '5 minutes'
+				WHEN failed_login_attempts + 1 >= 5 THEN NOW() + INTERVAL '1 minute'
+				ELSE locked_until
+			END,
+			updated_at = NOW()
+		WHERE id = $1`, userID)
+	return err
+}
+
+func (r *postgresAuthRepo) ResetLoginFailures(ctx context.Context, userID string) error {
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE users
+		SET failed_login_attempts = 0, locked_until = NULL, updated_at = NOW()
+		WHERE id = $1`, userID)
 	return err
 }
 

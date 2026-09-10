@@ -43,6 +43,8 @@ type AuthRepository interface {
 	CreateUser(ctx context.Context, u *domain.User) error
 	UpdateUser(ctx context.Context, u *domain.User) error
 	DeactivateUser(ctx context.Context, id string) error
+	RecordLoginFailure(ctx context.Context, userID string) error
+	ResetLoginFailures(ctx context.Context, userID string) error
 
 	SaveRefreshToken(ctx context.Context, userID, tokenHash string, ttlSeconds int) error
 	GetRefreshToken(ctx context.Context, tokenHash string) (userID string, err error)

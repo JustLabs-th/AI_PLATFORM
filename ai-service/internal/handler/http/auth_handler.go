@@ -11,11 +11,12 @@ import (
 )
 
 type AuthHandler struct {
-	uc *authuc.UseCase
+	uc            *authuc.UseCase
+	streamTickets *middleware.StreamTicketManager
 }
 
-func NewAuthHandler(api huma.API, uc *authuc.UseCase) {
-	h := &AuthHandler{uc: uc}
+func NewAuthHandler(api huma.API, uc *authuc.UseCase, streamTickets *middleware.StreamTicketManager) {
+	h := &AuthHandler{uc: uc, streamTickets: streamTickets}
 
 	huma.Register(api, huma.Operation{
 		OperationID: "login",
@@ -57,6 +58,15 @@ func NewAuthHandler(api huma.API, uc *authuc.UseCase) {
 		Summary:     "Create first system admin (one-time setup)",
 		Tags:        []string{"Auth"},
 	}, h.setup)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "create-stream-ticket",
+		Method:      http.MethodPost,
+		Path:        "/v1/auth/stream-ticket",
+		Summary:     "Create a short-lived, single-use WebSocket ticket",
+		Tags:        []string{"Auth"},
+		Middlewares: huma.Middlewares{requireAuth},
+	}, h.createStreamTicket)
 
 	// ── Departments ──────────────────────────────────────────────────────────
 
@@ -148,6 +158,34 @@ type AuthTokenOutput struct {
 	Body *domain.AuthToken
 }
 
+type StreamTicketInput struct {
+	Body struct {
+		Path string `json:"path"`
+	}
+}
+
+type StreamTicketOutput struct {
+	Body struct {
+		Ticket    string `json:"ticket"`
+		ExpiresIn int    `json:"expires_in"`
+	}
+}
+
+func (h *AuthHandler) createStreamTicket(ctx context.Context, input *StreamTicketInput) (*StreamTicketOutput, error) {
+	claims := middleware.ClaimsFrom(ctx)
+	ticket, err := h.streamTickets.Issue(claims, input.Body.Path)
+	if err != nil {
+		if err == middleware.ErrInvalidStreamPath {
+			return nil, huma.Error400BadRequest("invalid stream path")
+		}
+		return nil, huma.Error500InternalServerError("failed to create stream ticket")
+	}
+	out := &StreamTicketOutput{}
+	out.Body.Ticket = ticket
+	out.Body.ExpiresIn = 30
+	return out, nil
+}
+
 func (h *AuthHandler) login(ctx context.Context, input *LoginInput) (*AuthTokenOutput, error) {
 	token, err := h.uc.Login(ctx, input.Body.EmployeeID, input.Body.Password)
 	if err != nil {
@@ -203,7 +241,7 @@ type SetupInput struct {
 	Body struct {
 		EmployeeID string `json:"employee_id"`
 		Name       string `json:"name"`
-		Password   string `json:"password" minLength:"6"`
+		Password   string `json:"password" minLength:"12"`
 	}
 }
 
@@ -245,7 +283,7 @@ type CreateUserInput struct {
 	Body struct {
 		EmployeeID string `json:"employee_id"`
 		Name       string `json:"name"`
-		Password   string `json:"password" minLength:"6"`
+		Password   string `json:"password" minLength:"12"`
 		IsAdmin    bool   `json:"is_system_admin"`
 	}
 }
@@ -277,7 +315,7 @@ func (h *AuthHandler) updateUser(ctx context.Context, input *UpdateUserInput) (*
 type ResetPasswordInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		Password string `json:"password" minLength:"6"`
+		Password string `json:"password" minLength:"12"`
 	}
 }
 

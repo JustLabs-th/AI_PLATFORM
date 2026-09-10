@@ -1,6 +1,6 @@
 "use client";
 
-import { AI_API_BASE, getAccessToken } from "@/lib/aiAuth";
+import { AI_API_BASE, getStreamTicket } from "@/lib/aiAuth";
 
 export type DeploymentStatusEvent =
   | { type: "progress"; status: string; progress: number; message: string; timestamp?: string }
@@ -24,10 +24,11 @@ export function subscribeToDeploymentStatus(
   let retryAttempt = 0;
 
   const connect = async () => {
-    const token = await getAccessToken();
-    if (cancelled || !token) return;
+    const path = `/v1/deployments/${encodeURIComponent(deploymentId)}/stream`;
+    const ticket = await getStreamTicket(path);
+    if (cancelled || !ticket) return;
     const base = AI_API_BASE.replace(/^https:/, "wss:").replace(/^http:/, "ws:");
-    const url = `${base}/v1/deployments/${encodeURIComponent(deploymentId)}/stream?token=${encodeURIComponent(token)}`;
+    const url = `${base}${path}?ticket=${encodeURIComponent(ticket)}`;
     socket = new WebSocket(url);
     socket.onopen = () => {
       retryAttempt = 0;

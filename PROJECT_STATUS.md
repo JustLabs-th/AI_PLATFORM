@@ -40,7 +40,10 @@ under Known Issues is resolved.
   heartbeat succeeds with verified TLS, anonymous MinIO access returns 403, and signed package
   downloads return 200 from both platform and Edge paths. Microsoft Edge also reaches the object
   origin with certificate validation and receives MinIO `AccessDenied` anonymously.
-  High, Medium, and Low findings remain mostly unimplemented.
+  SEC-04 and SEC-05 are now source-remediated with bounded auth throttling, persistent progressive login
+  lockout, and a use-case-level 12-character password minimum; migration 034 and the new AI Service
+  image are not deployed yet. Browser WebSockets use 30-second, path-bound, single-use tickets, so
+  access JWTs no longer travel in stream query strings. Other High, Medium, and Low findings remain mostly unimplemented.
 
 ## Known Issues
 
@@ -84,8 +87,8 @@ under Known Issues is resolved.
 ### Security and technical debt
 
 The detailed evidence and remediation order are in `docs/qc-audit-2026-09-09.md`. SEC-01 through
-SEC-03 are fixed in source and operationally verified. Other open
-findings include auth route matching, login/rate-limit weaknesses, query-string tokens, permissive
+SEC-03 are fixed in source and operationally verified; SEC-04 and SEC-05 are fixed in source and await rollout.
+Other open findings include auth route matching, query-string tokens, permissive
 WebSocket origins, unbounded multipart buffering, transaction/race defects, hardcoded site
 addresses, and browser token storage.
 
@@ -104,6 +107,12 @@ addresses, and browser token storage.
 
 ## Recent Changes
 
+- Replaced WebSocket query-string JWTs with authenticated, random 30-second tickets that are bound
+  to one stream path and consumed once; job and deployment clients fetch a new ticket per connect.
+- Added per-IP and per-employee auth throttling, persistent progressive login lockout, and a
+  12-character password minimum for SEC-04. Also corrected the existing password reset persistence
+  path so the accepted password hash is written. This source change awaits migration 034 and an
+  AI Service rollout.
 - Synchronized `deploy/nginx.gateway.prod.conf` with the live gateway topology after the stale
   repository file caused an `/index.html` redirect cycle during the object-route rollout. The live
   frontend, API, curing, admin, holiday, and signed-object routes now coexist and pass smoke checks.

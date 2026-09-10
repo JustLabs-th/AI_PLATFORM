@@ -13,6 +13,8 @@ services:
       AI_DB_SSLMODE: "disable"
       JWT_SECRET: "${JWT_SECRET:?JWT_SECRET is required}"
       SERVICE_TOKEN: "${SERVICE_TOKEN:?SERVICE_TOKEN is required}"
+      AUTH_RATE_LIMIT_PER_IP: "${AUTH_RATE_LIMIT_PER_IP:-300}"
+      AUTH_RATE_LIMIT_PER_EMPLOYEE: "${AUTH_RATE_LIMIT_PER_EMPLOYEE:-10}"
       S3_ENDPOINT: "minio:9000"
       S3_PUBLIC_URL: "${S3_PUBLIC_URL:-http://localhost:9000}"
       S3_ACCESS_KEY: "${S3_ACCESS_KEY:-${MINIO_ACCESS_KEY:?S3_ACCESS_KEY is required}}"
