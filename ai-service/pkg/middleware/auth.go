@@ -33,10 +33,6 @@ var workerPaths = []string{
 	"/health",
 }
 
-// workerJobSuffixes are sub-paths under /v1/jobs/{id}/ that are
-// authenticated via SERVICE_TOKEN (not JWT) by the handler itself.
-var workerJobSuffixes = []string{"/progress", "/artifacts", "/complete"}
-
 // Auth validates the Bearer token and stores claims in context.
 func Auth(jwtManager *jwt.Manager, streamTickets *StreamTicketManager) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -49,13 +45,10 @@ func Auth(jwtManager *jwt.Manager, streamTickets *StreamTicketManager) func(http
 				}
 			}
 
-			// Skip JWT for worker-only job sub-routes (/progress, /artifacts, /complete).
-			// These are authenticated via SERVICE_TOKEN inside the handler.
-			for _, suffix := range workerJobSuffixes {
-				if strings.HasSuffix(r.URL.Path, suffix) {
-					next.ServeHTTP(w, r)
-					return
-				}
+			// These exact POST callbacks authenticate via SERVICE_TOKEN in the handler.
+			if isWorkerJobCallback(r) {
+				next.ServeHTTP(w, r)
+				return
 			}
 
 			if streamTickets != nil && isBrowserStreamPath(r.URL.Path) {
@@ -85,6 +78,22 @@ func Auth(jwtManager *jwt.Manager, streamTickets *StreamTicketManager) func(http
 			ctx := context.WithValue(r.Context(), ClaimsKey, claims)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
+	}
+}
+
+func isWorkerJobCallback(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) != 4 || parts[0] != "v1" || parts[1] != "jobs" || parts[2] == "" {
+		return false
+	}
+	switch parts[3] {
+	case "progress", "artifacts", "complete":
+		return true
+	default:
+		return false
 	}
 }
 

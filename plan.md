@@ -3427,6 +3427,9 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ### 2026-09-10
 
+- **High QC source remediation (Phase 11; SEC-07).** Replaced global URL-suffix JWT bypasses with
+  exact matching for registered `POST /v1/jobs/{jobID}/progress|artifacts|complete` callbacks.
+  Nested routes, wrong methods, and extra segments remain protected; tests pass. Rollout pending.
 - **High QC source remediation (Phase 11; SEC-06).** AI Service now parses one explicit
   `BROWSER_ALLOWED_ORIGINS` setting at startup and uses it for both HTTP CORS and job/deployment
   WebSocket upgrades. Unknown browser origins receive 403, service requests without Origin remain

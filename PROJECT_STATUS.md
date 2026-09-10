@@ -47,6 +47,8 @@ under Known Issues is resolved.
   access JWTs no longer travel in stream query strings. Other High, Medium, and Low findings remain mostly unimplemented.
   SEC-06 is deployed with one validated HTTP/WebSocket origin allowlist and no cookie JWT fallback;
   production AI Service runs immutable `1.10.11-origin-policy` and passed origin/service smoke tests.
+  SEC-07 is source-remediated with exact method/path matching for Worker job callback exclusions;
+  rollout is pending.
 
 ## Known Issues
 
@@ -91,8 +93,7 @@ under Known Issues is resolved.
 
 The detailed evidence and remediation order are in `docs/qc-audit-2026-09-09.md`. SEC-01 through
 SEC-05 are fixed and operationally deployed.
-Other open findings include auth route matching, unbounded multipart
-buffering, transaction/race defects, hardcoded site
+Other open findings include unbounded multipart buffering, transaction/race defects, hardcoded site
 addresses, and browser token storage.
 
 ## Current Decisions
@@ -110,6 +111,8 @@ addresses, and browser token storage.
 
 ## Recent Changes
 
+- Replaced global worker-callback suffix authentication bypasses with exact registered POST path
+  matching for SEC-07; regression tests cover nested, wrong-method, and extra-segment routes.
 - Deployed the shared, startup-validated browser origin allowlist for AI Service HTTP CORS and both
   WebSocket upgraders as `1.10.11-origin-policy`, and removed the dormant access-token cookie fallback.
 - Deployed migration 034, AI Service, then frontend for SEC-04/SEC-05 as immutable

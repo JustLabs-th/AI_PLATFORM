@@ -91,3 +91,32 @@ func TestAuth_RejectsAccessTokenCookie(t *testing.T) {
 		t.Fatalf("got status %d, want 401", rec.Code)
 	}
 }
+
+func TestAuth_ExemptsOnlyExactWorkerJobCallbacks(t *testing.T) {
+	mgr := jwt.NewManager("test-secret")
+	tests := []struct {
+		name   string
+		method string
+		path   string
+		want   int
+	}{
+		{name: "progress callback", method: http.MethodPost, path: "/v1/jobs/job-1/progress", want: http.StatusNoContent},
+		{name: "artifact callback", method: http.MethodPost, path: "/v1/jobs/job-1/artifacts", want: http.StatusNoContent},
+		{name: "complete callback", method: http.MethodPost, path: "/v1/jobs/job-1/complete", want: http.StatusNoContent},
+		{name: "nested user route", method: http.MethodPost, path: "/v1/projects/demo/jobs/job-1/progress", want: http.StatusUnauthorized},
+		{name: "wrong method", method: http.MethodGet, path: "/v1/jobs/job-1/progress", want: http.StatusUnauthorized},
+		{name: "extra segment", method: http.MethodPost, path: "/v1/jobs/job-1/progress/export", want: http.StatusUnauthorized},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := Auth(mgr, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, nil))
+			if rec.Code != tt.want {
+				t.Fatalf("got status %d, want %d", rec.Code, tt.want)
+			}
+		})
+	}
+}

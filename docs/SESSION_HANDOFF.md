@@ -55,10 +55,12 @@ stability are not yet settled.
   explicit `BROWSER_ALLOWED_ORIGINS` policy; unknown origins return 403 and cookie JWT auth is gone.
   Production runs immutable `1.10.11-origin-policy`; allowed/disallowed/no-Origin checks and
   Worker/Edge traffic pass.
+- SEC-07 is implemented and locally verified: only exact registered Worker job callback POST paths
+  bypass JWT for their handler-level service-token checks. The new AI Service image is not deployed.
 
 ## Recommended Next Task
 
-Proceed to `SEC-07` and `SEC-10`. SEC-04 through SEC-06 are already deployed; do not repeat
+Proceed to `SEC-10`, then deploy the compatible SEC-07/SEC-10 AI Service image. SEC-04 through SEC-06 are already deployed; do not repeat
 their rollout. AI Service and Worker are already deployed with the Critical fixes; do not repeat
 their rollout unless a new image or rollback is required. The next release still needs version
 reconciliation and the separate GigE hardware soak.
