@@ -40,9 +40,10 @@ under Known Issues is resolved.
   heartbeat succeeds with verified TLS, anonymous MinIO access returns 403, and signed package
   downloads return 200 from both platform and Edge paths. Microsoft Edge also reaches the object
   origin with certificate validation and receives MinIO `AccessDenied` anonymously.
-  SEC-04 and SEC-05 are now source-remediated with bounded auth throttling, persistent progressive login
-  lockout, and a use-case-level 12-character password minimum; migration 034 is deployed while the
-  new AI Service image is not deployed yet. Browser WebSockets use 30-second, path-bound, single-use tickets, so
+  SEC-04 and SEC-05 are now deployed with bounded auth throttling, persistent progressive login
+  lockout, and a use-case-level 12-character password minimum. Migration 034 and immutable AI
+  Service/frontend `1.10.10-auth-hardening` images are deployed provider-first. Browser WebSockets
+  use 30-second, path-bound, single-use tickets, so
   access JWTs no longer travel in stream query strings. Other High, Medium, and Low findings remain mostly unimplemented.
 
 ## Known Issues
@@ -87,9 +88,9 @@ under Known Issues is resolved.
 ### Security and technical debt
 
 The detailed evidence and remediation order are in `docs/qc-audit-2026-09-09.md`. SEC-01 through
-SEC-03 are fixed in source and operationally verified; SEC-04 and SEC-05 are fixed in source and await rollout.
-Other open findings include auth route matching, query-string tokens, permissive
-WebSocket origins, unbounded multipart buffering, transaction/race defects, hardcoded site
+SEC-05 are fixed and operationally deployed.
+Other open findings include auth route matching, permissive WebSocket origins, unbounded multipart
+buffering, transaction/race defects, hardcoded site
 addresses, and browser token storage.
 
 ## Current Decisions
@@ -107,6 +108,9 @@ addresses, and browser token storage.
 
 ## Recent Changes
 
+- Deployed migration 034, AI Service, then frontend for SEC-04/SEC-05 as immutable
+  `1.10.10-auth-hardening` images. Both containers are healthy; gateway root is 200 and missing-auth
+  ticket/stream requests return 401.
 - Replaced WebSocket query-string JWTs with authenticated, random 30-second tickets that are bound
   to one stream path and consumed once; job and deployment clients fetch a new ticket per connect.
 - Applied migration 034 transactionally to production after a custom-format logical backup and

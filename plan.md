@@ -3430,13 +3430,14 @@ duration; stable error code; redacted error message; core resource metrics.
 - **High QC source remediation (Phase 11; SEC-05).** Replaced access JWTs in WebSocket URLs with
   cryptographically random 30-second tickets issued through an authenticated endpoint, bound to a
   recognized job/deployment stream path, and consumed once. Both frontend clients acquire a new
-  ticket for every connection or reconnect. Backend tests and frontend typecheck pass; not deployed.
+  ticket for every connection or reconnect. Backend tests and frontend build pass; deployed
+  provider-first as immutable `1.10.10-auth-hardening` AI Service/frontend images.
 - **High QC source remediation (Phase 11; SEC-04).** Added bounded one-minute authentication
   throttles per remote IP and normalized employee ID, persistent progressive account lockout after
   failed passwords, and a 12-character minimum enforced by both Huma schemas and the auth use case.
   Successful login clears the failure state. Migration 034 adds the lockout fields and index. The
   existing reset-password repository path now persists the new hash. Source validation passes; the
-  migration is deployed after a verified logical backup; the AI Service image is not deployed.
+  migration is deployed after a verified logical backup; the compatible AI Service image is deployed.
   Next audit item: SEC-06.
 - **Critical QC source remediation (Phase 11; SEC-01, SEC-02, SEC-03 plus HARD-06 dependency).**
   AI Service now fails before external connections when JWT, service, database, or S3 secrets are
