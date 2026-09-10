@@ -41,6 +41,10 @@ stability are not yet settled.
   registration, and heartbeat pass; anonymous MinIO access returns 403; and a signed package fetch
   returns 200. The trusted HTTPS object gateway and database credential rotation are now complete;
   SEC-01 through SEC-03 are operationally closed.
+- The gateway config in the repository is now synchronized with production. A stale repo version
+  briefly caused root/frontend requests to loop through `/index.html`; production was rolled back,
+  rebuilt from the known-good config with only the signed-object route added, and verified with root
+  and project-page 200 responses plus signed 200 and anonymous 403 object checks.
 
 ## Recommended Next Task
 

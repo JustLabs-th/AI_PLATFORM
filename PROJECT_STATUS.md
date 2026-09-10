@@ -104,6 +104,9 @@ addresses, and browser token storage.
 
 ## Recent Changes
 
+- Synchronized `deploy/nginx.gateway.prod.conf` with the live gateway topology after the stale
+  repository file caused an `/index.html` redirect cycle during the object-route rollout. The live
+  frontend, API, curing, admin, holiday, and signed-object routes now coexist and pass smoke checks.
 - Deployed the Critical QC AI Service and Worker images in provider-before-consumer order, rotated
   JWT/service/S3 credentials, removed anonymous MinIO access, and provisioned the existing internal
   Root CA into the Worker container so verified TLS registration and heartbeat succeed.
