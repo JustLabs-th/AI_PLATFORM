@@ -10,6 +10,9 @@ from typing import Any, Callable, Optional
 
 import requests
 
+from worker.config import load_config
+from worker.dataset import _tls_verify
+
 log = logging.getLogger("infer_test_job")
 
 
@@ -20,6 +23,8 @@ def infer_test_job(
 ) -> dict[str, Any]:
     """Download a single image + model, run YOLO predict, return detections as resultJson."""
     from ultralytics import YOLO
+
+    cfg = load_config()
 
     image_url = payload.get("imageDownloadUrl")
     if not image_url:
@@ -41,10 +46,10 @@ def infer_test_job(
         image_path = os.path.join(tmpdir, f"image{image_ext}")
 
         report(10, "Downloading model weights")
-        _download_file(model_url, model_path)
+        _download_file(cfg, model_url, model_path)
 
         report(30, "Downloading test image")
-        _download_file(image_url, image_path)
+        _download_file(cfg, image_url, image_path)
 
         if stop_event.is_set():
             raise RuntimeError("worker_stop_requested")
@@ -119,10 +124,13 @@ def infer_test_job(
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-def _download_file(url: str, dest: str) -> None:
+def _download_file(cfg, url: str, dest: str) -> None:
     """Download a file from a presigned URL to a local path."""
-    resp = requests.get(url, stream=True, verify=False, timeout=300)
-    resp.raise_for_status()
-    with open(dest, "wb") as f:
-        for chunk in resp.iter_content(chunk_size=65536):
-            f.write(chunk)
+    try:
+        resp = requests.get(url, stream=True, verify=_tls_verify(cfg), timeout=300)
+        resp.raise_for_status()
+        with open(dest, "wb") as f:
+            for chunk in resp.iter_content(chunk_size=65536):
+                f.write(chunk)
+    except requests.RequestException:
+        raise RuntimeError("artifact download failed; check TLS trust and object access") from None

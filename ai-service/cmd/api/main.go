@@ -38,21 +38,24 @@ import (
 
 func main() {
 	_ = godotenv.Load()
+	if err := validateRequiredSecrets(); err != nil {
+		log.Fatal(err)
+	}
 	db := initDB()
 	defer db.Close()
 
-	jwtManager := jwt.NewManager(getEnv("JWT_SECRET", "change-me-in-production"))
+	jwtManager := jwt.NewManager(os.Getenv("JWT_SECRET"))
 
 	// S3 / MinIO — endpoint must be host:port without scheme.
 	// S3_PUBLIC_ENDPOINT overrides the host in presigned URLs so external
 	// clients (GPU worker) can reach MinIO without Docker DNS.
 	s3, err := storage.NewS3WithPublicEndpoint(
 		stripScheme(getEnv("S3_ENDPOINT", "minio:9000")),
-		getEnv("S3_ACCESS_KEY", "minioadmin"),
-		getEnv("S3_SECRET_KEY", "minioadmin"),
+		os.Getenv("S3_ACCESS_KEY"),
+		os.Getenv("S3_SECRET_KEY"),
 		getEnv("S3_BUCKET_NAME", "media-bucket"),
 		getEnv("S3_USE_SSL", "false") == "true",
-		stripScheme(getEnv("S3_PUBLIC_ENDPOINT", "")),
+		getEnv("S3_PUBLIC_URL", getEnv("S3_PUBLIC_ENDPOINT", "")),
 	)
 	if err != nil {
 		log.Fatalf("connect to minio: %v", err)
@@ -185,7 +188,7 @@ func main() {
 	httphandler.NewAuthHandler(api, authUC)
 	httphandler.NewDashboardHandler(api, projectUC, edgeUC)
 	httphandler.NewMediaHandler(api, router, mediaUC, projectUC, s3)
-	httphandler.NewModelHandler(api, modelUC, projectUC, mediaUC)
+	httphandler.NewModelHandler(api, modelUC, projectUC, mediaUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
 	workerH := httphandler.NewWorkerHandler(api, router, modelUC, mediaUC, projectUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"), jobHub, jwtManager)
 	workerH.RegisterImportRoute(router)
 	httphandler.NewEdgeHandler(router, edgeUC, modelUC, mediaUC, projectUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
@@ -243,7 +246,7 @@ func initDB() *sqlx.DB {
 		getEnv("AI_DB_HOST", "localhost"),
 		getEnv("AI_DB_PORT", "5432"),
 		getEnv("AI_DB_USER", "postgres"),
-		getEnv("AI_DB_PASSWORD", ""),
+		os.Getenv("AI_DB_PASSWORD"),
 		getEnv("AI_DB_NAME", "ai_db"),
 		getEnv("AI_DB_SSLMODE", "disable"),
 	)

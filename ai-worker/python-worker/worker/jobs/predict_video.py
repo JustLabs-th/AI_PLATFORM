@@ -9,6 +9,7 @@ from typing import Any, Callable, Optional
 import requests
 
 from worker.config import load_config
+from worker.dataset import _tls_verify
 
 log = logging.getLogger("predict_video_job")
 
@@ -52,10 +53,10 @@ def predict_video_job(
         output_path = os.path.join(tmpdir, "annotated.mp4")
 
         report(5, "Downloading model weights")
-        _download_file(model_url, model_path)
+        _download_file(cfg, model_url, model_path)
 
         report(10, "Downloading video")
-        _download_file(video_url, video_path)
+        _download_file(cfg, video_url, video_path)
 
         report(15, "Loading model")
         model = YOLO(model_path)
@@ -120,9 +121,12 @@ def predict_video_job(
         raise
 
 
-def _download_file(url: str, dest: str) -> None:
-    resp = requests.get(url, stream=True, timeout=600, verify=False)
-    resp.raise_for_status()
-    with open(dest, "wb") as f:
-        for chunk in resp.iter_content(chunk_size=65536):
-            f.write(chunk)
+def _download_file(cfg, url: str, dest: str) -> None:
+    try:
+        resp = requests.get(url, stream=True, timeout=600, verify=_tls_verify(cfg))
+        resp.raise_for_status()
+        with open(dest, "wb") as f:
+            for chunk in resp.iter_content(chunk_size=65536):
+                f.write(chunk)
+    except requests.RequestException:
+        raise RuntimeError("artifact download failed; check TLS trust and object access") from None

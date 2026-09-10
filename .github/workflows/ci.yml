@@ -122,6 +122,17 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m compileall -q ai-worker/python-worker
+      - name: Reject literal Worker TLS bypasses
+        run: |
+          python - <<'PY'
+          import ast, pathlib
+          for source in pathlib.Path('ai-worker/python-worker/worker').rglob('*.py'):
+              for node in ast.walk(ast.parse(source.read_text())):
+                  if isinstance(node, ast.Call):
+                      for arg in node.keywords:
+                          if arg.arg == 'verify' and isinstance(arg.value, ast.Constant):
+                              assert arg.value.value != False, f'TLS bypass: {source}:{node.lineno}'
+          PY
       - name: Build worker image
         run: docker build --build-arg APP_VERSION=${{ github.sha }} -t ai-worker:${{ github.sha }} ai-worker/python-worker
 

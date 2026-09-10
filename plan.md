@@ -1,6 +1,6 @@
 # TIANYAN Industrial Vision & Edge AI Platform — Plan & Status
 
-**Last updated:** 2026-09-08 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
+**Last updated:** 2026-09-09 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
 > **How to use this file**
 > - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
@@ -32,10 +32,19 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 | 11 | Production Hardening | 🟡 | AI Worker production baseline delivered and locally verified. Left: platform-wide rollback/DR, signing/SBOM, load/soak tests, SLOs and alerts. |
 | 12 | Advanced Capabilities | ⬜ | Backlog; gated behind production baseline. |
 | 13 | Events, Analytics & Dashboards | 🟡 | Contract + ingestion + Edge delivery (live-proven) + schema catalog/field-discovery + Event History screen + retention cleanup done. Left: analytics, dashboards. |
+| 14 | Frontend UI Migration (`frontend-v2`) | 🟡 | Replace MUI/Emotion with Tailwind CSS 4 + daisyUI in a fresh `frontend-v2/` Next.js 16 app; `frontend/` keeps serving production untouched until parity. Scaffold, theme tokens, `lib/aiAuth.ts` port, Login page (+ 3D vision-scan hero), authenticated shell (Navbar + collapsible/responsive Sidebar) done and build-verified. Left: real pages behind the 9 "soon"-badged nav items, backend-connected auth test, route guard, component/pattern library. |
 
 ---
 
 ## 2. Now (current focus)
+
+**2026-09-09 priority override — Critical QC remediation (Phase 11, In Progress).**
+The user requested SEC-01 (required startup secrets), SEC-02 (private object storage with
+compatible authorized downloads), then SEC-03 (Worker TLS verification). Address each ticket
+separately with regression validation; HARD-06 credential mapping is a dependency of private
+storage provisioning. Preserve API payload shapes, curated offline wheels, and existing camera
+ownership. Deployment, live credential rotation, and the pending GigE soak are not performed by
+this source-remediation task. Previous focus below is retained as historical context.
 
 **Phase 7 is complete and is now the architectural base for Phase 8.** The Edge owns one persistent
 Single-ingest/DeepStream process per device, decodes each camera once, and attaches isolated
@@ -463,6 +472,398 @@ discoverable retained fields; retention + authz have automated tests.
 
 ---
 
+### Phase 14 — Frontend UI Migration (`frontend-v2`) — 🟡
+**Goal:** replace the MUI/Emotion-based `frontend` with a Tailwind CSS 4 + daisyUI UI, addressing
+the 2026-08-26 UX/UI evaluation's findings (no centralized design tokens, MUI-default palette never
+actually chosen, low-contrast Login, scattered hard-coded styling) with a real design system
+instead of patching MUI in place.
+
+**Core decision (2026-09-09):** build in a **separate** Next.js app, `frontend-v2/`, rather than
+migrating `frontend/` in place. `frontend/` keeps serving production unchanged for the whole
+migration; `frontend-v2` is cut over only once it reaches feature and route parity. This trades
+temporary duplication (two frontends, two deploy targets) for zero regression risk to the
+production UI while ~86 components (75 of them importing MUI) are rebuilt.
+
+**Stack:** Next.js 16.3.4, React 19.2.8, TypeScript, Tailwind CSS 4, daisyUI 5, Manrope (UI) +
+JetBrains Mono (data/telemetry) via `next/font/google`. Same architecture rules as `frontend/CLAUDE.md`
+(pages → feature/hook → domain component → typed API client → `aiFetch`-equivalent; no Next.js
+internal API routes for AI-service operations; gateway boundary unchanged) — carried over verbatim
+until `frontend-v2/CLAUDE.md` is written.
+
+**Design tokens (`app/globals.css`):** two named daisyUI themes, `tianyan-dark` (default) and
+`tianyan-light`, toggled via `data-theme` on `<html>`. Palette is a "machine-vision" cyan
+(`primary`) reserved for interactive/brand elements, with amber carrying `warning`/`accent`
+semantics exclusively so the two never compete. Radii are tight (0.25–0.5rem selector/field,
+0.5rem box) — an operator console, not a rounded consumer SaaS look.
+
+**Done:**
+- `frontend-v2/` scaffolded (`create-next-app`, App Router, TypeScript, ESLint, Turbopack).
+- `daisyui`, `lucide-react`, `zustand` added.
+- `tianyan-dark`/`tianyan-light` theme tokens and font wiring in `app/globals.css` + `app/layout.tsx`.
+- Proof-of-concept home page using daisyUI components (`badge`, `btn`) on the new theme.
+- `lib/aiAuth.ts` ported from `frontend/lib/aiAuth.ts` (session storage, refresh-token rotation,
+  the dedupe-concurrent-refresh Web Locks logic, the consecutive-401 fatal-vs-blip heuristic in
+  `aiFetch`) — kept verbatim except the `upstreamPath` regex that rewrote
+  `/projects/:id/datasets/:id/images` to `/datasets/:id/images`, which was a compat shim for
+  `frontend`'s retired Next.js proxy era; `frontend-v2` has no such history and calls the correct
+  path directly. `.env.example` added with `NEXT_PUBLIC_AI_API_BASE_URL`.
+- **Login page** (`app/page.tsx` + `components/auth/LoginForm.tsx` + `hooks/useLogin.ts`): show/hide
+  password, proper `autoComplete`, error alert, and the dead `href="#"` Register link replaced with
+  "contact your system administrator" (frontend's original always linked nowhere — see
+  `UX_UI_EVALUATION.md`). Hero is `components/three/VisionScanScene.tsx`, a procedural Three.js
+  point-cloud icosahedron swept by a scan plane (no external 3D asset/Blender needed). Two real bugs
+  found and fixed while building it: `THREE.Clock` is deprecated in three@0.186 (→ `THREE.Timer`),
+  and an initial `gl_PointSize`/blending mistake made points merge into a blurry mass instead of a
+  legible field (fixed with a corrected size formula + additive blending + distance-based alpha).
+- **Authenticated shell**: `app/(app)/layout.tsx` — a full-width `Navbar` (`h-16`, fixed height) on
+  top, then a daisyUI drawer below it holding `Sidebar` + page content (permanent/sticky sidebar
+  from `lg` up, slide-in overlay below it, pure-CSS via a checkbox — no JS needed for mobile
+  open/close). The sidebar sits *below* the Navbar, not full-viewport-height beside it — daisyUI's
+  mobile overlay defaults to `position: fixed; top: 0`, so it's explicitly offset
+  (`top-16 h-[calc(100dvh-4rem)]`, reset to `lg:h-full` at `lg:` so the sidebar stretches to the
+  drawer's full height there instead of shrinking to its content — that offset must stay in sync
+  with Navbar's `h-16` if either changes. Getting this to actually reach full height also required
+  fixing the root height chain: `app/layout.tsx`'s `<body>` uses `min-h-screen` (viewport-relative,
+  definite) instead of `min-h-full`, and every layout down the chain carries `flex-1` — a chain of
+  `min-height: 100%` alone does not give descendants a definite height to resolve their own
+  `h-full` against, which is why the sidebar was silently stopping short of the page bottom before.
+  `components/layout/Navbar.tsx` (logo, name, theme toggle, user, logout) +
+  `components/layout/Sidebar.tsx` (3-section nav ported from `frontend`'s `router/index.tsx`
+  `pageRouterSafety` registry — `lib/navigation.ts` — with admin-only gating and a collapsible
+  icon-only desktop mode). `app/(app)/dashboard/page.tsx` is a placeholder proving the session
+  round-trip (login → redirect → read session → logout), not a real dashboard.
+  New hooks: `useTheme`, `useSidebarCollapsed`, `useStoredUser` — all `useSyncExternalStore`, not
+  `useState`+`useEffect`, for hydration-safe localStorage reads (see bugs below).
+- **Three real bugs found and fixed** while building the shell: (1) ESLint's
+  `react-hooks/set-state-in-effect` correctly flagged calling `setState` synchronously inside an
+  effect body to read `localStorage`/`matchMedia` — fixed by switching to `useSyncExternalStore`,
+  the React-sanctioned API for this exact case. (2) `useSyncExternalStore` then infinite-looped
+  because `getStoredUser()` (`lib/aiAuth.ts`) returns a new object from `JSON.parse` on every call —
+  a snapshot function must return a referentially stable value when the data hasn't changed;
+  `useStoredUser` now caches by the raw string. (3) A collapsed desktop sidebar state, being
+  persisted in `localStorage`, was leaking into the mobile drawer and hiding labels there too —
+  labels must be hidden with a `lg:hidden` *class*, never a `{!collapsed && ...}` JS conditional,
+  since JS has no notion of viewport width. All three verified visually (Playwright screenshots),
+  not just by a green build.
+- Verified: `npx tsc --noEmit` clean (after `next build` generates route types, per Next.js 16
+  typed-routes behavior — this is not an error), `npm run build` succeeds, `eslint` exit 0.
+  Not yet exercised against a live backend — Login's `useLogin` calls the real endpoints but no
+  environment with a running `ai-service` + real credentials has verified it end-to-end yet.
+- **Factory Mapping page shipped (2026-09-09)** — the first "soon"-badged nav item turned into a
+  real page, and a genuine user request (not scaffolding): `app/(app)/factory-mapping/page.tsx` +
+  `components/three/FactoryMapScene.tsx`, with click-to-place camera markers via raycasting. Marker
+  state lives in `hooks/useFactoryMapPoints.ts` (in-memory only — no backend endpoint exists yet to
+  persist camera survey points against a project/Edge). Deliberately simple, per the request: no
+  FOV cones, no drag-to-rotate, no save/load.
+  **Went through three real versions in one session; ended back where it started, improved.**
+  v1 rendered the user-supplied `SRT-Layout.pdf` (via `pypdfium2`) as a texture on a flat ground
+  plane — build-verified, but the user rejected it on sight ("แค่เอา pdf ไปวางให้เป็น 3d มันไม่ใช่ที่
+  ตั้งใจ" — laying the PDF flat isn't a real 3D representation).
+  v2, built after the user supplied a real aerial photo of the site as a reference, used
+  **Blender** (5.2 LTS, installed locally) to extrude a volumetric massing model — building
+  footprints hand-traced from the CAD floor plan, roof materials styled after the aerial photo
+  (alternating purple solar-panel strips and plain grey metal roof on the long hall cluster, a
+  taller distinct block for the admin building) — exported to `public/factory-map/srt-factory.glb`
+  and loaded via `GLTFLoader`. A same-day follow-up then asked for the massing to match the *real*
+  layout more precisely rather than hand-traced boxes, with an explicit fallback: revert to the flat
+  PDF if that isn't achievable. **Investigated and reverted:** built `extract-footprints.py` (plain
+  Python — pypdfium2 + OpenCV, run outside Blender's bundled interpreter, which lacks those
+  packages) to trace real rectangles from the drawing via contour detection instead of eyeballing
+  them. It technically worked — 58 real rectangles detected, visually confirmed against the source
+  — but extruding them produced a *worse* result: this drawing does not distinguish an outer
+  building wall from an internal room partition by line weight or layer, so contour detection
+  fragmented each hall into a dozen small internal rooms rendered as disconnected cubes, not one
+  continuous roof. A gap-closing margin didn't fix it (confirmed by re-rendering) because the
+  fragmentation wasn't a line-thickness artifact — those are genuinely separate closed shapes in the
+  drawing at the wrong semantic level. Real per-wall fidelity from this specific PDF would need a
+  vector-aware CAD parser reading layer/line-style metadata (not available through a flattened
+  raster render), not more image-processing tuning — recorded so a future attempt doesn't re-spend
+  time on the same approach. Fixed the hand-traced v2 model back and showed it to the user; verdict
+  was that it *still* didn't read as the real layout, so — per the fallback stated up front —
+  v3 reverts to the flat PDF, this time with the white page background removed (alpha channel
+  thresholded from page luminance, smooth falloff at the edge so anti-aliased linework doesn't get a
+  jagged cutout) so the plan reads as line art over the dark scene rather than a floating white
+  card. `srt-factory.glb`, `build-model.py`, and the extraction pipeline were all deleted — the
+  flat, transparent-background `srt-layout.png` is the final asset.
+  Two real bugs fixed along the way (both still apply to v3): (1) a lit material
+  (`MeshStandardMaterial`) on the flat plan washed out the linework unevenly under directional
+  light — a flat technical drawing must render unlit (`MeshBasicMaterial`) at even, full fidelity
+  regardless of scene lighting. (2) `eslint-plugin-react-hooks`'s `react-hooks/refs` flagged
+  mutating a ref's `.current` synchronously during render (the "keep latest prop in a ref for a
+  stable effect" pattern) — fixed by writing the ref inside a `useEffect` instead, which still runs
+  before the next user-driven click can read it.
+  Verified at every stage: `tsc --noEmit`, `npm run build`, `eslint` exit 0, and visually via
+  Playwright screenshots (each version's render, plus clicking to confirm markers land at the
+  correct coordinates) — never shipped a version on build-passing alone.
+
+- **Project list page shipped (2026-09-09)** — the sidebar's "Project" item now points to
+  `/projects` (was `/dashboard`, the session-proof placeholder; login now redirects to `/projects`
+  too). Ported feature-for-feature from `frontend`'s `/index/ai-initiative` page: list, create
+  (name/description/task type, with `project_key` derived by slug and retried with a random suffix
+  on a 409 collision), delete (with confirm — `hooks/useConfirmDialog.tsx`, a reusable imperative
+  confirm built on native `<dialog>`, since this is the first delete-confirm need in v2), a
+  client-only "liked" flag (localStorage, matching the original), per-project dataset counts and
+  owner names (fetched in the background per card, non-blocking), and a GPU device badge in the
+  header. `lib/projectsApi.ts` owns every endpoint/DTO (`GET/POST/DELETE /v1/projects`,
+  `GET /v1/projects/{key}/datasets`, `GET /v1/users`, `GET /v1/system/device-info`);
+  `hooks/useProjects.ts` orchestrates it. **Caught a real staleness bug while porting**: the
+  original frontend's task-type dropdown offered `pose_estimation`, which the backend's
+  `CreateProjectInput` enum has never accepted (its value is `pose`) — ai-service's actual enum is
+  `object_detection, classification, segmentation, pose, obb`; frontend-v2 uses the correct set and
+  also gained `segmentation`, which the original list didn't offer at all.
+  The project card was then redesigned per a follow-up request ("design card project ใหม่หน่อย"):
+  a left status-accent stripe (color repeats the status badge's meaning in a second, glanceable
+  form — never the only signal, the text badge stays) and a per-task-type icon
+  (`ScanSearch`/`Tags`/`Shapes`/`PersonStanding`/`Boxes`) replacing the original's plain text-only
+  badge.
+  **Two more `useSyncExternalStore` snapshot-stability bugs** (same class as `useStoredUser.ts`'s
+  original one): (1) `react-hooks/set-state-in-effect` flagged `refresh()`'s `setLoading(true)` —
+  its first statement — because it was invoked directly (not from a promise callback) in the mount
+  effect; deferred via `Promise.resolve().then(() => void refresh())` so the call happens in a
+  microtask, not synchronously in the effect body. (2) The liked-keys store's `getServerSnapshot`
+  returned `new Set()` — a fresh object every call — which is exactly the "getSnapshot should be
+  cached" infinite-loop bug, just in the server-snapshot function this time, not the client one;
+  fixed with a single module-level empty-`Set` constant.
+  Verified: `tsc --noEmit`, `npm run build`, `eslint` exit 0, and visually via Playwright with the
+  three `aiFetch` calls mocked at the network layer (`page.route`) — no real backend is reachable
+  from this environment — checked against 5 projects covering all 3 statuses and all 5 task types,
+  the create dialog, and both themes. Not yet checked against the real `ai-service` (mocked
+  responses only prove the UI consumes the documented contract correctly, not that the contract
+  itself is still accurate).
+
+- **Route guard shipped (2026-09-09)** — `components/auth/RouteGuard.tsx`, wired into
+  `app/(app)/layout.tsx` around the whole shell (Navbar + Sidebar + page), not just page content, so
+  an unauthenticated visitor never sees a flash of authenticated chrome before the redirect to `/`.
+  `/projects` and `/factory-mapping` had no guard at all before this (only their failed API calls
+  would have eventually revealed the missing session); `/dashboard`'s own duplicate inline check was
+  removed now that the layout covers it. Checks once per visit to the group, not on a fixed interval
+  — `frontend`'s original `ProtectedRoute` polled every second, which `UX_UI_EVALUATION.md` flagged
+  as unnecessary overhead; a token nearing expiry is still refreshed by `getAccessToken()` itself, and
+  a fully revoked session surfaces through `aiFetch`'s own 401 handling in whichever page's data hook
+  is active, so a standing poll on top of both would be redundant, not just wasteful.
+  **A UX bug caught and fixed before shipping, not after**: the first version re-ran the check (and
+  reset to the full-page spinner) on every route change via a `usePathname()` effect dependency —
+  since Next.js doesn't remount a layout when navigating between sibling pages in the same group,
+  that would have flashed the spinner and unmounted the whole shell on every single internal link
+  click. Fixed by checking once on mount with no pathname dependency, which — given that layout
+  persistence — already means "once per visit to this route group," not "once ever."
+  Same `react-hooks/set-state-in-effect` class of finding as elsewhere in this phase: the first draft
+  called `setAuthorized(false)` synchronously at the top of the effect; removed together with the
+  pathname-dependency fix above rather than deferred, since the reset was never needed to begin with.
+  Verified: `tsc --noEmit`, `npm run build`, `eslint` exit 0, and visually — a Playwright check
+  confirmed a browser with no session visiting `/projects` lands on `/` (Login) instead of rendering
+  the page, and a browser with a valid session visiting `/factory-mapping` renders normally.
+
+- **Project detail workspace shell shipped (2026-09-09)** — `frontend`'s
+  `/index/ai-initiative/[project_key]` equivalent, at `/projects/[projectKey]`. **Deliberate
+  structural departure from `frontend`**: the original used horizontal tabs; this uses a
+  project-scoped sub-sidebar that *replaces* the global Sidebar's content while inside a project's
+  routes (same drill-down pattern as GitHub swapping org nav for repo nav) — a user request, not a
+  default choice. `lib/sidebarStore.ts` (Zustand — installed since the original scaffold, unused
+  until now) is how a nested layout reaches up and swaps what the parent-rendered `Sidebar` shows:
+  Next.js layouts can't pass data upward through props, so `app/(app)/projects/[projectKey]/layout.tsx`
+  pushes `{projectKey, projectName}` into the store on mount and clears it on unmount: `Sidebar`
+  reads the store and renders `ProjectNav` (10 sections + a "Back to Projects" row) instead of
+  `MainNav` whenever it's set. `lib/projectNavigation.ts` defines the 10 sections (only "Overview"
+  built so far); each of the other 9 is a real route rendering `ComingSoonSection`, not a disabled
+  tab — the routes exist, only the sidebar row into them is inert (`built: false` in the nav item),
+  so a direct link still works. Overview (`app/(app)/projects/[projectKey]/page.tsx`) shows the real
+  fetched project record (status, task type, department, description, timestamps) via
+  `hooks/useProject.ts` (`GET /v1/projects/{key}`, added to `lib/projectsApi.ts`).
+  Two real findings fixed before shipping: (1) `@next/next/no-html-link-for-pages` caught a plain
+  `<a href="/projects">` in `Navbar.tsx` (there since the `/dashboard` → `/projects` rename, missed
+  until this pass's `eslint` run) — switched to `next/link`'s `Link`, restoring client-side
+  transitions for that logo click. (2) `useProject.ts` hit the same `react-hooks/set-state-in-effect`
+  class as everywhere else this phase (`setLoading(true)`/`setError(null)` synchronous at the top of
+  the effect) — fixed with the same microtask-deferral already established in `useProjects.ts`.
+  Verified: `tsc --noEmit`, `npm run build` (all 10 section routes present, 9 correctly dynamic
+  `ƒ`), `eslint` exit 0, and visually via Playwright with the single-project endpoint mocked —
+  confirmed the sidebar swaps on entering a project, a "soon" section's real route still renders
+  `ComingSoonSection` on direct navigation (not just a dead sidebar row), and "Back to Projects"
+  restores the main nav.
+
+- **Datasets and Labels merged into one section (2026-09-09, user request)** — `frontend` had them
+  as separate tabs; the project sub-sidebar now has one "Datasets" entry (`lib/projectNavigation.ts`)
+  covering both. Real rationale, not just a shorter nav: a project's Label set
+  (`{project_id, name, color}`, project-scoped, confirmed against `frontend`'s `LabelsTab.tsx`)
+  exists to annotate dataset images with — managing both in one place (image browser + label
+  palette together) matches how an annotator actually uses them, not just a navigation-count
+  reduction. `app/(app)/projects/[projectKey]/labels/` was deleted, not left as a dead redirect;
+  when Datasets is built, Labels is a sub-view of it, not a page of its own — do not re-split them
+  back into separate routes.
+  Verified: `tsc --noEmit`, `npm run build` (9 section routes, `/labels` gone), `eslint` exit 0, and
+  visually — the sub-sidebar shows 9 items, no `/labels` in the route list, no broken link left
+  pointing at it.
+- **Datasets section shipped as a real page (2026-09-09)** — the second of 9 remaining "soon"
+  sections to ship, and the first two-resource page in `frontend-v2` (dataset list + label palette
+  side by side, matching the merge above's rationale: an annotator uses both together). Scope is
+  deliberately dataset/label *management* only — create/list/delete a dataset container
+  (`lib/datasetsApi.ts`, `hooks/useDatasets.ts`), and the project's shared label palette with
+  inline add/rename/recolor/delete (`lib/labelsApi.ts`, `hooks/useLabels.ts`,
+  `components/projects/datasets/LabelPalette.tsx`). Uploading images into a dataset and the
+  annotation canvas that actually draws boxes with these labels are separate, much larger pieces of
+  work, still unbuilt — a dataset row's image count links nowhere yet, deliberately (a dead link
+  would be worse than plain text). Two backend behaviors carried into the UI, not glossed over:
+  label list *order* is the model's training class-index mapping, so new labels always append
+  (never re-sorted, never inserted) — see the comment in `useLabels.ts`'s `create`; and deleting a
+  label does not reassign or clean up existing annotations that used it, which the delete-confirm
+  copy states plainly rather than implying a safe cascade.
+  `lib/projectNavigation.ts`'s "datasets" entry flipped to `built: true`.
+  Verified: `tsc --noEmit`, `npm run build`, `eslint` exit 0, and visually via Playwright with
+  `GET /v1/projects/{key}` + `/datasets` + `/labels` mocked — dataset list renders with image
+  counts and dates, the label palette renders with real swatch colors, and the inline add-label
+  form (color picker + name + save/cancel) works.
+- **Image upload + annotation canvas shipped (2026-09-10)** — the two pieces the entry above called
+  out as still missing, closing out "Datasets" as a complete section. New route
+  `/projects/[projectKey]/datasets/[datasetId]`: canvas + right-hand tools panel on top, a
+  horizontal thumbnail filmstrip (`components/projects/datasets/ImageFilmstrip.tsx`, replaced the
+  earlier left-column `ImageThumbnailGrid` on user request 2026-09-10 so the drawing area gets the
+  full page width, capped at `max-w-5xl`) underneath — each thumbnail its own `useImageBlobUrl`
+  fetch, `hooks/useDatasetImages.ts`/`lib/imagesApi.ts`; the "Load more" control is a trailing
+  button in the strip. Selected image renders in `components/projects/datasets/AnnotationCanvas.tsx`;
+  the right panel is label-arm + annotation list. Draw a box by dragging with a label "armed" from the palette; click an
+  existing box (on the canvas or in the side list) to select it for deletion. **Deliberately does
+  not support resizing/moving an existing box** — draw/select/delete covers real annotation work
+  as a first slice; resize handles with min-size clamping is a meaningfully bigger interaction,
+  left for a follow-up.
+  **The one fact this whole feature had to get right, checked against ai-service source before
+  writing any code**: `PUT /v1/images/{id}/annotations` (`save-annotations`) is a **full replace**
+  of every annotation on the image, not an append — confirmed by reading
+  (**method correction 2026-09-10:** this endpoint is `http.MethodPut`, not POST — the first cut
+  sent POST and got a bare 405; the production `frontend` uses PUT. Fixed in `saveAnnotations`.)
+  `usecase.SaveAnnotations` calling `repo.ReplaceAnnotations`, and cross-checked against the
+  *different*, append-only `AddAnnotations` path the AI pre-label worker uses instead. Every
+  mutation in `hooks/useImageAnnotations.ts` (add, delete) therefore sends the *entire* current
+  annotation list, never a delta — verified end-to-end, not just read from source and trusted: a
+  Playwright run added a new box to an image that already had one, and confirmed via the mocked
+  endpoint's captured request body that both boxes were present in the save payload, not just the
+  new one (an earlier manual click during the same test run had accidentally started its drag
+  *inside* the existing box's rect instead of empty canvas space, which correctly *selected* that
+  box instead of drawing a new one under it — the canvas's actual behavior was right; the first
+  test attempt's coordinates were wrong, worth recording so a repeat of this test doesn't misread
+  the same thing as a bug again).
+  A second real fact confirmed before coding, not assumed: `GET /v1/images/{id}/data` does **not**
+  get the `?token=` query-param JWT fallback `ai-service`'s auth middleware grants routes ending in
+  `/stream` (this route doesn't) — so a plain `<img src="...">` can't authenticate to it. Images are
+  fetched via `aiFetch` (which attaches the header) as a blob and shown through an object URL
+  (`hooks/useImageBlobUrl.ts`), revoked on cleanup so browsing many images in a session doesn't leak
+  blob memory.
+  Two more `react-hooks/set-state-in-effect` findings, same class and same fix as everywhere else
+  in this phase (`useImageBlobUrl.ts` and `useImageAnnotations.ts` both reset state synchronously on
+  an early-return branch) — deferred via the established microtask pattern.
+  Verified: `tsc --noEmit`, `npm run build` (new dynamic route present), `eslint` exit 0, and
+  end-to-end via Playwright with a real generated JPEG fixture served through the mocked
+  `/v1/images/{id}/data` route (not just a JSON stub) — thumbnails render, an existing annotation
+  displays at its correct position/color/label, drawing a new box with a different armed label adds
+  it alongside the existing one, and the annotation-count badge on the thumbnail reflects it.
+
+- **bbox convention bug fixed (2026-09-10):** the first cut of `AnnotationCanvas.tsx` treated
+  `BBox.x/y` as the box's top-left corner. It is not — ai-service stores bbox in **YOLO
+  convention**: `x/y` is the box CENTRE (normalized), `w/h` its normalized size. Confirmed against
+  `frontend/app/index/training-ai/LabelingTab.tsx` ("normalized YOLO coordinates, with bbox x/y
+  representing the centre", and its `b.x*imageWidth - width/2` read / `(l.x + l.width/2)/imageWidth`
+  write). Every saved and every displayed box was offset by half its own size. Fix keeps the centre
+  form as the canonical wire format (so `useImageAnnotations` and `lib/imagesApi.ts` are unchanged)
+  and converts only at the canvas's two boundaries — `toTopLeft` for the SVG `<rect>`, `toCentre`
+  for the drag result before `onDraw`. `BBox`'s doc comment now states the convention.
+  Visually verified 2026-09-10 in a browser against the running dev server: a throwaway harness
+  page rendered the real `AnnotationCanvas` over an 800×600 grid image with green target outlines
+  baked at exact pixel rects, and two annotations given in centre coords — the rendered boxes land
+  exactly on the baked outlines (a half-size offset would be obvious). Harness deleted after.
+- "Load more" wired up (2026-09-10): shows a `Load more (n/total)` button whenever
+  `images.length < total`, calling the already-existing `useDatasetImages.loadMore`; a dataset past
+  `IMAGES_PAGE_SIZE = 24` images now loads the rest on demand instead of only ever showing the first
+  page. Now lives as the trailing button of the filmstrip (see layout note above).
+- Filmstrip layout (2026-09-10, user request): image list moved from a left column to a horizontal
+  scrolling strip below the canvas — `ImageFilmstrip.tsx` replaces `ImageThumbnailGrid.tsx`
+  (deleted). Canvas is now `flex-1` next to the tools panel (was the middle `2fr` of a
+  `1fr 2fr 260px` grid), capped `max-w-6xl` so it doesn't run away on ultra-wide monitors.
+  **Follow-up fix (2026-09-10):** on a real dataset with many labels (the "Size Mark Detection"
+  OCR project has 36: 0–9, A–Z) the tools panel had no width cap and its label palette forced it
+  wide in the `lg:flex-row`, starving the canvas column down to a sliver. Fixed: panel wrapped in
+  `w-full shrink-0 lg:w-72`, and `AnnotationSidePanel`'s drawing-label palette is now
+  `max-h-48 overflow-y-auto` so a long label set scrolls instead of pushing the annotation list
+  off-screen. Verified: `tsc`, clean build, `eslint` exit 0, and a browser harness with 36 labels
+  and no image selected — canvas column fills its space, panel holds 288px, palette scrolls.
+- **Save error surfacing (2026-09-10):** drawing a box surfaced `Failed to execute 'json' on
+  'Response': Unexpected end of JSON input` — `saveAnnotations` called `res.json()` *before* the
+  `res.ok` check, so any empty-body response (a bare 500 from chi's panic-recoverer, a gateway
+  502/504, a 204) threw that instead of a real message. Added `readJsonBody()` (reads text,
+  tolerates empty / non-JSON), and `saveAnnotations` now throws `Failed to save annotations:
+  <detail>` / `... (HTTP <status>)`. Also: the POST response has no resolved `label_name`, so
+  `useImageAnnotations.persist` now re-GETs after a save instead of trusting the echo — fixes new
+  boxes showing as "Unlabeled" until reload. **Root cause found:** the legible error read
+  `HTTP 405` — `saveAnnotations` was sending `POST` but the endpoint is `PUT` (see method
+  correction above). Fixed.
+- **Label picker on draw (2026-09-10, user request):** releasing a drawn box no longer auto-assigns
+  the armed label — instead a small popover opens anchored to the box with a filter `<input>`
+  (autofocus, case-insensitive contains) + the label list (swatch + name, scrollable, armed label
+  pre-highlighted) + a "No label" row. Click a row to assign and persist; Esc or click-away
+  discards the box. `AnnotationCanvas` gained `pending` state (top-left rect held after pointer-up)
+  and `onDraw` is now `(bbox, labelId)`. Verified end-to-end against a production build in a browser
+  (dev-mode hydration is unreliable through the containerised browser + cross-net HMR — used
+  `next start` on :3100): drew a box → popover opened → typed to filter → clicked a label → the
+  annotation committed with the right `label_id`/`label_name` and bbox in centre convention
+  (x=0.37,y=0.43 from a 0.22–0.52 / 0.28–0.58 drag); a second box + Esc discarded it (count stayed 1).
+  Follow-up: on the real page the popover's filter input was clipped — the canvas container's
+  `overflow-hidden` cut it off. Removed that (boxes are coordinate-clamped so they never overflow;
+  the `<img>` now carries the `rounded-box` corners itself) and made the popover default to opening
+  *below* the box, flipping above only when the box sits past 72% of the image height. Re-verified
+  against a production build — input fully visible for a box drawn near the top edge.
+- **Add Media dialog — video + Edge-camera capture (2026-09-10, user request "video/stream หายไป"):**
+  the old `frontend` DatasetsTab had three ways to add frames (image / video-frame / Edge camera);
+  v2 only had plain image upload. Rebuilt as one `AddMediaDialog` (replaces `ImageUploadButton`,
+  deleted) with three tabs, all staging JPEG/image `File`s into one tray that uploads together via
+  the existing `useDatasetImages.upload` (`POST /v1/datasets/{id}/images/upload`):
+  - **Image files** — multi-file picker.
+  - **Video frames** (`VideoFrameCapture.tsx`) — load a local video, scrub, "Capture frame" draws
+    `<video>`→canvas→`toBlob`. Fully client-side, no backend.
+  - **Edge camera** (`EdgeCameraCapture.tsx`) — WebRTC live preview of a project Edge camera, then
+    capture a frame. Ported from `frontend`: `lib/cameraCaptureApi.ts` (trimmed to live-session
+    signal exchange — no AI-overlay / server frame-poll paths), `hooks/useCameraLivePreview.ts`
+    (overlay stripped), and `lib/edgeCamerasApi.ts` (`listEdges`+`getEdge`→flatten enabled cameras).
+    Backend: `POST /v1/projects/{key}/cameras/{id}/live-sessions` + `/signals` long-poll
+    (`live_preview_handler.go`).
+  Verified against a production build: dialog opens, all three tabs switch and render, image tab
+  stages a file → "Add N to dataset" hands the `File[]` to the parent and closes; the Edge-camera
+  tab degrades cleanly (shows a load error) with no backend reachable — its live path needs the
+  authenticated app to list cameras.
+
+**Left (everything feature-facing):**
+- Resizing/moving an existing annotation box on the canvas — draw/select/delete shipped above, not
+  this; needs resize handles with min-size clamping, a meaningfully bigger interaction than the
+  drag-to-draw gesture already built.
+- The Edge-camera capture tab's WebRTC live path is unverified against a real Edge (no reachable
+  Edge/camera in this environment) — the signaling port compiles and the no-backend path degrades
+  cleanly, but a real start-live → capture round-trip still needs checking on a deployment with an
+  online Edge camera. The old frontend's direct raw-`rtsp://`-URL mode was dead code (`{false && …}`)
+  and was deliberately not ported.
+- Each of the 8 remaining "soon" project sections (Model Versions, Workflow, Edge, Event History,
+  Dashboards, Members, Live Monitor) is its own substantial feature area — do not attempt any of
+  them as one page, and do not flip a section's `built` flag before its real page exists.
+- Real pages behind the 8 remaining sidebar items still rendering disabled with a "soon" badge:
+  Release Management, Project & Edge Monitoring, Manage Member, Edge Registry, Worker Monitor,
+  Python Package Registry, System Architecture, About — in `frontend`'s current phase order (see §1
+  dashboard).
+- A component/pattern library on daisyUI primitives (data tables, dialogs, the Workflow
+  React Flow canvas equivalent, Monaco integration) before feature pages can be built on it, not
+  invented ad hoc per page. The Projects page needed only a card, a dropdown menu, and one confirm
+  dialog so far — a real data table (needed by several of the "Left" items above) hasn't been
+  designed yet.
+- A cutover plan: route-by-route or big-bang, dual-deploy period, DNS/gateway switch, and a decision
+  on whether `frontend/` is deleted or archived post-cutover.
+
+**Risks:**
+- Running two frontend codebases in parallel is real maintenance cost — every backend contract
+  change now has two clients to keep in sync until cutover.
+- No page has live/authenticated verification yet; only the toolchain (build + typecheck) is proven.
+
+**Exit:** `frontend-v2` reaches route parity with `frontend`, is authenticated against the real
+backend, passes the same verification bar (`tsc --noEmit`, `next build`, exercised user flows), and
+a cutover decision is made and executed.
+
+---
+
 ## 7. Immediate Execution Order
 
 Foundation complete: `EventEnvelope v1` + authoring + validation + immutable contract; ingestion with
@@ -692,6 +1093,50 @@ duration; stable error code; redacted error message; core resource metrics.
 ---
 
 ## 10. Change Log
+
+### 2026-09-09 (branding — reverted to TIANYAN)
+
+- **User reverted the product name from "SRT Vision Intelligence Platform (S-VIP)" back to
+  "TIANYAN Industrial Vision & Edge AI Platform."** The S-VIP rename had landed the same day in
+  commit `e7387ba` (`feat: integrate managed edge vision runtime`), which also added `AGENTS.md`,
+  `ARCHITECTURE.md`, `PROJECT_STATUS.md`, and `ROADMAP.md` — those new docs were kept, only the
+  brand-name text was reverted. This was a text-level revert (`S-VIP`/`SRT Vision Intelligence
+  Platform` → `TIANYAN`/`TIANYAN Industrial Vision & Edge AI Platform`), not a `git revert` of that
+  commit, since it bundled real feature and documentation content along with the naming.
+  **Files touched:** `README.md`, `AGENTS.md`, `ARCHITECTURE.md`, `CLAUDE.md`,
+  `docs/SESSION_HANDOFF.md`, `PROJECT_STATUS.md`, `frontend/app/layout.tsx`, `frontend/views/
+  LoginView.tsx`, `frontend/components/Login/HardwareShowcase.tsx`, `frontend/app/index/about/
+  page.tsx`, `frontend/app/index/ai-initiative/ProjectMembersTab.tsx`, `frontend/app/index/
+  training-ai/page.tsx`, and the `frontend-v2` files from the entry directly below (including
+  renaming the daisyUI theme identifiers `svip-dark`/`svip-light` to `tianyan-dark`/`tianyan-light`
+  for consistency). `plan.md` itself was never renamed (its title was "TIANYAN..." throughout).
+  **Verification:** repo-wide case-insensitive grep for `svip`/`s-vip` returns nothing outside
+  `.next/` build cache; `frontend` and `frontend-v2` both typecheck clean after the edit.
+
+### 2026-09-09 (frontend — new Phase 14, `frontend-v2` scaffolded)
+
+- **Decision: replace MUI/Emotion with Tailwind CSS 4 + daisyUI, in a new `frontend-v2/` app rather
+  than an in-place migration.** User request, following the 2026-08-26 UX/UI evaluation
+  (`UX_UI_EVALUATION.md`) and the 2026-09-09 QC audit (`docs/qc-audit-2026-09-09.md`, `HARD-*`
+  findings on scattered hard-coded styling). An in-place migration was scoped first
+  (Tailwind/daisyUI wired into the existing `frontend/`, one page — Login — planned as the proof of
+  concept) but the user redirected mid-session to a separate app before any page was converted;
+  the in-place changes (`app/globals.css`, `app/layout.tsx`, `app/providers.tsx`, `package.json`)
+  were reverted with `git checkout` and `frontend/` is untouched by this entry.
+  **Why:** zero regression risk to the production UI during a rebuild this large (86 components,
+  75 importing MUI) — `frontend` keeps serving production unchanged until `frontend-v2` reaches
+  parity and is cut over.
+  **What shipped:** `frontend-v2/` scaffolded via `create-next-app` (Next.js 16.3.4, React 19.2.8,
+  TypeScript, App Router, ESLint, Turbopack) + `daisyui@5.7.32`, `lucide-react`, `zustand`;
+  `tianyan-dark`/`tianyan-light` daisyUI theme tokens (machine-vision cyan primary, amber-only warning/
+  accent, tight 0.25–0.5rem radii) in `app/globals.css`; Manrope + JetBrains Mono via
+  `next/font/google` in `app/layout.tsx`; a proof-of-concept home page exercising daisyUI
+  components on the theme.
+  **Verification:** `npx tsc --noEmit` clean (run after `npm run build`, which generates the typed
+  route globals Next.js 16 needs — running `tsc` before any build fails on `LayoutProps` for this
+  reason alone, not a real defect); `npm run build` succeeds and statically renders `/`.
+  **Left:** see Phase 14 for the full list — no auth client, no routing guard, no feature pages,
+  no component library beyond raw daisyUI classes, no `frontend-v2/CLAUDE.md` yet, no cutover plan.
 
 ### 2026-09-08 (edge — GigE/MVS ingest surface alignment)
 
@@ -2424,9 +2869,9 @@ duration; stable error code; redacted error message; core resource metrics.
     `POST /v1/admin/python-packages/{package_name}/files` (raw chi multipart — huma isn't used for
     file bodies in this codebase, mirrors `worker_handler.go`'s `uploadArtifact`). New **public,
     unauthenticated** routes `GET /v1/pip/simple/` and `GET /v1/pip/simple/{package_name}/` render
-    plain PEP 503 HTML — package links point directly at the file's public MinIO URL (same
-    `s3PublicBase + "/" + bucket + "/" + key` pattern already used for model-artifact downloads, not
-    presigned) with a `#sha256=...` fragment pip verifies automatically. Deliberately unauthenticated:
+    plain PEP 503 HTML — package links now point at short-lived signed URLs for curated objects under
+    `packages/`, with a `#sha256=...` fragment pip verifies automatically. The index remains
+    deliberately unauthenticated:
     packages are non-secret and admin-curated, and `pip install --index-url` has no mechanism to
     attach a bearer token (pip is a separate process edge-agent shells out to, not an HTTP call
     edge-agent's own `Client` makes) — reachable only because an Edge with no public internet still
@@ -2979,6 +3424,34 @@ duration; stable error code; redacted error message; core resource metrics.
 ---
 
 ## 11. Plan Maintenance
+
+### 2026-09-10
+
+- **Critical QC source remediation (Phase 11; SEC-01, SEC-02, SEC-03 plus HARD-06 dependency).**
+  AI Service now fails before external connections when JWT, service, database, or S3 secrets are
+  absent, placeholders, or (for JWT) shorter than 32 bytes; the destructive Event purge command no
+  longer carries credential fallbacks. MinIO provisioning explicitly removes anonymous policy,
+  production Compose does not publish its ports, and API consumers receive one-hour signed URLs
+  after the existing project/device/service authorization checks. Predict-video results retain the
+  existing URL response field but persist only an owned object key so authorized reads refresh the
+  signature. The unauthenticated PEP 503 index remains compatible with pip and signs only curated
+  `packages/` objects. Worker job modules now honor `TLS_VERIFY`/`TLS_CA_BUNDLE`; CI and tests reject
+  literal TLS bypasses. Edge model sync no longer logs signed URLs or repeats them in transport
+  errors. Verification: AI Service `go test ./...`, `go vet ./...`, `go build ./...`; Edge Agent
+  `go test ./...`, `go vet ./...`, `go build ./...`; Edge Python tools 27 passed; Worker 16 tests
+  plus 35 subtests passed; Compose security tests passed; disposable MinIO proved anonymous 403,
+  signed 200, tampered 403, expired 403; local HTTPS proved untrusted TLS sends no service token and
+  the configured CA succeeds. Production AI Service and Worker images were deployed as
+  `1.10.9-critical-qc` in provider-before-consumer order after host backups. JWT/service/S3
+  credentials were rotated; Worker registration and heartbeat pass with the internal Root CA;
+  anonymous object access returns 403; and a signed package download returns 200. Registry push
+  returned 503, so checksum-verified image archives were loaded on the target hosts. The follow-up
+  added the trusted `ai.dxfa.srt` HTTPS bucket route, changed `S3_PUBLIC_URL`, rotated the database
+  credential after a compressed logical backup, and verified application health, a DB read/write
+  rollback probe, Edge signed download, browser certificate trust, anonymous 403, and signed 200.
+  `SEC-01` through `SEC-03` are operationally closed.
+  Release version identifiers remain intentionally unchanged because HARD-04's contradictory version
+  scheme must be reconciled as its own ticket before declaring a release.
 
 After each verified task: (1) update the phase Status + move items Done→/Next; (2) update the §1
 dashboard row; (3) add a dated §10 Change Log line with verification; (4) note limitations/follow-ups;

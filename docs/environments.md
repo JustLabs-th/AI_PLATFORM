@@ -23,8 +23,10 @@ a secret manager, not this repository.
 - Worker and Edge initiate outbound requests to AI Service; neither requires a public inbound port.
 - RTSP credentials remain on Edge or in an explicitly authorized direct-capture request. They never
   enter frontend source, persisted Workflow JSON, logs, or status APIs.
-- `S3_ENDPOINT` is internal. `S3_PUBLIC_URL` must be reachable from the browser and use the
-  environment's approved TLS policy.
+- `S3_ENDPOINT` is internal. Production `S3_PUBLIC_URL` is `https://ai.dxfa.srt`; the gateway proxies
+  only the configured bucket path to MinIO while preserving the signed Host and request URI. It
+  cannot contain a path prefix. MinIO remains bound to the platform's private interface, anonymous
+  bucket access is disabled, and Worker/Edge trust stores validate the gateway certificate.
 
 ## Configuration ownership
 

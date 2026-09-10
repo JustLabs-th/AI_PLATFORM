@@ -2197,17 +2197,29 @@ func (h *WorkflowHandler) edgeGetDeploymentModel(w http.ResponseWriter, r *http.
 		jsonError(w, "model not available", http.StatusNotFound)
 		return
 	}
-	downloadURL := s3PublicBase + "/" + h.bucket + "/" + *mv.StorageKey
+	bucket := h.bucket
+	if mv.StorageBucket != nil && *mv.StorageBucket != "" {
+		bucket = *mv.StorageBucket
+	}
+	downloadURL, err := h.storage.PresignedGetURL(r.Context(), bucket, *mv.StorageKey, artifactURLTTL)
+	if err != nil {
+		jsonError(w, "cannot sign model download", http.StatusInternalServerError)
+		return
+	}
 	onnxURL := ""
 	if mv.OnnxKey != nil {
-		onnxURL = s3PublicBase + "/" + h.bucket + "/" + *mv.OnnxKey
+		onnxURL, err = h.storage.PresignedGetURL(r.Context(), bucket, *mv.OnnxKey, artifactURLTTL)
+		if err != nil {
+			jsonError(w, "cannot sign model download", http.StatusInternalServerError)
+			return
+		}
 	}
 	info := domain.ModelDownloadInfo{
 		ModelVersionID: mv.ID,
 		VersionNum:     mv.VersionNum,
 		DownloadURL:    downloadURL,
 		OnnxURL:        onnxURL,
-		ExpiresAt:      time.Now().Add(24 * time.Hour).Format(time.RFC3339),
+		ExpiresAt:      time.Now().Add(time.Duration(artifactURLTTL) * time.Second).Format(time.RFC3339),
 		DeviceType:     edge.DeviceType,
 		TaskType:       mv.TaskType,
 		OutputMetadata: mv.OutputMetadata,
@@ -2843,9 +2855,9 @@ func (h *WorkflowHandler) adminUploadPackageFile(w http.ResponseWriter, r *http.
 // unauthenticated — see the plan this feature shipped from: packages are
 // non-secret and admin-curated, and `pip install --index-url` has no
 // mechanism to attach a bearer token (pip is a separate process edge-agent
-// shells out to, not an HTTP call edge-agent's own Client makes), the same
-// reasoning already used for plain, unsigned model-artifact download URLs
-// elsewhere in this handler. Reachable only because an Edge with no public
+// shells out to, not an HTTP call edge-agent's own Client makes). Only curated
+// package records under packages/ may receive signed links. Model and evidence
+// downloads retain their separate authorization checks. An Edge with no public
 // internet still reaches ai-service over its local network for
 // heartbeat/deployments — this is a new path on the same already-reachable
 // host, not new exposure.
@@ -2865,9 +2877,7 @@ func (h *WorkflowHandler) pipSimpleIndex(w http.ResponseWriter, r *http.Request)
 }
 
 // pipSimplePackage serves the PEP 503 per-package page: one link per
-// uploaded file, pointing directly at its public MinIO URL (same
-// s3PublicBase + "/" + bucket + "/" + key pattern used for model artifact
-// downloads elsewhere in this handler — plain public URL, not presigned).
+// uploaded file, pointing at a short-lived signed URL in the private bucket.
 // The #sha256=... fragment is PEP 503's optional integrity hash, which pip
 // verifies automatically when present.
 func (h *WorkflowHandler) pipSimplePackage(w http.ResponseWriter, r *http.Request) {
@@ -2877,14 +2887,25 @@ func (h *WorkflowHandler) pipSimplePackage(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprint(w, "<!DOCTYPE html><html><body>\n")
+	var page strings.Builder
+	fmt.Fprint(&page, "<!DOCTYPE html><html><body>\n")
 	for _, f := range files {
-		url := s3PublicBase + "/" + h.bucket + "/" + f.StorageKey
-		fmt.Fprintf(w, `<a href="%s#sha256=%s">%s</a><br>`+"\n",
+		if !strings.HasPrefix(f.StorageKey, "packages/") {
+			http.Error(w, "invalid package artifact", http.StatusInternalServerError)
+			return
+		}
+		url, err := h.storage.PresignedGetURL(r.Context(), h.bucket, f.StorageKey, artifactURLTTL)
+		if err != nil {
+			http.Error(w, "cannot sign package download", http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprintf(&page, `<a href="%s#sha256=%s">%s</a><br>`+"\n",
 			html.EscapeString(url), html.EscapeString(f.SHA256), html.EscapeString(f.Filename))
 	}
-	fmt.Fprint(w, "</body></html>\n")
+	fmt.Fprint(&page, "</body></html>\n")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	fmt.Fprint(w, page.String())
 }
 
 // ── Draft package helpers ─────────────────────────────────────────────────────

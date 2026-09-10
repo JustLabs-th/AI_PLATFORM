@@ -12,6 +12,10 @@ This roadmap is limited to work supported by the implementation, current status,
   object storage private with controlled downloads.
 - Dependencies: deployment secret inventory, certificate trust, object-access migration plan.
 - Expected outcome: forged/default credentials and anonymous artifact access are no longer viable.
+- Status (2026-09-10): operationally closed. AI Service and Worker run `1.10.9-critical-qc`;
+  JWT/service/S3/database credentials are rotated after backups; the trusted HTTPS object origin is
+  live; Worker and Edge TLS checks pass; anonymous object access is denied; and signed package
+  downloads pass through the gateway.
 
 ### Stabilize and qualify the GigE inference runtime
 
@@ -24,7 +28,7 @@ This roadmap is limited to work supported by the implementation, current status,
 ### Reconcile and package the current working tree
 
 - Subsystem: all components and release tooling.
-- Objective: review the large uncommitted change set, remove/gate diagnostics, synchronize source and
+- Objective: review the committed cross-component changes, remove/gate diagnostics, synchronize source and
   manifest versions, run the complete validation matrix, and create an immutable release candidate.
 - Dependencies: P0 security fixes that must precede release; Jetson build access.
 - Expected outcome: a traceable commit/tag with matching artifacts and no ambiguity about deployed code.

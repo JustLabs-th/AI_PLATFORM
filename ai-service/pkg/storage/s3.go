@@ -7,6 +7,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/minio/minio-go/v7"
@@ -42,9 +44,13 @@ func NewS3WithPublicEndpoint(endpoint, accessKey, secretKey, bucket string, useS
 
 	presignClient := client
 	if publicEndpoint != "" && publicEndpoint != endpoint {
-		pc, err := minio.New(publicEndpoint, &minio.Options{
+		publicHost, publicSSL, err := parsePublicEndpoint(publicEndpoint, useSSL)
+		if err != nil {
+			return nil, err
+		}
+		pc, err := minio.New(publicHost, &minio.Options{
 			Creds:  credentials.NewStaticV4(accessKey, secretKey, ""),
-			Secure: useSSL,
+			Secure: publicSSL,
 			Region: "us-east-1",
 		})
 		if err != nil {
@@ -101,7 +107,7 @@ func (s *S3) Stream(ctx context.Context, key string, w http.ResponseWriter) erro
 	if stat.ContentType != "" {
 		w.Header().Set("Content-Type", stat.ContentType)
 	}
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("Cache-Control", "private, no-store")
 	_, err = io.Copy(w, obj)
 	return err
 }
@@ -120,12 +126,25 @@ func (s *S3) PutObject(ctx context.Context, bucket, key string, data []byte, con
 }
 
 // PresignedGetURL returns a time-limited URL to download the object.
-// MinIO uses MINIO_SERVER_URL (set in docker-compose) to sign with the
-// public host, so external clients (e.g. GPU worker) can reach it directly.
+// The separate signing client preserves the configured external host and scheme.
 func (s *S3) PresignedGetURL(ctx context.Context, bucket, key string, ttlSeconds int) (string, error) {
 	u, err := s.presignClient.PresignedGetObject(ctx, bucket, key, time.Duration(ttlSeconds)*time.Second, nil)
 	if err != nil {
 		return "", err
 	}
 	return u.String(), nil
+}
+
+// Accept the legacy host:port form or a public HTTP(S) origin. A path prefix
+// cannot be rewritten after signing: it is part of the S3 signature.
+func parsePublicEndpoint(endpoint string, defaultSSL bool) (string, bool, error) {
+	if !strings.Contains(endpoint, "://") {
+		return endpoint, defaultSSL, nil
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return "", false, fmt.Errorf("S3 public endpoint must be an HTTP(S) origin without credentials, path, query or fragment")
+	}
+	return u.Host, u.Scheme == "https", nil
 }

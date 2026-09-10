@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -38,7 +40,7 @@ func SyncModel(cfg *Config, info *ModelInfo) error {
 		return swapCurrent(cfg.ModelDir, dest)
 	}
 
-	log.Printf("[model] downloading v%d from %s", info.VersionNum, downloadURL)
+	log.Printf("[model] downloading v%d", info.VersionNum)
 	if err := download(downloadURL, dest); err != nil {
 		return fmt.Errorf("download v%d: %w", info.VersionNum, err)
 	}
@@ -82,10 +84,14 @@ func swapCurrent(modelDir, newFile string) error {
 }
 
 // download fetches url to dest, writing via a temp file first.
-func download(url, dest string) error {
+func download(downloadURL, dest string) error {
 	client := &http.Client{Timeout: 10 * time.Minute}
-	resp, err := client.Get(url)
+	resp, err := client.Get(downloadURL)
 	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			return fmt.Errorf("object download failed: %w", urlErr.Err)
+		}
 		return err
 	}
 	defer resp.Body.Close()

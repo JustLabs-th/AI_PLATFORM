@@ -6,6 +6,7 @@ import (
 	modeluc "ai-service/internal/usecase/model"
 	projectuc "ai-service/internal/usecase/project"
 	"ai-service/pkg/middleware"
+	"ai-service/pkg/storage"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -137,6 +138,8 @@ type UsePretrainedOutput struct {
 // ── Handler ──────────────────────────────────────────────────────────────────
 
 type ModelHandler struct {
+	storage   artifactSigner
+	bucket    string
 	modelUC   *modeluc.UseCase
 	projectUC *projectuc.UseCase
 	mediaUC   *mediauc.UseCase
@@ -147,8 +150,10 @@ func NewModelHandler(
 	modelUC *modeluc.UseCase,
 	projectUC *projectuc.UseCase,
 	mediaUC *mediauc.UseCase,
+	s3 *storage.S3,
+	bucket string,
 ) {
-	h := &ModelHandler{modelUC: modelUC, projectUC: projectUC, mediaUC: mediaUC}
+	h := &ModelHandler{modelUC: modelUC, projectUC: projectUC, mediaUC: mediaUC, storage: s3, bucket: bucket}
 
 	huma.Register(api, huma.Operation{
 		OperationID: "create-training-job",
@@ -300,7 +305,7 @@ func (h *ModelHandler) callerFromCtx(ctx context.Context) (*domain.TokenClaims, 
 		return nil, projectuc.Caller{}, huma.Error401Unauthorized("unauthorized")
 	}
 	caller := projectuc.Caller{
-		UserID:     claims.UserID,
+		UserID:  claims.UserID,
 		IsAdmin: claims.IsAdmin,
 	}
 	return claims, caller, nil
@@ -384,6 +389,11 @@ func (h *ModelHandler) listJobs(ctx context.Context, input *ListJobsInput) (*Lis
 	if jobs == nil {
 		jobs = []domain.TrainingJob{}
 	}
+	for i := range jobs {
+		if err := refreshJobArtifactURLs(ctx, h.storage, h.bucket, &jobs[i]); err != nil {
+			return nil, huma.Error500InternalServerError("cannot prepare job artifact downloads")
+		}
+	}
 	out := &ListJobsOutput{}
 	out.Body.Data = jobs
 	return out, nil
@@ -432,8 +442,12 @@ func (h *ModelHandler) getJob(ctx context.Context, input *JobByIDInput) (*JobOut
 			return nil, huma.Error403Forbidden("access denied")
 		}
 	}
+	copyJob := *j
+	if err := refreshJobArtifactURLs(ctx, h.storage, h.bucket, &copyJob); err != nil {
+		return nil, huma.Error500InternalServerError("cannot prepare job artifact downloads")
+	}
 	out := &JobOutput{}
-	out.Body.Data = j
+	out.Body.Data = &copyJob
 	return out, nil
 }
 
@@ -514,11 +528,11 @@ func testAnnotationsFromResult(j *domain.TrainingJob) []domain.Annotation {
 	}
 	var parsed struct {
 		Annotations []struct {
-			ID        string  `json:"id"`
-			ImageID   string  `json:"image_id"`
-			JobID     string  `json:"job_id"`
-			LabelID   string  `json:"label_id"`
-			LabelName string  `json:"label_name"`
+			ID        string       `json:"id"`
+			ImageID   string       `json:"image_id"`
+			JobID     string       `json:"job_id"`
+			LabelID   string       `json:"label_id"`
+			LabelName string       `json:"label_name"`
 			BBox      *domain.BBox `json:"bbox"`
 		} `json:"annotations"`
 	}

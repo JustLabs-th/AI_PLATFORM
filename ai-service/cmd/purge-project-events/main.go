@@ -19,6 +19,13 @@ func env(key, fallback string) string {
 	}
 	return fallback
 }
+func requiredEnv(key string) string {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		panic(key + " is required")
+	}
+	return value
+}
 func endpoint(value string) string {
 	return strings.TrimPrefix(strings.TrimPrefix(value, "http://"), "https://")
 }
@@ -28,7 +35,7 @@ func main() {
 	projectKey := flag.String("project", "traffic-stop", "exact project key")
 	flag.Parse()
 	ctx := context.Background()
-	dsn := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=%s", env("AI_DB_HOST", "localhost"), env("AI_DB_PORT", "5432"), env("AI_DB_USER", "postgres"), env("AI_DB_PASSWORD", ""), env("AI_DB_NAME", "ai_db"), env("AI_DB_SSLMODE", "disable"))
+	dsn := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=%s", env("AI_DB_HOST", "localhost"), env("AI_DB_PORT", "5432"), env("AI_DB_USER", "postgres"), requiredEnv("AI_DB_PASSWORD"), env("AI_DB_NAME", "ai_db"), env("AI_DB_SSLMODE", "disable"))
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
 		panic(err)
@@ -46,7 +53,7 @@ func main() {
 		panic(err)
 	}
 	prefix := "events/" + projectID + "/"
-	client, err := minio.New(endpoint(env("S3_ENDPOINT", "minio:9000")), &minio.Options{Creds: credentials.NewStaticV4(env("S3_ACCESS_KEY", "minioadmin"), env("S3_SECRET_KEY", "minioadmin"), ""), Secure: env("S3_USE_SSL", "false") == "true"})
+	client, err := minio.New(endpoint(env("S3_ENDPOINT", "minio:9000")), &minio.Options{Creds: credentials.NewStaticV4(requiredEnv("S3_ACCESS_KEY"), requiredEnv("S3_SECRET_KEY"), ""), Secure: env("S3_USE_SSL", "false") == "true"})
 	if err != nil {
 		panic(err)
 	}

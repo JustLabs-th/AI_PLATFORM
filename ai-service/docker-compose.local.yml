@@ -10,7 +10,7 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: "${AI_DB_USER:-jmadmindb}"
-      POSTGRES_PASSWORD: "${AI_DB_PASSWORD:-localdev}"
+      POSTGRES_PASSWORD: "${AI_DB_PASSWORD:?AI_DB_PASSWORD is required}"
       POSTGRES_DB: "${AI_DB_NAME:-ai_db}"
     ports:
       - "5432:5432"
@@ -29,7 +29,7 @@ services:
       AI_DB_HOST: "postgres"
       AI_DB_PORT: "5432"
       AI_DB_USER: "${AI_DB_USER:-jmadmindb}"
-      AI_DB_PASSWORD: "${AI_DB_PASSWORD:-localdev}"
+      AI_DB_PASSWORD: "${AI_DB_PASSWORD:?AI_DB_PASSWORD is required}"
       AI_DB_NAME: "${AI_DB_NAME:-ai_db}"
       AI_DB_SSLMODE: "disable"
     depends_on:

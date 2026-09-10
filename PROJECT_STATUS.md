@@ -1,8 +1,9 @@
 # Project Status
 
-Snapshot: 2026-09-09. This repository has a large uncommitted working tree spanning all four
-components. “Implemented” below means present in that working tree. Release metadata is not reliable
-until the version contradiction under Known Issues is resolved.
+Snapshot: 2026-09-10. Repository inspection started from a clean working tree at `3ff8f6f`
+(`Merge branch 'feat/workflow-sessions-phase8'`). “Implemented” below means present in repository
+source, not necessarily deployed. Release metadata is not reliable until the version contradiction
+under Known Issues is resolved.
 
 ## Completed
 
@@ -23,17 +24,23 @@ until the version contradiction under Known Issues is resolved.
   is preserved.
 - Edge preview-overlay messages are routed to the live monitor, and missing snapshot evidence is
   stripped rather than repeatedly flooding the spool.
-- S-VIP / “by piepie” branding is present in current frontend changes.
+- TIANYAN / “by piepie” branding is present in current frontend changes.
 
 ## In Progress
 
-- The current cross-component changes are not committed as a coherent release. They need review,
-  version reconciliation, a clean validation pass, release notes, and a scoped commit.
+- The cross-component implementation is committed, but release readiness still requires review,
+  version reconciliation, a fresh validation pass, release notes, and traceable artifacts.
 - GigE/DeepStream reliability work has fixed specific acquisition and preprocessing defects, but its
   long-duration stability test is still outstanding.
 - OCR output is still object-level detection. Ordering detected characters into a stable word/result
   requires explicit post-processing rules and validation against the real line/part geometry.
-- Production/security hardening recorded in `docs/qc-audit-2026-09-09.md` is mostly unimplemented.
+- The three Critical QC findings are source-remediated and operationally closed. AI Service/Worker
+  run immutable `1.10.9-critical-qc` images; JWT, service-token, S3, and database credentials were
+  rotated after backups. `S3_PUBLIC_URL` uses the trusted `ai.dxfa.srt` gateway, Worker registration/
+  heartbeat succeeds with verified TLS, anonymous MinIO access returns 403, and signed package
+  downloads return 200 from both platform and Edge paths. Microsoft Edge also reaches the object
+  origin with certificate validation and receives MinIO `AccessDenied` anonymously.
+  High, Medium, and Low findings remain mostly unimplemented.
 
 ## Known Issues
 
@@ -42,6 +49,10 @@ until the version contradiction under Known Issues is resolved.
 - A previous GigE run showed `nvinfer` buffer-conversion/CUDA/VisualTracker crashes after roughly
   18 minutes. Tracking is now opt-in and alignment/retry/preprocessing fixes exist, but no recorded
   30–60 minute post-fix soak proves the crash is gone.
+- `edge-agent/tools/soak_24h.sh` samples service activity/restarts, memory, RTSP connections, and
+  spool counts. It does not check native child restarts, GigE frame/inference progress, GPU errors,
+  or preview phases. Its PASS alone cannot qualify GigE stability: Go can restart the native
+  ingest manager while the systemd service remains active. See the handoff for the required run.
 - Live overlay labels can overlap heavily. With tracking disabled, React keys derived only from
   track/class identity can collide for multiple untracked objects; rendering needs a unique per-box
   key and clearer label placement.
@@ -72,8 +83,8 @@ until the version contradiction under Known Issues is resolved.
 
 ### Security and technical debt
 
-The detailed evidence and remediation order are in `docs/qc-audit-2026-09-09.md`. P0 findings include
-literal/default secrets, public MinIO access, and the Worker TLS-verification bypass. Other open
+The detailed evidence and remediation order are in `docs/qc-audit-2026-09-09.md`. SEC-01 through
+SEC-03 are fixed in source and operationally verified. Other open
 findings include auth route matching, login/rate-limit weaknesses, query-string tokens, permissive
 WebSocket origins, unbounded multipart buffering, transaction/race defects, hardcoded site
 addresses, and browser token storage.
@@ -93,6 +104,10 @@ addresses, and browser token storage.
 
 ## Recent Changes
 
+- Deployed the Critical QC AI Service and Worker images in provider-before-consumer order, rotated
+  JWT/service/S3 credentials, removed anonymous MinIO access, and provisioned the existing internal
+  Root CA into the Worker container so verified TLS registration and heartbeat succeed.
+
 - Added the central admin Edge Registry, assignment controls, Edge model/serial/access fields, and
   project-scoped read-only Edge presentation.
 - Added Worker Monitor and Project Members UI/API integration.
@@ -107,7 +122,7 @@ addresses, and browser token storage.
 
 ## Validation Status
 
-Recorded during the current development session:
+Historical validation reported by the previous handoff (not rerun during this context review):
 
 - AI Service: `go test ./...`, `go vet ./...`, and `go build ./...` passed after relevant handler and
   Workflow changes.
@@ -122,9 +137,14 @@ Recorded during the current development session:
 
 Not yet validated:
 
-- a fresh full-repository validation from the exact current dirty working tree;
+- a fresh full-repository validation from the current checkout;
 - a clean install on a second/fresh Edge;
 - post-fix long-duration GPU/GigE soak;
 - reliable GigE still/video evidence end to end;
 - migration 033 against a newly created database in the current tree;
 - release manifest/tag/checksum agreement.
+
+Current context review verified the clean starting checkout, both native YOLO scale settings,
+the Single-ingest v2 WebRTC dispatch, native restart supervision, and the soak script's checks by
+source inspection. The controlled hardware soak has not started; target SSH identity, the known
+deployment, and Live AI Monitor access remain to be supplied/confirmed.

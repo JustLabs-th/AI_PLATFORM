@@ -47,10 +47,6 @@ func requireWorkerAuth(w http.ResponseWriter, r *http.Request) bool {
 
 // ── Handler ──────────────────────────────────────────────────────────────────
 
-// s3PublicBase is the externally reachable MinIO base URL for direct object downloads.
-// Bucket has anonymous download policy so no signing needed.
-var s3PublicBase = strings.TrimRight(os.Getenv("S3_PUBLIC_URL"), "/")
-
 var wsUpgrader = websocket.Upgrader{
 	CheckOrigin: func(r *http.Request) bool { return true },
 }
@@ -274,7 +270,15 @@ func (h *WorkerHandler) pullJobs(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]jobItem, 0, len(jobs))
 	for _, j := range jobs {
-		payload := h.buildJobPayload(j)
+		payload, err := h.buildJobPayload(r.Context(), j)
+		if err != nil {
+			// Claimed jobs must not remain running with an unusable download payload.
+			if failErr := h.modelUC.FailJob(r.Context(), j.ID, "cannot prepare authorized artifact downloads"); failErr != nil {
+				http.Error(w, `{"error":"prepare job failed"}`, http.StatusInternalServerError)
+				return
+			}
+			continue
+		}
 		items = append(items, jobItem{
 			JobID:   j.ID,
 			JobType: j.JobType,
@@ -284,7 +288,7 @@ func (h *WorkerHandler) pullJobs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"jobs": items})
 }
 
-func (h *WorkerHandler) buildJobPayload(j domain.TrainingJob) map[string]any {
+func (h *WorkerHandler) buildJobPayload(ctx context.Context, j domain.TrainingJob) (map[string]any, error) {
 	var datasetID string
 	if j.DatasetID != nil {
 		datasetID = *j.DatasetID
@@ -321,27 +325,35 @@ func (h *WorkerHandler) buildJobPayload(j domain.TrainingJob) map[string]any {
 		p["saveAnnotations"] = saveAnnotations
 
 		if mvID, ok := stored["model_version_id"].(string); ok && mvID != "" {
-			mv, err := h.modelUC.GetModelVersion(context.Background(), mvID)
-			if err == nil && mv != nil && mv.StorageKey != nil {
-				base := s3PublicBase
-				if base == "" {
-					base = "http://192.168.89.222:9000"
-				}
-				p["modelDownloadUrl"] = fmt.Sprintf("%s/%s/%s", base, h.bucket, *mv.StorageKey)
+			mv, err := h.modelUC.GetModelVersion(ctx, mvID)
+			if err != nil || mv == nil || mv.StorageKey == nil || mv.ProjectID != j.ProjectID {
+				return nil, fmt.Errorf("model not available for job")
 			}
+			bucket := h.bucket
+			if mv.StorageBucket != nil && *mv.StorageBucket != "" {
+				bucket = *mv.StorageBucket
+			}
+			u, err := h.storage.PresignedGetURL(ctx, bucket, *mv.StorageKey, artifactURLTTL)
+			if err != nil {
+				return nil, fmt.Errorf("cannot sign model download")
+			}
+			p["modelDownloadUrl"] = u
 		}
 
 		if j.JobType == "predict_video" {
 			if videoKey, ok := stored["video_key"].(string); ok && videoKey != "" {
-				base := s3PublicBase
-				if base == "" {
-					base = "http://192.168.89.222:9000"
+				if !strings.HasPrefix(videoKey, "videos/"+j.ProjectID+"/") {
+					return nil, fmt.Errorf("video not available for job")
 				}
-				p["videoDownloadUrl"] = fmt.Sprintf("%s/%s/%s", base, h.bucket, videoKey)
+				u, err := h.storage.PresignedGetURL(ctx, h.bucket, videoKey, artifactURLTTL)
+				if err != nil {
+					return nil, fmt.Errorf("cannot sign video download")
+				}
+				p["videoDownloadUrl"] = u
 			}
 			delete(p, "datasetId")
 		}
-		return p
+		return p, nil
 	}
 
 	// Training jobs
@@ -351,7 +363,7 @@ func (h *WorkerHandler) buildJobPayload(j domain.TrainingJob) map[string]any {
 	if ms, ok := stored["model_size"].(string); ok {
 		p["model"] = "yolo26" + ms
 	}
-	return p
+	return p, nil
 }
 
 // ── Progress ──────────────────────────────────────────────────────────────────
@@ -523,7 +535,7 @@ func (h *WorkerHandler) completeJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if job.JobType == "predict_video" {
-		// Find annotated .mp4 artifact and expose its public URL in the result.
+		// Persist the object key; authorized job reads mint a fresh expiring URL.
 		var mp4Key string
 		for _, art := range body.Artifacts {
 			name, _ := art["name"].(string)
@@ -533,12 +545,7 @@ func (h *WorkerHandler) completeJob(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if mp4Key != "" {
-			base := s3PublicBase
-			if base == "" {
-				base = "http://192.168.89.222:9000"
-			}
 			resultMap := map[string]any{
-				"annotatedVideoUrl": fmt.Sprintf("%s/%s/%s", base, h.bucket, mp4Key),
 				"annotatedVideoKey": mp4Key,
 			}
 			metricsBytes, _ = json.Marshal(resultMap)

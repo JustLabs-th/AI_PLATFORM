@@ -2,14 +2,15 @@
 
 ## Project
 
-SRT Vision Intelligence Platform (S-VIP), by piepie, is an internal industrial-vision platform with
+TIANYAN Industrial Vision & Edge AI Platform, by piepie, is an internal industrial-vision platform with
 a Next.js UI, Go control plane, Python GPU Worker, and Go/C++ Jetson Edge runtime. It manages the path
 from datasets and models through Workflows, Edge deployment, live DeepStream monitoring, Events,
 evidence, and dashboards while keeping camera media on the Edge.
 
 ## Current State
 
-The repository contains a broad, uncommitted cross-component feature/fix set. Central Edge Registry,
+The context review started from a clean checkout at `3ff8f6f`
+(`Merge branch 'feat/workflow-sessions-phase8'`). Central Edge Registry,
 Worker Monitor, Project Members, disk guarding, native GigE configuration/preview/shared inference,
 and several Workflow/runtime fixes are present. A real GigE feed has been observed with non-zero
 DeepStream detections and bounding boxes in Live AI Monitor, but release metadata and long-run
@@ -30,18 +31,66 @@ stability are not yet settled.
 
 ## Current Work
 
-- Changes are still dirty/uncommitted and versions disagree.
+- The cross-component changes are committed; source/manifest versions still disagree and deployed
+  binary identity remains unverified.
 - GigE stability after the recent fixes has not passed a recorded 30–60 minute soak.
 - Overlay labels/keys need correction when tracking is disabled.
 - GigE exact-frame evidence and branch self-recovery remain incomplete.
-- Critical security findings in `docs/qc-audit-2026-09-09.md` remain open.
+- Critical QC source fixes are implemented and locally verified. AI Service and Worker are deployed
+  as `1.10.9-critical-qc`; JWT, service-token, and S3 credentials were rotated; Worker TLS trust,
+  registration, and heartbeat pass; anonymous MinIO access returns 403; and a signed package fetch
+  returns 200. The trusted HTTPS object gateway and database credential rotation are now complete;
+  SEC-01 through SEC-03 are operationally closed.
 
 ## Recommended Next Task
+
+Proceed to the next audit group in order: `SEC-04` rate limiting, then `SEC-05`, `SEC-06`, `SEC-07`,
+and `SEC-10`. AI Service and Worker are already deployed with the Critical fixes; do not repeat
+their rollout unless a new image or rollback is required. The next release still needs version
+reconciliation and the separate GigE hardware soak.
 
 Run a controlled GigE soak on the target Jetson with a known deployment, Live AI Monitor alternately
 enabled/disabled, and timestamped system/native logs. First establish whether the prior GPU crash is
 gone. If stable, fix the frontend detection-key/label overlap and then package a version-consistent
 release candidate. Do not tune OCR thresholds or add features while runtime stability is unknown.
+
+### Context review and execution prerequisites (2026-09-09)
+
+Source inspection confirms that GigE shared ingest, native WebRTC preview dispatch, overlay relay,
+and both YOLO `1/255` configuration settings already exist. No replacement implementation is needed.
+`LiveAIMonitor.tsx` still keys boxes by track/class alone, so the overlay follow-up remains relevant.
+
+The hardware run has not started. Obtain the target SSH host/user, known deployment identifier,
+and Live AI Monitor URL/access from the operator; historical host references do not establish the
+current target. Do not put passwords or tokens in the handoff. Do not build/install over running
+binaries or restart services as a soak prerequisite without explicit authorization.
+
+Use the existing `edge-agent/tools/soak_24h.sh` for service/resource samples with
+`DURATION_SEC=3600` and `INTERVAL_SEC=10`, plus the following observations:
+
+1. Record UTC start time, deployed agent/native/parser SHA-256 hashes, JetPack/DeepStream/MVS
+   versions, and the deployment/model identity. Record current tracker, input-size, confidence,
+   camera ROI, and frame-rate settings without changing them or retaining credentials.
+2. Confirm active GigE acquisition and advancing inference before starting the timed run. Record
+   baseline service and native process identities/restart counts, camera/branch/model counters,
+   memory, GPU/temperature telemetry, disk use, and spool counts.
+3. Alternate Live AI Monitor off/on in six ten-minute phases (60 minutes total), recording each
+   actual transition in UTC. During on phases verify decoded video and fresh AI overlays; during
+   off phases confirm inference continues. Keep the same deployment and camera settings throughout.
+4. Collect timestamped service/native and kernel diagnostics and telemetry for the full interval
+   in restricted files on the Edge. Native stderr already reaches the agent's journal. Extract
+   only reviewed, redacted diagnostics into shared reports; do not dump environments, camera
+   configuration, Event payloads, or raw journals into chat or Git.
+5. Require no service/native restart, CUDA/buffer-conversion/VisualTracker failure, unexpected
+   acquisition loss, or inference stall, and bounded resource/spool growth against recorded limits.
+   Record frame/inference progress and preview observations for each phase. Missing observations
+   make the result inconclusive; a short run cannot pass the 30–60 minute hardware gate.
+
+The existing soak script's PASS is only a service-level check. It cannot detect a native crash
+recovered by `IngestManager.Run`, and it does not sample GPU health, inference progress, or preview
+state. Its RTSP connection limit is not a GigE acquisition check. The `verify_*.sh` tools are
+scenario-specific: several launch another ingest manager and open cameras. Inspect their ownership
+and prerequisites before use; do not run them against the active GigE camera during this soak.
 
 ## Important Files
 
@@ -59,7 +108,8 @@ release candidate. Do not tune OCR thresholds or add features while runtime stab
 
 ## Important Constraints
 
-- Preserve the user's existing dirty worktree; inspect diffs before editing.
+- Inspect Git status/diffs before editing and preserve any user changes; the context review began
+  from a clean checkout, which is not proof of deployment or release readiness.
 - One native process owns camera acquisition. Do not reintroduce embedded Python/MJPEG MVS owners.
 - Keep media on the Edge and preserve outbound Edge/Worker communication.
 - Tracking is opt-in; explicit `false` must survive publish/deploy normalization.
@@ -92,8 +142,9 @@ python -m compileall -q ai-worker/python-worker
 python -m pytest -q ai-worker/python-worker/tests
 ```
 
-On the Jetson, build the CMake targets and use `edge-agent/tools/soak_24h.sh` plus the relevant
-`edge-agent/deepstream-runtime/tools/verify_*.sh` scripts. Record exact binary hashes and service logs.
+For this soak, observe the existing deployed binaries and follow the procedure above. Native source
+changes separately require CMake builds and applicable hardware tests on a compatible Jetson;
+portable validation does not qualify the native runtime.
 
 ## Open Questions
 

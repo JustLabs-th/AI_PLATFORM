@@ -17,7 +17,7 @@ import requests
 from PIL import Image
 
 from worker.config import load_config
-from worker.dataset import _fetch_export
+from worker.dataset import _fetch_export, _tls_verify
 
 log = logging.getLogger("augment_detect")
 
@@ -59,11 +59,14 @@ def _build_transform(transform_defs: list[dict]) -> A.Compose:
     )
 
 
-def _download_bytes(url: str) -> bytes:
+def _download_bytes(cfg, url: str) -> bytes:
     """Download image bytes from a presigned URL."""
-    resp = requests.get(url, verify=False, timeout=60)
-    resp.raise_for_status()
-    return resp.content
+    try:
+        resp = requests.get(url, verify=_tls_verify(cfg), timeout=60)
+        resp.raise_for_status()
+        return resp.content
+    except requests.RequestException:
+        raise RuntimeError("image download failed; check TLS trust and object access") from None
 
 
 def _upload_image(
@@ -85,7 +88,7 @@ def _upload_image(
     files = {"file": (filename, io.BytesIO(image_bytes), content_type)}
     data = {"source_type": "augmented"}
 
-    resp = requests.post(url, headers=headers, files=files, data=data, verify=False, timeout=60)
+    resp = requests.post(url, headers=headers, files=files, data=data, verify=_tls_verify(cfg), timeout=60)
     if resp.status_code not in (200, 201):
         raise RuntimeError(
             f"image upload failed: {resp.status_code} {resp.text[:300]}"
@@ -108,7 +111,7 @@ def _create_annotations(cfg, image_id: str, annotations: list[dict]) -> None:
         "Content-Type": "application/json",
     }
     body = {"annotations": annotations}
-    resp = requests.post(url, headers=headers, json=body, verify=False, timeout=30)
+    resp = requests.post(url, headers=headers, json=body, verify=_tls_verify(cfg), timeout=30)
     if resp.status_code not in (200, 201):
         raise RuntimeError(
             f"annotation batch failed: {resp.status_code} {resp.text[:300]}"
@@ -234,7 +237,7 @@ def augment_detect_job(
 
         # Download original image bytes
         try:
-            img_bytes = _download_bytes(download_url)
+            img_bytes = _download_bytes(cfg, download_url)
         except Exception as e:
             log.warning("augment_detect: download failed imageId=%s error=%s", img_id, e)
             skipped += 1

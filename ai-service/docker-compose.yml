@@ -8,15 +8,15 @@ services:
       AI_DB_HOST: "192.168.100.4"
       AI_DB_PORT: "5432"
       AI_DB_USER: "${AI_DB_USER:-jmadmindb}"
-      AI_DB_PASSWORD: "${AI_DB_PASSWORD}"
+      AI_DB_PASSWORD: "${AI_DB_PASSWORD:?AI_DB_PASSWORD is required}"
       AI_DB_NAME: "${AI_DB_NAME:-ai_db}"
       AI_DB_SSLMODE: "disable"
-      JWT_SECRET: "${JWT_SECRET:-6NljQjT6eb6jR5jLTkfQEcWDXp+JPrfyiMsXP+GA4DQ=}"
-      SERVICE_TOKEN: "${SERVICE_TOKEN:-dev-service-token}"
+      JWT_SECRET: "${JWT_SECRET:?JWT_SECRET is required}"
+      SERVICE_TOKEN: "${SERVICE_TOKEN:?SERVICE_TOKEN is required}"
       S3_ENDPOINT: "minio:9000"
-      S3_PUBLIC_URL: "${S3_PUBLIC_URL:-http://192.168.89.222:9000}"
-      S3_ACCESS_KEY: "${MINIO_ACCESS_KEY:-minioadmin}"
-      S3_SECRET_KEY: "${MINIO_SECRET_KEY:-minioadmin}"
+      S3_PUBLIC_URL: "${S3_PUBLIC_URL:-http://localhost:9000}"
+      S3_ACCESS_KEY: "${S3_ACCESS_KEY:-${MINIO_ACCESS_KEY:?S3_ACCESS_KEY is required}}"
+      S3_SECRET_KEY: "${S3_SECRET_KEY:-${MINIO_SECRET_KEY:?S3_SECRET_KEY is required}}"
       S3_BUCKET_NAME: "${S3_BUCKET_NAME:-ai-bucket}"
       S3_USE_SSL: "false"
     depends_on:
@@ -29,12 +29,11 @@ services:
   minio:
     image: minio/minio:latest
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     environment:
-      MINIO_ROOT_USER: "${MINIO_ACCESS_KEY:-minioadmin}"
-      MINIO_ROOT_PASSWORD: "${MINIO_SECRET_KEY:-minioadmin}"
-      MINIO_SERVER_URL: "${MINIO_SERVER_URL:-http://192.168.89.222:9000}"
+      MINIO_ROOT_USER: "${S3_ACCESS_KEY:-${MINIO_ACCESS_KEY:?S3_ACCESS_KEY is required}}"
+      MINIO_ROOT_PASSWORD: "${S3_SECRET_KEY:-${MINIO_SECRET_KEY:?S3_SECRET_KEY is required}}"
     volumes:
       - minio_data:/data
     command: server /data --console-address ":9001"
@@ -48,16 +47,20 @@ services:
   # สร้าง bucket อัตโนมัติตอน start
   minio-init:
     image: minio/mc:latest
+    environment:
+      S3_ACCESS_KEY: "${S3_ACCESS_KEY:-${MINIO_ACCESS_KEY:?S3_ACCESS_KEY is required}}"
+      S3_SECRET_KEY: "${S3_SECRET_KEY:-${MINIO_SECRET_KEY:?S3_SECRET_KEY is required}}"
+      S3_BUCKET_NAME: "${S3_BUCKET_NAME:-ai-bucket}"
     depends_on:
       minio:
         condition: service_healthy
     entrypoint: >
-      /bin/sh -c "
-        mc alias set local http://minio:9000 $${MINIO_ACCESS_KEY:-minioadmin} $${MINIO_SECRET_KEY:-minioadmin};
-        mc mb --ignore-existing local/$${S3_BUCKET_NAME:-ai-bucket};
-        mc anonymous set download local/$${S3_BUCKET_NAME:-ai-bucket};
-        echo 'MinIO bucket ready';
-      "
+      /bin/sh -ec '
+        mc alias set local http://minio:9000 "$${S3_ACCESS_KEY}" "$${S3_SECRET_KEY}";
+        mc mb --ignore-existing "local/$${S3_BUCKET_NAME}";
+        mc anonymous set none "local/$${S3_BUCKET_NAME}";
+        echo "MinIO bucket ready";
+      '
 
 volumes:
   minio_data:

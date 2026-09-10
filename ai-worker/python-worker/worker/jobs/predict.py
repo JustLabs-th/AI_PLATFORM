@@ -10,7 +10,7 @@ from typing import Any, Callable, Optional
 import requests
 
 from worker.config import load_config
-from worker.dataset import _fetch_export, _download_image
+from worker.dataset import _fetch_export, _download_image, _tls_verify
 
 log = logging.getLogger("predict_job")
 
@@ -45,7 +45,7 @@ def predict_job(
 
     with tempfile.TemporaryDirectory() as tmpdir:
         model_path = os.path.join(tmpdir, "model.pt")
-        _download_file(model_download_url, model_path)
+        _download_file(cfg, model_download_url, model_path)
 
         report(10, "Loading model")
         model = YOLO(model_path)
@@ -90,7 +90,7 @@ def predict_job(
             img_path = os.path.join(tmpdir, f"{img_id}{ext}")
 
             try:
-                _download_image(img_meta.get("downloadUrl", ""), img_path)
+                _download_image(cfg, img_meta.get("downloadUrl", ""), img_path)
             except Exception as e:
                 log.warning("predict_image_download_failed", extra={"imageId": img_id, "error": str(e)})
                 processed += 1
@@ -192,13 +192,17 @@ def _report_progress(report, processed: int, total: int) -> None:
     report(min(progress, 95), f"Processed {processed}/{total} images")
 
 
-def _download_file(url: str, dest: str) -> None:
+def _download_file(cfg, url: str, dest: str) -> None:
     """Download a file from a URL (presigned MinIO) to a local path."""
-    resp = requests.get(url, stream=True, timeout=300)
-    resp.raise_for_status()
-    with open(dest, "wb") as f:
-        for chunk in resp.iter_content(chunk_size=65536):
-            f.write(chunk)
+    try:
+        resp = requests.get(url, stream=True, verify=_tls_verify(cfg), timeout=300)
+        resp.raise_for_status()
+        with open(dest, "wb") as f:
+            for chunk in resp.iter_content(chunk_size=65536):
+                f.write(chunk)
+    except requests.RequestException:
+        raise RuntimeError("artifact download failed; check TLS trust and object access") from None
+
 
 
 def _post_annotations(cfg, image_id: str, annotations: list[dict], job_id: str = "") -> None:
@@ -213,7 +217,7 @@ def _post_annotations(cfg, image_id: str, annotations: list[dict], job_id: str =
     if job_id:
         body["jobId"] = job_id
     try:
-        resp = requests.post(url, data=json.dumps(body), headers=headers, verify=False, timeout=30)
+        resp = requests.post(url, data=json.dumps(body), headers=headers, verify=_tls_verify(cfg), timeout=30)
         if resp.status_code not in (200, 201):
             log.warning("annotations_post_failed", extra={
                 "imageId": image_id,

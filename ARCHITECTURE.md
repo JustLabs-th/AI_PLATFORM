@@ -6,7 +6,7 @@ legacy behavior are separated below.
 
 ## System context
 
-S-VIP separates its control plane from the real-time media plane. A browser uses the frontend and AI
+TIANYAN separates its control plane from the real-time media plane. A browser uses the frontend and AI
 Service. GPU Workers pull central jobs. Edge Agents pull desired deployments and operate cameras.
 PostgreSQL stores domain records; S3-compatible storage holds large media and model artifacts.
 
@@ -65,7 +65,10 @@ Migration 033 changes Edge ownership to a central registry and permits an unassi
 
 Large images, videos, evidence, packages, and model artifacts use S3-compatible storage through
 `ai-service/pkg/storage/s3.go`. The service uses an internal endpoint and returns controlled browser
-download URLs. Repository Compose currently supplies MinIO for local/development use.
+download URLs. Current source keeps the bucket private and signs authorized downloads, including
+Worker/Edge model delivery and curated package wheels. Production currently binds MinIO only to the
+platform host's private interface for those signed downloads; a dedicated TLS object gateway remains
+the intended endpoint. Repository Compose supplies loopback-bound MinIO for local/development use.
 
 In-memory hubs coordinate job/deployment streams, camera capture, and live-preview sessions.
 Consequently those interactive sessions do not survive an AI Service restart; durable job,
