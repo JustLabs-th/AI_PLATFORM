@@ -3427,6 +3427,10 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ### 2026-09-10
 
+- **High QC source remediation (Phase 11; SEC-06).** AI Service now parses one explicit
+  `BROWSER_ALLOWED_ORIGINS` setting at startup and uses it for both HTTP CORS and job/deployment
+  WebSocket upgrades. Unknown browser origins receive 403, service requests without Origin remain
+  compatible, and the unused `auth_token` cookie fallback is removed. Go tests pass; rollout pending.
 - **High QC source remediation (Phase 11; SEC-05).** Replaced access JWTs in WebSocket URLs with
   cryptographically random 30-second tickets issued through an authenticated endpoint, bound to a
   recognized job/deployment stream path, and consumed once. Both frontend clients acquire a new

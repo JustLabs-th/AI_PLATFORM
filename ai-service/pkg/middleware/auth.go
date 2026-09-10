@@ -71,11 +71,6 @@ func Auth(jwtManager *jwt.Manager, streamTickets *StreamTicketManager) func(http
 			authHeader := r.Header.Get("Authorization")
 			if authHeader != "" && strings.HasPrefix(authHeader, "Bearer ") {
 				tokenStr = strings.TrimPrefix(authHeader, "Bearer ")
-			} else {
-				cookie, err := r.Cookie("auth_token")
-				if err == nil {
-					tokenStr = cookie.Value
-				}
 			}
 
 			if tokenStr == "" {

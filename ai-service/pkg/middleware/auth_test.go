@@ -73,3 +73,21 @@ func TestAuth_RejectsAccessTokenInQueryString(t *testing.T) {
 		t.Fatalf("got status %d, want 401", rec.Code)
 	}
 }
+
+func TestAuth_RejectsAccessTokenCookie(t *testing.T) {
+	mgr := jwt.NewManager("test-secret")
+	token, err := mgr.GenerateAccessToken(domain.TokenClaims{UserID: "user-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := Auth(mgr, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Fatal("cookie access token must not reach the handler")
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/v1/projects", nil)
+	req.AddCookie(&http.Cookie{Name: "auth_token", Value: token})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("got status %d, want 401", rec.Code)
+	}
+}

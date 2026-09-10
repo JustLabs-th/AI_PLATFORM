@@ -45,6 +45,8 @@ under Known Issues is resolved.
   Service/frontend `1.10.10-auth-hardening` images are deployed provider-first. Browser WebSockets
   use 30-second, path-bound, single-use tickets, so
   access JWTs no longer travel in stream query strings. Other High, Medium, and Low findings remain mostly unimplemented.
+  SEC-06 is source-remediated with one validated HTTP/WebSocket origin allowlist and no cookie JWT
+  fallback; its AI Service rollout is pending.
 
 ## Known Issues
 
@@ -89,7 +91,7 @@ under Known Issues is resolved.
 
 The detailed evidence and remediation order are in `docs/qc-audit-2026-09-09.md`. SEC-01 through
 SEC-05 are fixed and operationally deployed.
-Other open findings include auth route matching, permissive WebSocket origins, unbounded multipart
+Other open findings include auth route matching, unbounded multipart
 buffering, transaction/race defects, hardcoded site
 addresses, and browser token storage.
 
@@ -108,6 +110,9 @@ addresses, and browser token storage.
 
 ## Recent Changes
 
+- Added a shared, startup-validated browser origin allowlist for AI Service HTTP CORS and both
+  WebSocket upgraders, and removed the dormant access-token cookie fallback. Source is verified;
+  production rollout is pending.
 - Deployed migration 034, AI Service, then frontend for SEC-04/SEC-05 as immutable
   `1.10.10-auth-hardening` images. Both containers are healthy; gateway root is 200 and missing-auth
   ticket/stream requests return 401.

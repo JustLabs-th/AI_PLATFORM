@@ -51,10 +51,14 @@ stability are not yet settled.
 - SEC-05 is implemented in source: job/deployment WebSockets obtain a random 30-second, path-bound,
   single-use ticket through authenticated `POST /v1/auth/stream-ticket`; query-string JWT support is removed.
   The compatible frontend is deployed. Both use immutable tag `1.10.10-auth-hardening` and are healthy.
+- SEC-06 is implemented and locally verified: HTTP CORS and both WebSocket upgraders share an
+  explicit `BROWSER_ALLOWED_ORIGINS` policy; unknown origins return 403 and cookie JWT auth is gone.
+  The new AI Service image is not deployed yet.
 
 ## Recommended Next Task
 
-Proceed to `SEC-06`, then `SEC-07` and `SEC-10`. SEC-04/SEC-05 are already deployed; do not repeat
+Deploy the SEC-06 AI Service with `BROWSER_ALLOWED_ORIGINS=https://ai.dxfa.srt`, then proceed to
+`SEC-07` and `SEC-10`. SEC-04/SEC-05 are already deployed; do not repeat
 their rollout. AI Service and Worker are already deployed with the Critical fixes; do not repeat
 their rollout unless a new image or rollback is required. The next release still needs version
 reconciliation and the separate GigE hardware soak.

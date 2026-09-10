@@ -134,6 +134,10 @@ func main() {
 	})
 
 	streamTickets := apimiddleware.NewStreamTicketManager(30 * time.Second)
+	originPolicy, err := apimiddleware.NewOriginPolicy(getEnv("BROWSER_ALLOWED_ORIGINS", "http://localhost:3000,http://localhost:3001"))
+	if err != nil {
+		log.Fatalf("invalid BROWSER_ALLOWED_ORIGINS: %v", err)
+	}
 
 	// router
 	router := chi.NewMux()
@@ -145,29 +149,7 @@ func main() {
 		getEnvInt("AUTH_RATE_LIMIT_PER_EMPLOYEE", 10),
 		time.Minute,
 	).Handler)
-	router.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			origin := r.Header.Get("Origin")
-			if origin != "" {
-				w.Header().Set("Access-Control-Allow-Origin", origin)
-				w.Header().Set("Access-Control-Allow-Credentials", "false")
-				w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization,Content-Type")
-				// Custom response headers are invisible to browser JS
-				// (response.headers.get(...) silently returns null) unless
-				// explicitly exposed here — the Live Preview frame poll
-				// depends on reading X-Session-Status/X-Frame-Sequence from
-				// the browser to detect a terminal session and to advance
-				// its "after" cursor.
-				w.Header().Set("Access-Control-Expose-Headers", "X-Frame-Sequence,X-Session-Status")
-			}
-			if r.Method == http.MethodOptions {
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	})
+	router.Use(originPolicy.Handler)
 	router.Use(apimiddleware.Auth(jwtManager, streamTickets))
 
 	// Huma's built-in /docs page hardcodes apiDescriptionUrl="/openapi.yaml"
@@ -196,10 +178,10 @@ func main() {
 	httphandler.NewDashboardHandler(api, projectUC, edgeUC)
 	httphandler.NewMediaHandler(api, router, mediaUC, projectUC, s3)
 	httphandler.NewModelHandler(api, modelUC, projectUC, mediaUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
-	workerH := httphandler.NewWorkerHandler(api, router, modelUC, mediaUC, projectUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"), jobHub, jwtManager)
+	workerH := httphandler.NewWorkerHandler(api, router, modelUC, mediaUC, projectUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"), jobHub, jwtManager, originPolicy.AllowsRequest)
 	workerH.RegisterImportRoute(router)
 	httphandler.NewEdgeHandler(router, edgeUC, modelUC, mediaUC, projectUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
-	httphandler.NewWorkflowHandler(api, router, workflowUC, projectUC, edgeUC, pkgUC, modelUC, quicksetupUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"), deployStatusHub)
+	httphandler.NewWorkflowHandler(api, router, workflowUC, projectUC, edgeUC, pkgUC, modelUC, quicksetupUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"), deployStatusHub, originPolicy.AllowsRequest)
 	httphandler.NewEventHandler(api, router, eventUC, projectUC, edgeUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
 	httphandler.NewProjectDashboardHandler(api, dashboardRepo, eventRepo, projectUC)
 	httphandler.NewCaptureHandler(api, router, captureUC, edgeUC, mediaUC, projectUC)

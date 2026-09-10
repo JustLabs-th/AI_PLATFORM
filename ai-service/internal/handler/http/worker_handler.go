@@ -47,10 +47,6 @@ func requireWorkerAuth(w http.ResponseWriter, r *http.Request) bool {
 
 // ── Handler ──────────────────────────────────────────────────────────────────
 
-var wsUpgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool { return true },
-}
-
 // DeviceInfo holds GPU/device metadata reported by a worker on heartbeat.
 type DeviceInfo struct {
 	Device        string    `json:"device"`
@@ -71,6 +67,7 @@ type WorkerHandler struct {
 	bucket      string
 	hub         *hub.JobHub
 	jwtMgr      *jwt.Manager
+	wsUpgrader  websocket.Upgrader
 	deviceMu    sync.RWMutex
 	deviceInfos map[string]DeviceInfo
 }
@@ -85,6 +82,7 @@ func NewWorkerHandler(
 	bucket string,
 	jobHub *hub.JobHub,
 	jwtMgr *jwt.Manager,
+	checkOrigin func(*http.Request) bool,
 ) *WorkerHandler {
 	h := &WorkerHandler{
 		modelUC:     modelUC,
@@ -94,6 +92,7 @@ func NewWorkerHandler(
 		bucket:      bucket,
 		hub:         jobHub,
 		jwtMgr:      jwtMgr,
+		wsUpgrader:  websocket.Upgrader{CheckOrigin: checkOrigin},
 		deviceInfos: make(map[string]DeviceInfo),
 	}
 
@@ -878,7 +877,7 @@ func (h *WorkerHandler) streamJob(w http.ResponseWriter, r *http.Request) {
 
 	jobID := chi.URLParam(r, "jobID")
 
-	conn, err := wsUpgrader.Upgrade(w, r, nil)
+	conn, err := h.wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}

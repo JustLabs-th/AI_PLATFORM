@@ -1121,10 +1121,11 @@ type WorkflowHandler struct {
 	allowlistMu     sync.RWMutex
 	allowlist       map[string]bool
 	deployStatusHub *hub.JobHub
+	wsUpgrader      websocket.Upgrader
 }
 
-func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.UseCase, projectUC *projectuc.UseCase, edgeUC *edgeuc.UseCase, pkgUC *packageuc.UseCase, modelUC *modeluc.UseCase, quicksetupUC *quicksetupuc.UseCase, s3 *storage.S3, bucket string, deployStatusHub *hub.JobHub) {
-	h := &WorkflowHandler{workflowUC: workflowUC, projectUC: projectUC, edgeUC: edgeUC, packageUC: pkgUC, modelUC: modelUC, quicksetupUC: quicksetupUC, storage: s3, bucket: bucket, deployStatusHub: deployStatusHub}
+func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.UseCase, projectUC *projectuc.UseCase, edgeUC *edgeuc.UseCase, pkgUC *packageuc.UseCase, modelUC *modeluc.UseCase, quicksetupUC *quicksetupuc.UseCase, s3 *storage.S3, bucket string, deployStatusHub *hub.JobHub, checkOrigin func(*http.Request) bool) {
+	h := &WorkflowHandler{workflowUC: workflowUC, projectUC: projectUC, edgeUC: edgeUC, packageUC: pkgUC, modelUC: modelUC, quicksetupUC: quicksetupUC, storage: s3, bucket: bucket, deployStatusHub: deployStatusHub, wsUpgrader: websocket.Upgrader{CheckOrigin: checkOrigin}}
 
 	// Load allowlist from DB; fall back to built-in defaults on error.
 	if al, err := pkgUC.AllowlistMap(context.Background()); err == nil {
@@ -1920,7 +1921,7 @@ func (h *WorkflowHandler) streamDeployment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	conn, err := wsUpgrader.Upgrade(w, r, nil)
+	conn, err := h.wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
