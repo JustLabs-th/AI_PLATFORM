@@ -57,10 +57,12 @@ stability are not yet settled.
   Worker/Edge traffic pass.
 - SEC-07 is implemented and locally verified: only exact registered Worker job callback POST paths
   bypass JWT for their handler-level service-token checks. The new AI Service image is not deployed.
+- SEC-10 was not publicly reachable in current code because global JWT middleware already protects
+  it; explicit Huma `requireAuth` and a regression test were added. Deploy with SEC-07.
 
 ## Recommended Next Task
 
-Proceed to `SEC-10`, then deploy the compatible SEC-07/SEC-10 AI Service image. SEC-04 through SEC-06 are already deployed; do not repeat
+Deploy the compatible SEC-07/SEC-10 AI Service image, then proceed to the next audit group. SEC-04 through SEC-06 are already deployed; do not repeat
 their rollout. AI Service and Worker are already deployed with the Critical fixes; do not repeat
 their rollout unless a new image or rollback is required. The next release still needs version
 reconciliation and the separate GigE hardware soak.

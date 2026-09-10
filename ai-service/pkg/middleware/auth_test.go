@@ -57,6 +57,18 @@ func TestAuth_StillRejectsUnauthenticatedAdminRoutes(t *testing.T) {
 	}
 }
 
+func TestAuth_RejectsUnauthenticatedPackageSearch(t *testing.T) {
+	mgr := jwt.NewManager("test-secret")
+	handler := Auth(mgr, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Fatal("unauthenticated package search must not reach the handler")
+	}))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/python-packages?search=torch", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("got status %d, want 401", rec.Code)
+	}
+}
+
 func TestAuth_RejectsAccessTokenInQueryString(t *testing.T) {
 	mgr := jwt.NewManager("test-secret")
 	token, err := mgr.GenerateAccessToken(domain.TokenClaims{UserID: "user-1"})

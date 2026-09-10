@@ -1378,6 +1378,7 @@ func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.
 		Path:        "/v1/python-packages",
 		Summary:     "Search allowed Python packages",
 		Tags:        []string{"Python Packages"},
+		Middlewares: huma.Middlewares{requireAuth},
 	}, h.searchPackages)
 
 	huma.Register(api, huma.Operation{

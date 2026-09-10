@@ -49,6 +49,8 @@ under Known Issues is resolved.
   production AI Service runs immutable `1.10.11-origin-policy` and passed origin/service smoke tests.
   SEC-07 is source-remediated with exact method/path matching for Worker job callback exclusions;
   rollout is pending.
+  SEC-10 was verified as already protected by global JWT middleware; its Huma operation now also
+  declares `requireAuth` explicitly. Rollout is pending with SEC-07.
 
 ## Known Issues
 
@@ -111,6 +113,8 @@ addresses, and browser token storage.
 
 ## Recent Changes
 
+- Verified package search was already globally JWT-protected and searches only the curated in-memory
+  allowlist; added explicit Huma `requireAuth` plus a path-specific regression test for SEC-10.
 - Replaced global worker-callback suffix authentication bypasses with exact registered POST path
   matching for SEC-07; regression tests cover nested, wrong-method, and extra-segment routes.
 - Deployed the shared, startup-validated browser origin allowlist for AI Service HTTP CORS and both
