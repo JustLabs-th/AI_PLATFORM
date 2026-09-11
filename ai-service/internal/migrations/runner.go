@@ -47,7 +47,7 @@ func Discover(source fs.FS) ([]Migration, error) {
 	return found, nil
 }
 
-func Apply(ctx context.Context, db *sql.DB, migrations []Migration, baseline bool) error {
+func Apply(ctx context.Context, db *sql.DB, migrations []Migration, baselineThrough string) error {
 	if _, err := db.ExecContext(ctx, ledgerDDL); err != nil {
 		return fmt.Errorf("create migration ledger: %w", err)
 	}
@@ -56,6 +56,7 @@ func Apply(ctx context.Context, db *sql.DB, migrations []Migration, baseline boo
 		if err != nil {
 			return fmt.Errorf("begin %s: %w", migration.Filename, err)
 		}
+		baseline := baselineThrough != "" && migration.Filename <= baselineThrough
 		if err := applyOne(ctx, tx, migration, baseline); err != nil {
 			_ = tx.Rollback()
 			return err

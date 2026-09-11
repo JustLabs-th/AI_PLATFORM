@@ -117,8 +117,9 @@ storage.
 ## Recent Changes
 
 - Added a migration runner with full-filename/checksum tracking, transactional advisory locking,
-  guarded existing-schema baseline mode, immutable-image packaging, and CI execution. All 36
-  migrations pass from an empty PostgreSQL database and rerun idempotently.
+  guarded existing-schema baseline mode, immutable-image packaging, and CI execution. Production
+  inspection found migration 030 missing while later schema was present; forward migration 035
+  repairs the missing session definition. All 37 migrations pass from an empty PostgreSQL database.
 - Added hard multipart body caps and 413 responses across AI Service uploads, reduced multipart
   parsing memory to 8 MB with temporary-file cleanup, and streamed model/video bodies to MinIO.
   Deployed AI Service/frontend `1.10.13-upload-limits`; health, gateway, and oversized-body 413

@@ -68,7 +68,9 @@ stability are not yet settled.
 - OPS-02 is implemented and locally integration-tested: the immutable AI Service image includes a
   migration runner and SQL files; `schema_migrations` keys by full filename with SHA-256, per-file
   transactions use an advisory lock, CI uses the runner, and a guarded baseline supports the
-  verified existing production schema. The one-time production baseline and rollout are pending.
+  verified existing production schema. Production inspection found migration 030's definition
+  column missing; forward migration 035 repairs it after baselining through 034. The one-time
+  production baseline and rollout are pending.
 
 ## Recommended Next Task
 

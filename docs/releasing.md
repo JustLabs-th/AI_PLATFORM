@@ -27,7 +27,7 @@ docker run --rm --env-file /protected/ai-service.env \
 
 The command exits non-zero on SQL failure or checksum drift. Do not continue the rollout when it
 fails. Existing databases without `schema_migrations` require a separately reviewed one-time
-baseline after their schema has been verified against every migration file.
+baseline through the last verified migration filename. Later files run normally.
 
 Required smoke tests:
 

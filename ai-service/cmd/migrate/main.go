@@ -21,10 +21,10 @@ func env(key, fallback string) string {
 }
 
 func main() {
-	baseline := flag.Bool("baseline", false, "record current migration files without executing them")
+	baselineThrough := flag.String("baseline-through", "", "record migrations through this verified filename without executing them")
 	directory := flag.String("dir", "migrations", "directory containing forward SQL migrations")
 	flag.Parse()
-	if *baseline && os.Getenv("MIGRATION_BASELINE_CONFIRMED") != "yes" {
+	if *baselineThrough != "" && os.Getenv("MIGRATION_BASELINE_CONFIRMED") != "yes" {
 		log.Fatal("baseline requires MIGRATION_BASELINE_CONFIRMED=yes after schema verification")
 	}
 
@@ -43,11 +43,11 @@ func main() {
 	if err := db.PingContext(context.Background()); err != nil {
 		log.Fatalf("connect database: %v", err)
 	}
-	if err := migrations.Apply(context.Background(), db, found, *baseline); err != nil {
+	if err := migrations.Apply(context.Background(), db, found, *baselineThrough); err != nil {
 		log.Fatal(err)
 	}
-	if *baseline {
-		log.Printf("baselined %d migration files", len(found))
+	if *baselineThrough != "" {
+		log.Printf("migration state current; verified history baselined through %s", *baselineThrough)
 		return
 	}
 	log.Printf("migration state current (%d files)", len(found))

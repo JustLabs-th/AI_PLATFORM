@@ -52,8 +52,9 @@ docker run --rm --env-file /protected/ai-service.env \
 ```
 
 For an existing database only, inspect and verify that every current migration is already present,
-then initialize the ledger once with `MIGRATION_BASELINE_CONFIRMED=yes` and `-baseline`. Baseline
-does not execute SQL. Never baseline a new or partially migrated database.
+then initialize the ledger once with `MIGRATION_BASELINE_CONFIRMED=yes` and
+`-baseline-through <last-verified-filename>`. Files through that name are recorded without executing
+SQL; later files are applied normally. Never baseline a new database or an unverified migration.
 
 The local Compose initialization applies migrations on a fresh volume. Mock data is optional:
 

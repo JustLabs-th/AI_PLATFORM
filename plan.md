@@ -3430,8 +3430,9 @@ duration; stable error code; redacted error message; core resource metrics.
 - **Migration tracking source remediation (Phase 11; OPS-02).** Added an immutable-image migration
   command that applies lexical SQL files transactionally, tracks full filenames and SHA-256 values,
   serializes concurrent runs with an advisory lock, and supports a guarded one-time baseline for a
-  verified existing schema. CI now uses the runner. All 36 migrations apply from an empty database
-  and a second run is idempotent; production baseline/rollout is pending.
+  verified existing schema. CI now uses the runner. Production inspection found migration 030
+  missing while later schema was present, so forward migration 035 repairs the absent definition
+  column. All 37 migrations apply from an empty database; production baseline/rollout is pending.
 
 - **High QC source remediation (Phase 11; SEC-08).** Added endpoint-specific hard request caps to
   every AI Service multipart path, bounded parser memory at 8 MB, removed multipart temporary files,
