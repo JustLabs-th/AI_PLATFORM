@@ -72,11 +72,17 @@ stability are not yet settled.
   column missing; forward migration 035 repairs it after baselining through 034. The one-time
   production baseline and rollout are complete. The ledger contains 37 entries, a normal rerun is
   idempotent, and AI Service `1.10.14-migration-runner` plus the gateway are healthy.
+- HARD-04 is remediated in source: deployment reads per-component versions from the manifest,
+  injects AI Service/Edge Go versions and Worker/frontend build versions, and CI verifies the
+  wiring plus frontend package metadata. Manifest-version AI/frontend images Docker builds, Edge ARM64
+  build, and deployment dry-run pass. New release artifact hashes remain pending.
 
 ## Recommended Next Task
 
-Proceed to `HARD-04` version reconciliation. SEC-04 through SEC-08, SEC-10, and OPS-02 are deployed;
-do not repeat their rollout. The separate GigE hardware soak remains.
+Proceed to `HARD-01`, first verifying whether any legacy frontend request path still reaches a
+hardcoded HTTP IP. SEC-04 through SEC-08, SEC-10, and OPS-02 are deployed; do not repeat their
+rollout. HARD-04 source remediation is complete, while release artifact hashes and the separate
+GigE hardware soak remain.
 
 Run a controlled GigE soak on the target Jetson with a known deployment, Live AI Monitor alternately
 enabled/disabled, and timestamped system/native logs. First establish whether the prior GPU crash is

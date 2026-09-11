@@ -18,16 +18,36 @@ if (-not (Test-Path -LiteralPath $Config)) {
 }
 $settings = Import-PowerShellDataFile -LiteralPath $Config
 
-if (-not $Version) {
-    $manifest = Get-Content -LiteralPath (Join-Path $workspace "platform-version.yaml")
-    $line = $manifest | Where-Object { $_ -match "^platform_version:\s*(\S+)" } | Select-Object -First 1
-    if (-not $line -or $line -notmatch "^platform_version:\s*(\S+)") {
-        throw "platform_version is missing from platform-version.yaml"
+function Get-ManifestComponentVersions([string]$Path) {
+    $versions = @{}
+    $insideComponents = $false
+    foreach ($line in (Get-Content -LiteralPath $Path)) {
+        if ($line -match '^components:\s*$') { $insideComponents = $true; continue }
+        if ($insideComponents -and $line -match '^\S') { break }
+        if ($insideComponents -and $line -match '^\s{2}(frontend|ai_service|ai_worker|edge_agent):\s*(\S+)\s*$') {
+            $versions[$Matches[1]] = $Matches[2]
+        }
     }
-    $Version = $Matches[1]
+    foreach ($name in @('frontend', 'ai_service', 'ai_worker', 'edge_agent')) {
+        if (-not $versions.ContainsKey($name)) { throw "components.$name is missing from platform-version.yaml" }
+    }
+    return $versions
 }
-if ($Version -notmatch "^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$") {
-    throw "Version must be SemVer, got: $Version"
+
+$manifestVersions = Get-ManifestComponentVersions (Join-Path $workspace "platform-version.yaml")
+$componentVersions = @{
+    "ai-service" = $manifestVersions.ai_service
+    "frontend" = $manifestVersions.frontend
+    "ai-worker" = $manifestVersions.ai_worker
+    "edge-agent" = $manifestVersions.edge_agent
+}
+if ($Version) {
+    foreach ($name in @($componentVersions.Keys)) { $componentVersions[$name] = $Version }
+}
+foreach ($name in $componentVersions.Keys) {
+    if ($componentVersions[$name] -notmatch "^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$") {
+        throw "Version for $name must be SemVer, got: $($componentVersions[$name])"
+    }
 }
 
 $selected = if ($Component -eq "all") {
@@ -91,9 +111,9 @@ Require-Setting $registry "Registry"
 Require-Setting $namespace "Namespace"
 
 $images = @{
-    "ai-service" = "$registry/$namespace/ai-service:$Version"
-    "frontend"   = "$registry/$namespace/ai-frontend:$Version"
-    "ai-worker"  = "$registry/$namespace/ai-worker:$Version"
+    "ai-service" = "$registry/$namespace/ai-service:$($componentVersions['ai-service'])"
+    "frontend"   = "$registry/$namespace/ai-frontend:$($componentVersions['frontend'])"
+    "ai-worker"  = "$registry/$namespace/ai-worker:$($componentVersions['ai-worker'])"
 }
 
 function Build-And-Push([string]$Name, [string]$Context, [string[]]$BuildArgs = @()) {
@@ -123,7 +143,10 @@ function Deploy-PlatformService([string]$Service) {
     ) -Mutates
 
     $envPrefix = "AI_SERVICE_IMAGE='$($images["ai-service"])' FRONTEND_IMAGE='$($images["frontend"])'"
-    $remote = "cd '$($settings.Platform.RemoteDir)' && $envPrefix docker compose -f docker-compose.prod.yml pull $Service && $envPrefix docker compose -f docker-compose.prod.yml up -d --no-deps $Service"
+    $migrationStep = if ($Service -eq "ai-service") {
+        " && docker run --rm --env-file .env --entrypoint ./migrate '$($images['ai-service'])'"
+    } else { "" }
+    $remote = "cd '$($settings.Platform.RemoteDir)' && $envPrefix docker compose -f docker-compose.prod.yml pull $Service$migrationStep && $envPrefix docker compose -f docker-compose.prod.yml up -d --no-deps $Service"
     Invoke-Step -Title "deploy $Service" -File "ssh" -Arguments @($target, $remote) -Mutates
 }
 
@@ -164,7 +187,8 @@ function Deploy-Worker {
 
 function Build-EdgeArtifact {
     $artifactDir = Join-Path $workspace "artifacts"
-    $artifact = Join-Path $artifactDir "edge-agent-linux-arm64-$Version"
+    $edgeVersion = $componentVersions["edge-agent"]
+    $artifact = Join-Path $artifactDir "edge-agent-linux-arm64-$edgeVersion"
     if (-not $SkipBuild) {
         New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
         $oldCgo = $env:CGO_ENABLED
@@ -175,7 +199,7 @@ function Build-EdgeArtifact {
             $env:GOOS = "linux"
             $env:GOARCH = "arm64"
             Invoke-Step -Title "build edge-agent" -File "go" `
-                -Arguments @("build", "-trimpath", "-ldflags=-s -w", "-o", $artifact, ".") `
+                -Arguments @("build", "-trimpath", "-ldflags=-s -w -X main.version=$edgeVersion", "-o", $artifact, ".") `
                 -WorkingDirectory (Join-Path $workspace "edge-agent")
         } finally {
             $env:CGO_ENABLED = $oldCgo
@@ -193,17 +217,18 @@ function Build-EdgeArtifact {
     Write-Host "  SHA256: $hash"
 }
 
-Write-Host "Platform deploy version $Version; components: $($selected -join ', ')" -ForegroundColor Green
+$versionSummary = ($selected | ForEach-Object { "$_=$($componentVersions[$_])" }) -join ", "
+Write-Host "Component versions: $versionSummary" -ForegroundColor Green
 if (-not $Execute) {
     Write-Host "DRY-RUN mode. Builds/checks run locally; push and remote mutations are skipped." -ForegroundColor Yellow
 }
 
 if ("ai-service" -in $selected) {
-    Build-And-Push "ai-service" "ai-service"
+    Build-And-Push "ai-service" "ai-service" @("--build-arg", "APP_VERSION=$($componentVersions['ai-service'])")
     Deploy-PlatformService "ai-service"
 }
 if ("ai-worker" -in $selected) {
-    Build-And-Push "ai-worker" "ai-worker/python-worker" @("--build-arg", "APP_VERSION=$Version")
+    Build-And-Push "ai-worker" "ai-worker/python-worker" @("--build-arg", "APP_VERSION=$($componentVersions['ai-worker'])")
     Deploy-Worker
 }
 if ("edge-agent" -in $selected) {
@@ -212,7 +237,7 @@ if ("edge-agent" -in $selected) {
 if ("frontend" -in $selected) {
     Require-Setting $settings.Platform.ApiBaseUrl "Platform.ApiBaseUrl"
     $apiBase = $settings.Platform.ApiBaseUrl
-    Build-And-Push "frontend" "frontend" @("--build-arg", "NEXT_PUBLIC_AI_API_BASE_URL=$apiBase")
+    Build-And-Push "frontend" "frontend" @("--build-arg", "NEXT_PUBLIC_AI_API_BASE_URL=$apiBase", "--build-arg", "NEXT_PUBLIC_APP_VERSION=$($componentVersions['frontend'])")
     Deploy-FrontendService
 }
 

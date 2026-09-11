@@ -91,7 +91,6 @@ jobs:
           AI_DB_PASSWORD: ci
           AI_DB_NAME: ai_ci
         run: go run ./cmd/migrate
-          done
       - name: Verify migration-owned tables
         run: |
           psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U ci -d ai_ci \
@@ -162,6 +161,14 @@ jobs:
           assert required_components == set(data["components"])
           assert required_contracts == set(data["contracts"])
           assert data["rolling_compatibility"]["deploy_order"][0] == "migrations"
+          import json, re
+          package = json.loads(pathlib.Path("frontend/package.json").read_text())
+          assert package["version"] == data["components"]["frontend"]
+          assert re.search(r'var appVersion = "dev"', pathlib.Path("ai-service/cmd/api/main.go").read_text())
+          assert re.search(r'var version = "dev"', pathlib.Path("edge-agent/main.go").read_text())
+          deploy = pathlib.Path("deploy/deploy.ps1").read_text()
+          assert "Get-ManifestComponentVersions" in deploy
+          assert "-X main.version=" in deploy
           PY
       - name: Verify required runbooks
         run: |

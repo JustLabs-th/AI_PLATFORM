@@ -3427,6 +3427,12 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ### 2026-09-10
 
+- **Version source reconciliation (Phase 11; HARD-04).** Deployment now reads component versions
+  from `platform-version.yaml`, injects AI Service/Edge versions with linker flags and Worker/
+  frontend versions with build args, and retains `-Version` as an explicit compatibility override.
+  CI checks the wiring and frontend package match. Manifest-version Docker builds, Edge ARM64 build,
+  and deployment dry-run pass; new release artifact hashes remain pending.
+
 - **Migration tracking source remediation (Phase 11; OPS-02).** Added an immutable-image migration
   command that applies lexical SQL files transactionally, tracks full filenames and SHA-256 values,
   serializes concurrent runs with an advisory lock, and supports a guarded one-time baseline for a

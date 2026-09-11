@@ -82,8 +82,9 @@ under Known Issues is resolved.
 
 ### Release and operations
 
-- `edge-agent/main.go` reports `1.9.18`, while recent deployment/build naming used `1.9.19`; and
-  `platform-version.yaml` declares Edge Agent `1.0.5`. These identifiers must be reconciled.
+- Component release builds now receive versions from `platform-version.yaml`, and CI checks the
+  injection wiring/package metadata. New traceable release artifacts still need to be built and
+  recorded before `released` can become true.
 - `platform-version.yaml` has null artifact digests and `released: false`; it is not proof of the
   binaries currently installed on devices.
 - Migrations are plain SQL files without an application-level migration ledger/runner; the audit
@@ -116,6 +117,9 @@ storage.
 
 ## Recent Changes
 
+- Made `platform-version.yaml` the component-version source for deployment builds, added Go linker
+  injection for AI Service/Edge, build args for Worker/frontend, and CI drift checks. The deployment
+  script now uses per-component tags while preserving its explicit `-Version` override.
 - Added a migration runner with full-filename/checksum tracking, transactional advisory locking,
   guarded existing-schema baseline mode, immutable-image packaging, and CI execution. Production
   inspection found migration 030 missing while later schema was present; forward migration 035

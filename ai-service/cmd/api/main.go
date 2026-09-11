@@ -36,6 +36,9 @@ import (
 	_ "github.com/lib/pq"
 )
 
+// appVersion is injected from platform-version.yaml by deploy/deploy.ps1.
+var appVersion = "dev"
+
 func main() {
 	_ = godotenv.Load()
 	if err := validateRequiredSecrets(); err != nil {
@@ -165,7 +168,7 @@ func main() {
 	// own with a *relative* apiDescriptionUrl instead — relative URLs
 	// resolve correctly regardless of what path prefix (if any) sits in
 	// front of this service.
-	humaConfig := huma.DefaultConfig("AI Service API", "1.0.0")
+	humaConfig := huma.DefaultConfig("AI Service API", appVersion)
 	humaConfig.DocsPath = ""
 	api := humachi.New(router, humaConfig)
 	router.Get("/docs", serveAPIDocs)

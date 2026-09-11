@@ -9,7 +9,8 @@ import (
 	"syscall"
 )
 
-const version = "1.9.18"
+// version is injected from platform-version.yaml by deploy/deploy.ps1.
+var version = "dev"
 
 var gRuntimeManager *RuntimeManager
 var gPythonToolsDir string

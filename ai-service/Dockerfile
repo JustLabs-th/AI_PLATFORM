@@ -1,9 +1,10 @@
 FROM golang:1.24-alpine AS builder
+ARG APP_VERSION=dev
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -o ai-service ./cmd/api
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-X main.appVersion=${APP_VERSION}" -o ai-service ./cmd/api
 RUN CGO_ENABLED=0 GOOS=linux go build -o migrate ./cmd/migrate
 
 FROM alpine:3.21

@@ -6,7 +6,7 @@ components:
   frontend: 0.1.2
   ai_service: 0.1.1
   ai_worker: 0.1.0
-  edge_agent: 1.0.5
+  edge_agent: 1.9.18
 
 contracts:
   browser_api: v1
