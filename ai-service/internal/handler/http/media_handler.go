@@ -601,10 +601,11 @@ func (h *MediaHandler) uploadImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		http.Error(w, `{"error":"invalid multipart form"}`, http.StatusBadRequest)
+	cleanup, ok := parseLimitedMultipart(w, r, maxImageUploadBytes)
+	if !ok {
 		return
 	}
+	defer cleanup()
 	file, header, err := r.FormFile("image")
 	if err != nil {
 		http.Error(w, `{"error":"missing image field"}`, http.StatusBadRequest)
@@ -667,11 +668,11 @@ func (h *MediaHandler) importZip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	const maxZipBytes = 2 << 30 // 2 GB
-	if err := r.ParseMultipartForm(maxZipBytes); err != nil {
-		http.Error(w, `{"error":"invalid multipart form"}`, http.StatusBadRequest)
+	cleanup, ok := parseLimitedMultipart(w, r, maxZipUploadBytes)
+	if !ok {
 		return
 	}
+	defer cleanup()
 	file, _, err := r.FormFile("file")
 	if err != nil {
 		http.Error(w, `{"error":"missing file field"}`, http.StatusBadRequest)
@@ -679,7 +680,7 @@ func (h *MediaHandler) importZip(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	buf, err := io.ReadAll(io.LimitReader(file, maxZipBytes))
+	buf, err := io.ReadAll(io.LimitReader(file, maxZipUploadBytes))
 	if err != nil {
 		http.Error(w, `{"error":"failed to read file"}`, http.StatusInternalServerError)
 		return

@@ -3427,6 +3427,12 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ### 2026-09-10
 
+- **High QC source remediation (Phase 11; SEC-08).** Added endpoint-specific hard request caps to
+  every AI Service multipart path, bounded parser memory at 8 MB, removed multipart temporary files,
+  and streamed model artifact/pretrained/video uploads into MinIO. Preserved the 2 GB ZIP/video
+  contract and reduced the frontend's generic 8 GB body settings to 2 GB. Local rollout validation
+  is pending completion.
+
 - **High QC verification/hardening (Phase 11; SEC-10).** Repository inspection corrected the audit:
   global JWT middleware already rejects unauthenticated `/v1/python-packages`, and the handler only
   searches the curated in-memory allowlist rather than PyPI. Added explicit Huma `requireAuth` to

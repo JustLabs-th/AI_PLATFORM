@@ -236,10 +236,11 @@ func (h *EdgeHandler) uploadImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		jsonError(w, "invalid multipart form", http.StatusBadRequest)
+	cleanup, ok := parseLimitedMultipart(w, r, maxImageUploadBytes)
+	if !ok {
 		return
 	}
+	defer cleanup()
 	file, header, err := r.FormFile("image")
 	if err != nil {
 		jsonError(w, "missing image field", http.StatusBadRequest)

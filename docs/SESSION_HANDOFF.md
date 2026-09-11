@@ -60,13 +60,15 @@ stability are not yet settled.
 - SEC-10 was not publicly reachable in current code because global JWT middleware already protects
   it; explicit Huma `requireAuth` and a regression test were added. Production runs both changes in
   immutable `1.10.12-front-door` and smoke checks pass.
+- SEC-08 is implemented and locally verified: all multipart handlers enforce endpoint-specific
+  request caps, parser memory is bounded at 8 MB with temporary-file cleanup, and model/video
+  uploads stream to MinIO. The 2 GB ZIP/video contract remains available. Production rollout is pending.
 
 ## Recommended Next Task
 
-Proceed to the next audit group starting with `SEC-08`. SEC-04 through SEC-07 and SEC-10 are already deployed; do not repeat
-their rollout. AI Service and Worker are already deployed with the Critical fixes; do not repeat
-their rollout unless a new image or rollback is required. The next release still needs version
-reconciliation and the separate GigE hardware soak.
+Deploy and smoke-test the SEC-08 AI Service/frontend changes provider-first, then proceed to
+`OPS-02` migration tracking. SEC-04 through SEC-07 and SEC-10 are already deployed; do not repeat
+their rollout. The next release still needs version reconciliation and the separate GigE hardware soak.
 
 Run a controlled GigE soak on the target Jetson with a known deployment, Live AI Monitor alternately
 enabled/disabled, and timestamped system/native logs. First establish whether the prior GPU crash is

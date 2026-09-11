@@ -3,9 +3,9 @@ const nextConfig = {
   reactStrictMode: true,
   experimental: {
     serverActions: {
-      bodySizeLimit: '8gb',
+      bodySizeLimit: '2gb',
     },
-    middlewareClientMaxBodySize: '8gb', 
+    proxyClientMaxBodySize: '2gb',
   },
   serverExternalPackages: ['socket.io', 'mssql', 'archiver'],
 };

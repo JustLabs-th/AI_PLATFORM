@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -400,10 +399,11 @@ func (h *WorkerHandler) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	jobID := chi.URLParam(r, "jobID")
 
-	if err := r.ParseMultipartForm(500 << 20); err != nil {
-		http.Error(w, `{"error":"bad multipart"}`, http.StatusBadRequest)
+	cleanup, ok := parseLimitedMultipart(w, r, maxArtifactUploadBytes)
+	if !ok {
 		return
 	}
+	defer cleanup()
 	file, fh, err := r.FormFile("file")
 	if err != nil {
 		http.Error(w, `{"error":"no file"}`, http.StatusBadRequest)
@@ -420,13 +420,7 @@ func (h *WorkerHandler) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 		contentType = "application/octet-stream"
 	}
 
-	data, err := io.ReadAll(file)
-	if err != nil {
-		http.Error(w, `{"error":"read failed"}`, http.StatusInternalServerError)
-		return
-	}
-
-	if err := h.storage.PutObject(r.Context(), h.bucket, storageKey, data, contentType); err != nil {
+	if err := h.storage.Upload(r.Context(), storageKey, contentType, fh.Size, file); err != nil {
 		http.Error(w, `{"error":"upload failed"}`, http.StatusInternalServerError)
 		return
 	}
@@ -680,10 +674,11 @@ func (h *WorkerHandler) uploadImageInternal(w http.ResponseWriter, r *http.Reque
 	}
 	datasetID := chi.URLParam(r, "datasetID")
 
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		writeJSON(w, map[string]any{"success": false, "error": "invalid multipart form"})
+	cleanup, ok := parseLimitedMultipart(w, r, maxImageUploadBytes)
+	if !ok {
 		return
 	}
+	defer cleanup()
 	file, header, err := r.FormFile("file")
 	if err != nil {
 		writeJSON(w, map[string]any{"success": false, "error": "missing file field"})
@@ -736,11 +731,11 @@ func (h *WorkerHandler) importModel(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[import_debug] Content-Length: %s", r.Header.Get("Content-Length"))
 	log.Printf("[import_debug] Transfer-Encoding: %s", r.Header.Get("Transfer-Encoding"))
 
-	if err := r.ParseMultipartForm(500 << 20); err != nil {
-		log.Printf("[worker_handler] ParseMultipartForm err: %v\n", err)
-		http.Error(w, `{"error":"bad multipart"}`, http.StatusBadRequest)
+	cleanup, ok := parseLimitedMultipart(w, r, maxArtifactUploadBytes)
+	if !ok {
 		return
 	}
+	defer cleanup()
 	file, fh, err := r.FormFile("model")
 	if err != nil {
 		log.Printf("[worker_handler] FormFile err: %v\n", err)
@@ -785,16 +780,10 @@ func (h *WorkerHandler) importModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, err := io.ReadAll(file)
-	if err != nil {
-		http.Error(w, `{"error":"read failed"}`, http.StatusInternalServerError)
-		return
-	}
-
 	ext := filepath.Ext(fh.Filename)
 	storageKey := fmt.Sprintf("models/pretrained/%s/%d%s", p.ID, time.Now().UnixNano(), ext)
 
-	if err := h.storage.PutObject(ctx, h.bucket, storageKey, data, "application/octet-stream"); err != nil {
+	if err := h.storage.Upload(ctx, storageKey, "application/octet-stream", fh.Size, file); err != nil {
 		log.Printf("[worker_handler] PutObject err: %v\n", err)
 		http.Error(w, `{"error":"upload failed"}`, http.StatusInternalServerError)
 		return
@@ -975,10 +964,11 @@ func (h *WorkerHandler) predictVideo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := r.ParseMultipartForm(2000 << 20); err != nil { // 2 GB limit
-		http.Error(w, `{"error":"bad multipart"}`, http.StatusBadRequest)
+	cleanup, ok := parseLimitedMultipart(w, r, maxVideoUploadBytes)
+	if !ok {
 		return
 	}
+	defer cleanup()
 	file, fh, err := r.FormFile("file")
 	if err != nil {
 		http.Error(w, `{"error":"no file"}`, http.StatusBadRequest)
@@ -1002,12 +992,7 @@ func (h *WorkerHandler) predictVideo(w http.ResponseWriter, r *http.Request) {
 	ext := filepath.Ext(fh.Filename)
 	storageKey := fmt.Sprintf("videos/%s/%d%s", p.ID, time.Now().UnixNano(), ext)
 
-	data, err := io.ReadAll(file)
-	if err != nil {
-		http.Error(w, `{"error":"read failed"}`, http.StatusInternalServerError)
-		return
-	}
-	if err := h.storage.PutObject(ctx, h.bucket, storageKey, data, "video/mp4"); err != nil {
+	if err := h.storage.Upload(ctx, storageKey, "video/mp4", fh.Size, file); err != nil {
 		http.Error(w, `{"error":"upload failed"}`, http.StatusInternalServerError)
 		return
 	}

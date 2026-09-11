@@ -2818,10 +2818,11 @@ func (h *WorkflowHandler) adminUploadPackageFile(w http.ResponseWriter, r *http.
 	}
 	packageName := chi.URLParam(r, "package_name")
 
-	if err := r.ParseMultipartForm(200 << 20); err != nil {
-		http.Error(w, `{"error":"bad multipart"}`, http.StatusBadRequest)
+	cleanup, ok := parseLimitedMultipart(w, r, maxPackageUploadBytes)
+	if !ok {
 		return
 	}
+	defer cleanup()
 	file, fh, err := r.FormFile("file")
 	if err != nil {
 		http.Error(w, `{"error":"no file"}`, http.StatusBadRequest)

@@ -1,6 +1,6 @@
 # Project Status
 
-Snapshot: 2026-09-10. Repository inspection started from a clean working tree at `3ff8f6f`
+Snapshot: 2026-09-11. Repository inspection started from a clean working tree at `3ff8f6f`
 (`Merge branch 'feat/workflow-sessions-phase8'`). “Implemented” below means present in repository
 source, not necessarily deployed. Release metadata is not reliable until the version contradiction
 under Known Issues is resolved.
@@ -50,6 +50,9 @@ under Known Issues is resolved.
   SEC-07 is deployed with exact method/path matching for Worker job callback exclusions.
   SEC-10 was verified as already protected by global JWT middleware; its Huma operation now also
   declares `requireAuth` explicitly. Both run in production image `1.10.12-front-door`.
+  SEC-08 is remediated in source with endpoint-specific multipart request caps, an 8 MB parser
+  memory budget, temporary-file cleanup, and streaming MinIO writes for model/video uploads;
+  production rollout is pending.
 
 ## Known Issues
 
@@ -94,8 +97,8 @@ under Known Issues is resolved.
 
 The detailed evidence and remediation order are in `docs/qc-audit-2026-09-09.md`. SEC-01 through
 SEC-05 are fixed and operationally deployed.
-Other open findings include unbounded multipart buffering, transaction/race defects, hardcoded site
-addresses, and browser token storage.
+Other open findings include transaction/race defects, hardcoded site addresses, and browser token
+storage. SEC-08 upload hardening is implemented but not yet deployed.
 
 ## Current Decisions
 
@@ -112,6 +115,8 @@ addresses, and browser token storage.
 
 ## Recent Changes
 
+- Added hard multipart body caps and 413 responses across AI Service uploads, reduced multipart
+  parsing memory to 8 MB with temporary-file cleanup, and streamed model/video bodies to MinIO.
 - Deployed SEC-07/SEC-10 as immutable `1.10.12-front-door`; exact and nested worker-route probes hit
   their intended auth layers, package search rejects anonymous access, health and Edge Events pass.
 - Verified package search was already globally JWT-protected and searches only the curated in-memory
