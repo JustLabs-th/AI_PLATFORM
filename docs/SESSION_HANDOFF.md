@@ -79,11 +79,12 @@ stability are not yet settled.
 - HARD-01 is remediated in source. The separate legacy training service has no implementation or
   production gateway route; its hardcoded unauthenticated frontend client was removed. Store Model
   now redirects to Project selection, while supported project-scoped training and auto-label flows
-  remain on authenticated AI Service APIs. Frontend validation passes; production rollout is pending.
+  remain on authenticated AI Service APIs. Production frontend `1.10.15-hard01` is healthy; Project
+  returns 200 and Store Model redirects to Project selection through the HTTPS gateway.
 
 ## Recommended Next Task
 
-Deploy and smoke-test the HARD-01 frontend remediation, then continue with `HARD-02`. SEC-04 through
+Proceed to `HARD-02`. HARD-01, SEC-04 through
 SEC-08, SEC-10, and OPS-02 are deployed; do not repeat their rollout. HARD-04 source remediation is
 complete, while release artifact hashes and the separate GigE hardware soak remain.
 

@@ -3446,7 +3446,8 @@ duration; stable error code; redacted error message; core resource metrics.
   and its frontend-facing gateway routes are retired. Removed the unauthenticated hardcoded HTTP
   auto-label client from the legacy Training page and redirected legacy Store Model requests to
   Project selection. Supported project-scoped training, model, and auto-label flows continue through
-  authenticated AI Service APIs. Frontend validation passes; production rollout is pending.
+  authenticated AI Service APIs. Frontend validation passes; immutable production frontend
+  `1.10.15-hard01` is healthy and the HTTPS gateway redirect is verified.
 
 - **High QC source remediation (Phase 11; SEC-08).** Added endpoint-specific hard request caps to
   every AI Service multipart path, bounded parser memory at 8 MB, removed multipart temporary files,

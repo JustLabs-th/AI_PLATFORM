@@ -56,6 +56,7 @@ under Known Issues is resolved.
   HARD-01 is remediated in source: the retired unauthenticated training-service client and its
   hardcoded HTTP fallback are removed. The legacy Store Model route redirects to Project selection;
   supported project-scoped model and auto-label flows continue through authenticated AI Service APIs.
+  Production frontend `1.10.15-hard01` is healthy and the gateway redirect is verified.
 
 ## Known Issues
 
