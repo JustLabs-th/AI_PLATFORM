@@ -70,13 +70,13 @@ stability are not yet settled.
   transactions use an advisory lock, CI uses the runner, and a guarded baseline supports the
   verified existing production schema. Production inspection found migration 030's definition
   column missing; forward migration 035 repairs it after baselining through 034. The one-time
-  production baseline and rollout are pending.
+  production baseline and rollout are complete. The ledger contains 37 entries, a normal rerun is
+  idempotent, and AI Service `1.10.14-migration-runner` plus the gateway are healthy.
 
 ## Recommended Next Task
 
-Back up and verify the production schema, then run the one-time OPS-02 baseline and deploy its AI
-Service image. After that, proceed to `HARD-04` version reconciliation. SEC-04 through SEC-08 and
-SEC-10 are already deployed; do not repeat their rollout. The separate GigE hardware soak remains.
+Proceed to `HARD-04` version reconciliation. SEC-04 through SEC-08, SEC-10, and OPS-02 are deployed;
+do not repeat their rollout. The separate GigE hardware soak remains.
 
 Run a controlled GigE soak on the target Jetson with a known deployment, Live AI Monitor alternately
 enabled/disabled, and timestamped system/native logs. First establish whether the prior GPU crash is
