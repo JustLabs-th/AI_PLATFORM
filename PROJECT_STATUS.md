@@ -87,7 +87,8 @@ under Known Issues is resolved.
 - `platform-version.yaml` has null artifact digests and `released: false`; it is not proof of the
   binaries currently installed on devices.
 - Migrations are plain SQL files without an application-level migration ledger/runner; the audit
-  counts this as an operational risk.
+  identified this as an operational risk. A filename/checksum migration runner is implemented and
+  integration-tested in source; the one-time production ledger baseline is pending.
 - MVS SDK installation is external and hardware-specific; portable CI cannot validate native MVS,
   DeepStream, TensorRT, CUDA, GStreamer plugins, or camera network behavior.
 - `edge-agent/GIGE_CAMERA_CHECKPOINT.md` contains stale statements from before the GigE data-plane
@@ -115,6 +116,9 @@ storage.
 
 ## Recent Changes
 
+- Added a migration runner with full-filename/checksum tracking, transactional advisory locking,
+  guarded existing-schema baseline mode, immutable-image packaging, and CI execution. All 36
+  migrations pass from an empty PostgreSQL database and rerun idempotently.
 - Added hard multipart body caps and 413 responses across AI Service uploads, reduced multipart
   parsing memory to 8 MB with temporary-file cleanup, and streamed model/video bodies to MinIO.
   Deployed AI Service/frontend `1.10.13-upload-limits`; health, gateway, and oversized-body 413

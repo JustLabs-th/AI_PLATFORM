@@ -4,10 +4,13 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o ai-service ./cmd/api
+RUN CGO_ENABLED=0 GOOS=linux go build -o migrate ./cmd/migrate
 
 FROM alpine:3.21
 RUN apk add --no-cache ffmpeg
 WORKDIR /app
 COPY --from=builder /app/ai-service .
+COPY --from=builder /app/migrate .
+COPY --from=builder /app/migrations ./migrations
 EXPOSE 8084
 CMD ["./ai-service"]

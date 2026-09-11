@@ -65,11 +65,16 @@ stability are not yet settled.
   uploads stream to MinIO. The 2 GB ZIP/video contract remains available. Production AI Service
   and frontend run immutable `1.10.13-upload-limits`; health/gateway checks pass and an oversized
   authenticated internal image upload returns 413.
+- OPS-02 is implemented and locally integration-tested: the immutable AI Service image includes a
+  migration runner and SQL files; `schema_migrations` keys by full filename with SHA-256, per-file
+  transactions use an advisory lock, CI uses the runner, and a guarded baseline supports the
+  verified existing production schema. The one-time production baseline and rollout are pending.
 
 ## Recommended Next Task
 
-Proceed to `OPS-02` migration tracking. SEC-04 through SEC-08 and SEC-10 are already deployed; do not repeat
-their rollout. The next release still needs version reconciliation and the separate GigE hardware soak.
+Back up and verify the production schema, then run the one-time OPS-02 baseline and deploy its AI
+Service image. After that, proceed to `HARD-04` version reconciliation. SEC-04 through SEC-08 and
+SEC-10 are already deployed; do not repeat their rollout. The separate GigE hardware soak remains.
 
 Run a controlled GigE soak on the target Jetson with a known deployment, Live AI Monitor alternately
 enabled/disabled, and timestamped system/native logs. First establish whether the prior GPU crash is

@@ -79,17 +79,23 @@ jobs:
           if [ "$(id -u)" -ne 0 ]; then SUDO="sudo -E"; fi
           $SUDO apt-get update
           $SUDO apt-get install -y --no-install-recommends postgresql-client
-      - name: Apply migrations in lexical order
-        run: |
-          set -euo pipefail
-          for migration in ai-service/migrations/*.sql; do
-            echo "Applying ${migration}"
-            psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U ci -d ai_ci -f "${migration}"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ai-service/go.mod
+          cache-dependency-path: ai-service/go.sum
+      - name: Apply and track migrations
+        working-directory: ai-service
+        env:
+          AI_DB_HOST: 127.0.0.1
+          AI_DB_USER: ci
+          AI_DB_PASSWORD: ci
+          AI_DB_NAME: ai_ci
+        run: go run ./cmd/migrate
           done
       - name: Verify migration-owned tables
         run: |
           psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U ci -d ai_ci \
-            -c "SELECT to_regclass('public.projects'), to_regclass('public.workflow_events'), to_regclass('public.capture_requests');"
+            -c "SELECT to_regclass('public.projects'), to_regclass('public.workflow_events'), to_regclass('public.capture_requests'), (SELECT count(*) FROM schema_migrations);"
 
   edge-agent:
     name: Edge Agent test, vet, and ARM64 build

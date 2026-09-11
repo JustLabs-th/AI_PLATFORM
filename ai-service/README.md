@@ -42,6 +42,19 @@ Migrations are forward-only files under `migrations/`. Production deployment app
 unapplied file in lexical order before starting the new API. Back up the database before a
 destructive schema transition and document recovery in release notes.
 
+Use the migration command from the same immutable AI Service image that will be deployed. It
+records the full filename and SHA-256 in `schema_migrations`, rejects modified applied files, and
+serializes concurrent runners with a PostgreSQL advisory lock:
+
+```bash
+docker run --rm --env-file /protected/ai-service.env \
+  --entrypoint ./migrate <immutable-ai-service-image>
+```
+
+For an existing database only, inspect and verify that every current migration is already present,
+then initialize the ledger once with `MIGRATION_BASELINE_CONFIRMED=yes` and `-baseline`. Baseline
+does not execute SQL. Never baseline a new or partially migrated database.
+
 The local Compose initialization applies migrations on a fresh volume. Mock data is optional:
 
 ```powershell
