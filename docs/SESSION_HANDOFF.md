@@ -76,13 +76,16 @@ stability are not yet settled.
   injects AI Service/Edge Go versions and Worker/frontend build versions, and CI verifies the
   wiring plus frontend package metadata. Manifest-version AI/frontend images Docker builds, Edge ARM64
   build, and deployment dry-run pass. New release artifact hashes remain pending.
+- HARD-01 is remediated in source. The separate legacy training service has no implementation or
+  production gateway route; its hardcoded unauthenticated frontend client was removed. Store Model
+  now redirects to Project selection, while supported project-scoped training and auto-label flows
+  remain on authenticated AI Service APIs. Frontend validation passes; production rollout is pending.
 
 ## Recommended Next Task
 
-Proceed to `HARD-01`, first verifying whether any legacy frontend request path still reaches a
-hardcoded HTTP IP. SEC-04 through SEC-08, SEC-10, and OPS-02 are deployed; do not repeat their
-rollout. HARD-04 source remediation is complete, while release artifact hashes and the separate
-GigE hardware soak remain.
+Deploy and smoke-test the HARD-01 frontend remediation, then continue with `HARD-02`. SEC-04 through
+SEC-08, SEC-10, and OPS-02 are deployed; do not repeat their rollout. HARD-04 source remediation is
+complete, while release artifact hashes and the separate GigE hardware soak remain.
 
 Run a controlled GigE soak on the target Jetson with a known deployment, Live AI Monitor alternately
 enabled/disabled, and timestamped system/native logs. First establish whether the prior GPU crash is

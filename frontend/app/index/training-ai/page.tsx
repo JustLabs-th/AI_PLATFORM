@@ -1,7 +1,7 @@
 "use client";
 
 import axios from "axios";
-import React, { useState, useRef, useEffect, useCallback } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import ProtectedRoute from "../../../components/ProtectedRoute";
 import {
   useTheme,
@@ -25,14 +25,12 @@ import {
   DialogTitle,
   DialogContent,
   Fab, 
-  Popover
 } from "@mui/material";
 import {
   Save,
   Trash2,
   FolderOpen,
   FileJson,
-  BrainCircuit,
   Check,
   Download,
   Undo,
@@ -58,15 +56,6 @@ const TRAINING_AI_TAB_SLUGS = ["training", "testing", "labeling", "factory"];
 const TRAINING_AI_TAB_EVENT = "trainingAiTabChange";
 
 // ===== TYPES =====
-
-interface AutoLabelModel {
-  sessionId: string;
-  modelName: string;
-  mAP50: number | null;
-  mAP5095: number | null;   
-  classes: string[];
-  hasBestPt: boolean;
-}
 
 interface Point {
   x: number;
@@ -154,15 +143,6 @@ const VisionLabSystem: React.FC = () => {
   const [activeDrawClass, setActiveDrawClass] = useState<string | null>(null);
   const gtImportRef = useRef<HTMLInputElement>(null);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [autoLabelModels, setAutoLabelModels] = useState<AutoLabelModel[]>([]);
-  const [autoLabelLoading, setAutoLabelLoading] = useState(false);
-  const [selectedAutoModel, setSelectedAutoModel] = useState<AutoLabelModel | null>(null);
-  const [autoLabelRunning, setAutoLabelRunning] = useState(false);
-  const [autoLabelProgress, setAutoLabelProgress] = useState(0);
-  const [autoLabelConf, setAutoLabelConf] = useState(0.25);
-  const autoLabelBtnRef = useRef<HTMLButtonElement>(null);
-  const [autoLabelPanelOpen, setAutoLabelPanelOpen] = useState(false);
-  
     useEffect(()=>{
       try{
           // New AI Service API's User object — a single object (not an array),
@@ -219,150 +199,6 @@ const VisionLabSystem: React.FC = () => {
     }
     e.target.value = "";
   };
-
-  const fetchAutoLabelModels = useCallback(async () => {
-    setAutoLabelLoading(true);
-    try {
-      const SERVER_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://192.168.89.15:8000';
-      const treeRes = await fetch(`${SERVER_BASE}/api/files/tree?root_path=runs`);
-      if (!treeRes.ok) return;
-      const tree = await treeRes.json();
-      
-      const sessions = tree.children
-        ?.filter((n: any) => n.type === 'directory' && n.name.startsWith('train_'))
-        .map((n: any) => {
-          const weightsDir = n.children?.find((c: any) => c.name === 'weights');
-          return {
-            sessionId: n.name.replace('train_', ''),
-            hasBestPt: !!weightsDir?.children?.find((c: any) => c.name === 'best.pt'),
-          };
-        })
-        .filter((s: any) => s.hasBestPt) ?? [];
-
-      const infos = await Promise.all(
-        sessions.map(async (s: any) => {
-          try {
-            const r = await fetch(`${SERVER_BASE}/api/session/${s.sessionId}/info`);
-            if (!r.ok) return null;
-            const d = await r.json();
-            return {
-              sessionId: s.sessionId,
-              modelName: d.model_name ?? `session_${s.sessionId}`,
-              mAP50: d.final_metrics?.mAP50 ?? null,
-              mAP5095: d.final_metrics?.mAP5095 ?? null, 
-              classes: d.classes ?? [],
-              hasBestPt: true,
-            } as AutoLabelModel;
-          } catch { return null; }
-        })
-      );
-      setAutoLabelModels(infos.filter(Boolean) as AutoLabelModel[]);
-    } finally {
-      setAutoLabelLoading(false);
-    }
-  }, []);
-
-  // โหลด models เมื่อเปิด Tab 2
-  useEffect(() => {
-    if (activeTab === 2) fetchAutoLabelModels();
-  }, [activeTab, fetchAutoLabelModels]);
-
-  // ── function Auto Label ──
-const runAutoLabel = async () => {
-  if (!selectedAutoModel || Object.keys(imageFiles).length === 0) return;
-  
-  const SERVER_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://192.168.89.15:8000';
-  setAutoLabelRunning(true);
-  setAutoLabelProgress(0);
-
-  const entries = Object.entries(imageFiles);
-  let done = 0;
-
-  for (const [imageName, data] of entries) {
-    try {
-      const imgSize = await new Promise<{ w: number; h: number }>((resolve) => {
-        const img = new Image();
-        img.onload = () => { resolve({ w: img.width, h: img.height }); };
-        img.src = data.preview;
-      });
-
-      const formData = new FormData();
-      formData.append('file', data.file);
-      formData.append('conf', String(autoLabelConf));
-
-      const res = await fetch(
-        `${SERVER_BASE}/api/session/${selectedAutoModel.sessionId}/predict`,
-        { method: 'POST', body: formData }
-      );
-
-      // ── DEBUG: ดู response จริงๆ ──
-      const responseText = await res.text();
-
-      if (res.ok) {
-        let result: any;
-        try { result = JSON.parse(responseText); } 
-        catch { console.error('JSON parse failed:', responseText); continue; }
-
-        const newLabels: Label[] = (result.predictions ?? []).map((p: any) => {
-
-          let x: number, y: number, width: number, height: number;
-
-          if (p.x_center !== undefined) {
-            x      = (p.x_center - p.width / 2)  * imgSize.w;
-            y      = (p.y_center - p.height / 2) * imgSize.h;
-            width  = p.width  * imgSize.w;
-            height = p.height * imgSize.h;
-          } else if (p.x1 !== undefined) {
-            const isNorm = p.x1 <= 1 && p.y1 <= 1;
-            x      = isNorm ? p.x1 * imgSize.w : p.x1;
-            y      = isNorm ? p.y1 * imgSize.h : p.y1;
-            width  = isNorm ? (p.x2 - p.x1) * imgSize.w : p.x2 - p.x1;
-            height = isNorm ? (p.y2 - p.y1) * imgSize.h : p.y2 - p.y1;
-          } else {
-            const isNorm = p.x <= 1 && p.y <= 1 && p.width <= 1 && p.height <= 1;
-            x      = isNorm ? p.x * imgSize.w      : p.x;
-            y      = isNorm ? p.y * imgSize.h      : p.y;
-            width  = isNorm ? p.width  * imgSize.w : p.width;
-            height = isNorm ? p.height * imgSize.h : p.height;
-          }
-
-          return {
-            type: 'bbox' as const,
-            id: `auto_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
-            name: p.class_name ?? p.name ?? p.label ?? p.class ?? 'object',
-            x: Math.round(x),
-            y: Math.round(y),
-            width:  Math.round(width),
-            height: Math.round(height),
-          };
-        }).filter((l: BboxLabel) => l.width > 2 && l.height > 2);
-
-        if (newLabels.length > 0) {
-          setImageFiles(prev => ({
-            ...prev,
-            [imageName]: {
-              ...prev[imageName],
-              labels: [
-                ...prev[imageName].labels.filter(l => !l.id.startsWith('auto_')),
-                ...newLabels,
-              ],
-            },
-          }));
-        }
-      } else {
-        showSnackbar(`API error ${res.status} — check console`, 'error');
-      }
-    } catch (e) {
-      console.error(`[AutoLabel] failed for ${imageName}:`, e);
-    }
-
-    done++;
-    setAutoLabelProgress(Math.round((done / entries.length) * 100));
-  }
-
-  setAutoLabelRunning(false);
-  showSnackbar(`Auto labeled ${entries.length} images`, 'success');
-};
 
   // ===== GT IMPORT/EXPORT =====
   const handleGTImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -809,135 +645,6 @@ const runAutoLabel = async () => {
 
         {/* Tab 2: Labeling */}
         <Box sx={{ display: activeTab === 2 ? "block" : "none" }}>
-        <Popover
-          open={autoLabelPanelOpen}
-          anchorEl={autoLabelBtnRef.current}
-          onClose={() => setAutoLabelPanelOpen(false)}
-          anchorOrigin={{ vertical: "bottom", horizontal: "left" }}
-          transformOrigin={{ vertical: "top", horizontal: "left" }}
-          PaperProps={{
-            sx: { p: 2, width: 320, border: "1px solid", borderColor: "divider", borderRadius: 2 }
-          }}
-        >
-          <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1.5, fontSize: "0.82rem" }}>
-            Select Auto Label Model
-          </Typography>
-
-          {autoLabelLoading ? (
-            <Stack direction="row" spacing={1} alignItems="center" sx={{ py: 1 }}>
-              <CircularProgress size={14} />
-              <Typography variant="caption" color="text.secondary">Loading models...</Typography>
-            </Stack>
-          ) : autoLabelModels.length === 0 ? (
-            <Typography variant="caption" color="text.disabled">
-              No trained models with best.pt found
-            </Typography>
-          ) : (
-            <Stack spacing={0.8}>
-              {autoLabelModels.map((m) => {
-                const mapPct = m.mAP5095 !== null ? (m.mAP5095 * 100).toFixed(1) : null;
-                const mapColor =
-                  m.mAP5095 === null ? theme.palette.text.disabled
-                  : m.mAP5095 >= 0.6 ? theme.palette.success.main
-                  : m.mAP5095 >= 0.4 ? theme.palette.warning.main
-                  : theme.palette.error.main;
-                const isSelected = selectedAutoModel?.sessionId === m.sessionId;
-
-                return (
-                  <Box
-                    key={m.sessionId}
-                    onClick={() => setSelectedAutoModel(isSelected ? null : m)}
-                    sx={{
-                      cursor: "pointer",
-                      px: 1.5, py: 1,
-                      borderRadius: 1.5,
-                      border: "1px solid",
-                      borderColor: isSelected ? "primary.main" : "divider",
-                      display: "flex", alignItems: "center", gap: 1.5,
-                      transition: "all 0.15s",
-                      "&:hover": { borderColor: "primary.main", bgcolor: alpha(theme.palette.primary.main, 0.05) },
-                    }}
-                  >
-                    <Box sx={{
-                      minWidth: 48, textAlign: "center",
-                      px: 0.8, py: 0.3, borderRadius: 1,
-                      bgcolor: alpha(mapColor, 0.12),
-                    }}>
-                      <Typography sx={{ fontSize: "0.78rem", fontWeight: 900, color: mapColor, lineHeight: 1 }}>
-                        {mapPct ? `${mapPct}%` : "N/A"}
-                      </Typography>
-                      <Typography sx={{ fontSize: "0.5rem", color: mapColor, opacity: 0.8 }}>mAP50:95</Typography>
-                    </Box>
-
-                    <Box sx={{ flex: 1, minWidth: 0 }}>
-                      <Typography sx={{ fontSize: "0.78rem", fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {m.modelName}
-                      </Typography>
-                      <Typography sx={{ fontSize: "0.62rem", color: "text.disabled" }}>
-                        {m.classes.slice(0, 4).join(", ")}{m.classes.length > 4 ? ` +${m.classes.length - 4}` : ""}
-                      </Typography>
-                    </Box>
-
-                    {isSelected && <Check size={14} color={theme.palette.secondary.main} />}
-                  </Box>
-                );
-              })}
-            </Stack>
-          )}
-
-          {/* Confidence slider + action buttons */}
-          <Box sx={{ mt: 2, pt: 1.5, borderTop: "1px solid", borderColor: "divider" }}>
-            <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.5 }}>
-              <Typography variant="caption" color="text.secondary" sx={{ fontSize: "0.7rem" }}>
-                Confidence threshold
-              </Typography>
-              <Typography variant="caption" fontWeight={700} sx={{ fontSize: "0.72rem" }}>
-                {(autoLabelConf * 100).toFixed(0)}%
-              </Typography>
-            </Stack>
-            <Box
-              component="input" type="range"
-              min={0.1} max={0.9} step={0.05}
-              value={autoLabelConf}
-              onChange={(e: any) => setAutoLabelConf(Number(e.target.value))}
-              style={{ width: "100%", accentColor: theme.palette.primary.main }}
-            />
-
-            <Stack direction="row" spacing={1} sx={{ mt: 1.5 }}>
-              <Button
-                size="small"
-                variant="outlined"
-                color="error"
-                startIcon={<X size={13} />}
-                onClick={() => {
-                  setSelectedAutoModel(null);
-                  setAutoLabelPanelOpen(false);
-                }}
-                sx={{ flex: 1, fontSize: "0.72rem" }}
-              >
-                Clear model
-              </Button>
-              <Button
-                size="small"
-                variant="contained"
-                color="success"
-                startIcon={
-                  autoLabelRunning
-                    ? <CircularProgress size={13} color="inherit" />
-                    : <BrainCircuit size={13} />
-                }
-                disabled={!selectedAutoModel || autoLabelRunning || Object.keys(imageFiles).length === 0}
-                onClick={() => {
-                  setAutoLabelPanelOpen(false);
-                  runAutoLabel();
-                }}
-                sx={{ flex: 1, fontSize: "0.72rem", fontWeight: 700 }}
-              >
-                {autoLabelRunning ? `${autoLabelProgress}%` : "Run now"}
-              </Button>
-            </Stack>
-          </Box>
-        </Popover>
           <Box sx={{ mb: 4 }}>
             <Stack direction="row" alignItems="center" spacing={2} sx={{ mb: 1 }}>
  
@@ -1151,46 +858,6 @@ const runAutoLabel = async () => {
                     >
                       Save.gt
                     </Button>
-                      <Tooltip title={
-                        autoLabelModels.length === 0
-                          ? "No trained models available"
-                          : selectedAutoModel
-                            ? `Model: ${selectedAutoModel.modelName} · mAP ${selectedAutoModel.mAP50 !== null ? (selectedAutoModel.mAP50 * 100).toFixed(1) + "%" : "N/A"}`
-                            : "Select a model to auto label"
-                      }>
-                        <span> {/* span wrapper เพราะ Tooltip ไม่ชอบ disabled button โดยตรง */}
-                          <Button
-                            variant="outlined"
-                            color="secondary"
-                            size="small"
-                            startIcon={
-                              autoLabelRunning
-                                ? <CircularProgress size={14} color="inherit" />
-                                : <BrainCircuit size={14} />
-                            }
-                    onClick={() => {
-                      setAutoLabelPanelOpen(true);
-                    }}
-                            disabled={Object.keys(imageFiles).length === 0 || autoLabelRunning || autoLabelModels.length === 0}
-                            sx={{
-                              fontWeight: "bold",
-                              borderWidth: 2,
-                              whiteSpace: "nowrap",
-                              borderColor: selectedAutoModel ? "secondary.main" : undefined,
-                              bgcolor: selectedAutoModel ? "rgba(156,39,176,0.08)" : undefined,
-                              "&:hover": { borderWidth: 2 },
-                            }}
-                            ref={autoLabelBtnRef}
-                          >
-                            {autoLabelRunning
-                              ? `${autoLabelProgress}%`
-                              : selectedAutoModel
-                                ? `Auto Label`
-                                : "Auto Label"
-                            }
-                          </Button>
-                        </span>
-                      </Tooltip>
                   </Stack>
                 </Stack>
               </Box>

@@ -53,6 +53,9 @@ under Known Issues is resolved.
   SEC-08 is deployed in immutable AI Service/frontend image `1.10.13-upload-limits`, with
   endpoint-specific multipart request caps, an 8 MB parser memory budget, temporary-file cleanup,
   and streaming MinIO writes for model/video uploads. Production oversized-upload testing returns 413.
+  HARD-01 is remediated in source: the retired unauthenticated training-service client and its
+  hardcoded HTTP fallback are removed. The legacy Store Model route redirects to Project selection;
+  supported project-scoped model and auto-label flows continue through authenticated AI Service APIs.
 
 ## Known Issues
 

@@ -3442,6 +3442,12 @@ duration; stable error code; redacted error message; core resource metrics.
   through 034, repaired by 035, and verified with an idempotent normal rerun; AI Service
   `1.10.14-migration-runner` is healthy.
 
+- **High QC source remediation (Phase 11; HARD-01).** Confirmed the separate legacy training service
+  and its frontend-facing gateway routes are retired. Removed the unauthenticated hardcoded HTTP
+  auto-label client from the legacy Training page and redirected legacy Store Model requests to
+  Project selection. Supported project-scoped training, model, and auto-label flows continue through
+  authenticated AI Service APIs. Frontend validation passes; production rollout is pending.
+
 - **High QC source remediation (Phase 11; SEC-08).** Added endpoint-specific hard request caps to
   every AI Service multipart path, bounded parser memory at 8 MB, removed multipart temporary files,
   and streamed model artifact/pretrained/video uploads into MinIO. Preserved the 2 GB ZIP/video
