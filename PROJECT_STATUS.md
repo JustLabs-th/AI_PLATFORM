@@ -50,9 +50,9 @@ under Known Issues is resolved.
   SEC-07 is deployed with exact method/path matching for Worker job callback exclusions.
   SEC-10 was verified as already protected by global JWT middleware; its Huma operation now also
   declares `requireAuth` explicitly. Both run in production image `1.10.12-front-door`.
-  SEC-08 is remediated in source with endpoint-specific multipart request caps, an 8 MB parser
-  memory budget, temporary-file cleanup, and streaming MinIO writes for model/video uploads;
-  production rollout is pending.
+  SEC-08 is deployed in immutable AI Service/frontend image `1.10.13-upload-limits`, with
+  endpoint-specific multipart request caps, an 8 MB parser memory budget, temporary-file cleanup,
+  and streaming MinIO writes for model/video uploads. Production oversized-upload testing returns 413.
 
 ## Known Issues
 
@@ -98,7 +98,7 @@ under Known Issues is resolved.
 The detailed evidence and remediation order are in `docs/qc-audit-2026-09-09.md`. SEC-01 through
 SEC-05 are fixed and operationally deployed.
 Other open findings include transaction/race defects, hardcoded site addresses, and browser token
-storage. SEC-08 upload hardening is implemented but not yet deployed.
+storage.
 
 ## Current Decisions
 
@@ -117,6 +117,8 @@ storage. SEC-08 upload hardening is implemented but not yet deployed.
 
 - Added hard multipart body caps and 413 responses across AI Service uploads, reduced multipart
   parsing memory to 8 MB with temporary-file cleanup, and streamed model/video bodies to MinIO.
+  Deployed AI Service/frontend `1.10.13-upload-limits`; health, gateway, and oversized-body 413
+  checks pass.
 - Deployed SEC-07/SEC-10 as immutable `1.10.12-front-door`; exact and nested worker-route probes hit
   their intended auth layers, package search rejects anonymous access, health and Edge Events pass.
 - Verified package search was already globally JWT-protected and searches only the curated in-memory

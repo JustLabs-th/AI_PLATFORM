@@ -3430,8 +3430,9 @@ duration; stable error code; redacted error message; core resource metrics.
 - **High QC source remediation (Phase 11; SEC-08).** Added endpoint-specific hard request caps to
   every AI Service multipart path, bounded parser memory at 8 MB, removed multipart temporary files,
   and streamed model artifact/pretrained/video uploads into MinIO. Preserved the 2 GB ZIP/video
-  contract and reduced the frontend's generic 8 GB body settings to 2 GB. Local rollout validation
-  is pending completion.
+  contract and reduced the frontend's generic 8 GB body settings to 2 GB. Deployed provider-first
+  as immutable AI Service/frontend `1.10.13-upload-limits`; health, gateway, and production 413
+  smoke checks pass.
 
 - **High QC verification/hardening (Phase 11; SEC-10).** Repository inspection corrected the audit:
   global JWT middleware already rejects unauthenticated `/v1/python-packages`, and the handler only
