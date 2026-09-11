@@ -47,10 +47,9 @@ under Known Issues is resolved.
   access JWTs no longer travel in stream query strings. Other High, Medium, and Low findings remain mostly unimplemented.
   SEC-06 is deployed with one validated HTTP/WebSocket origin allowlist and no cookie JWT fallback;
   production AI Service runs immutable `1.10.11-origin-policy` and passed origin/service smoke tests.
-  SEC-07 is source-remediated with exact method/path matching for Worker job callback exclusions;
-  rollout is pending.
+  SEC-07 is deployed with exact method/path matching for Worker job callback exclusions.
   SEC-10 was verified as already protected by global JWT middleware; its Huma operation now also
-  declares `requireAuth` explicitly. Rollout is pending with SEC-07.
+  declares `requireAuth` explicitly. Both run in production image `1.10.12-front-door`.
 
 ## Known Issues
 
@@ -113,6 +112,8 @@ addresses, and browser token storage.
 
 ## Recent Changes
 
+- Deployed SEC-07/SEC-10 as immutable `1.10.12-front-door`; exact and nested worker-route probes hit
+  their intended auth layers, package search rejects anonymous access, health and Edge Events pass.
 - Verified package search was already globally JWT-protected and searches only the curated in-memory
   allowlist; added explicit Huma `requireAuth` plus a path-specific regression test for SEC-10.
 - Replaced global worker-callback suffix authentication bypasses with exact registered POST path

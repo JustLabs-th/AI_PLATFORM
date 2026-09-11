@@ -3430,10 +3430,12 @@ duration; stable error code; redacted error message; core resource metrics.
 - **High QC verification/hardening (Phase 11; SEC-10).** Repository inspection corrected the audit:
   global JWT middleware already rejects unauthenticated `/v1/python-packages`, and the handler only
   searches the curated in-memory allowlist rather than PyPI. Added explicit Huma `requireAuth` to
-  match sibling operations and a route-specific regression test. Rollout pending with SEC-07.
+  match sibling operations and a route-specific regression test. Deployed with SEC-07 in immutable
+  `1.10.12-front-door`; anonymous search returns 401.
 - **High QC source remediation (Phase 11; SEC-07).** Replaced global URL-suffix JWT bypasses with
   exact matching for registered `POST /v1/jobs/{jobID}/progress|artifacts|complete` callbacks.
-  Nested routes, wrong methods, and extra segments remain protected; tests pass. Rollout pending.
+  Nested routes, wrong methods, and extra segments remain protected; tests pass. Deployed in
+  immutable `1.10.12-front-door`; production probes reached the intended auth layers.
 - **High QC source remediation (Phase 11; SEC-06).** AI Service now parses one explicit
   `BROWSER_ALLOWED_ORIGINS` setting at startup and uses it for both HTTP CORS and job/deployment
   WebSocket upgrades. Unknown browser origins receive 403, service requests without Origin remain

@@ -56,13 +56,14 @@ stability are not yet settled.
   Production runs immutable `1.10.11-origin-policy`; allowed/disallowed/no-Origin checks and
   Worker/Edge traffic pass.
 - SEC-07 is implemented and locally verified: only exact registered Worker job callback POST paths
-  bypass JWT for their handler-level service-token checks. The new AI Service image is not deployed.
+  bypass JWT for their handler-level service-token checks. Production rollout is complete.
 - SEC-10 was not publicly reachable in current code because global JWT middleware already protects
-  it; explicit Huma `requireAuth` and a regression test were added. Deploy with SEC-07.
+  it; explicit Huma `requireAuth` and a regression test were added. Production runs both changes in
+  immutable `1.10.12-front-door` and smoke checks pass.
 
 ## Recommended Next Task
 
-Deploy the compatible SEC-07/SEC-10 AI Service image, then proceed to the next audit group. SEC-04 through SEC-06 are already deployed; do not repeat
+Proceed to the next audit group starting with `SEC-08`. SEC-04 through SEC-07 and SEC-10 are already deployed; do not repeat
 their rollout. AI Service and Worker are already deployed with the Critical fixes; do not repeat
 their rollout unless a new image or rollback is required. The next release still needs version
 reconciliation and the separate GigE hardware soak.
