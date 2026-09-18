@@ -1,0 +1,118 @@
+@import "tailwindcss";
+@plugin "daisyui";
+
+/*
+ * TIANYAN design tokens — light, purple brand identity (2026-09-15 redesign,
+ * replacing the earlier dark navy/blue "tianyan-dark"/"tianyan-light" pair
+ * with a modern-industrial-software, high-contrast, accessibility-first
+ * direction). "tianyan" (light) is the default; "tianyan-dark" below is a
+ * real second theme again (re-added same day at request — the toggle in
+ * components/layout/Navbar.tsx switches between them). Functional colours
+ * (success/warning/error) stay their conventional hues in both themes so a
+ * warning never reads as brand.
+ */
+@plugin "daisyui/theme" {
+  name: "tianyan";
+  default: true;
+  prefersdark: false;
+  color-scheme: light;
+
+  --color-base-100: #ffffff;
+  --color-base-200: #f5f6fa;
+  --color-base-300: #e4e7ed;
+  --color-base-content: #17151c;
+
+  --color-primary: #6d28d9;
+  --color-primary-content: #ffffff;
+
+  --color-secondary: #8b5cf6;
+  --color-secondary-content: #ffffff;
+
+  --color-accent: #7c3aed;
+  --color-accent-content: #ffffff;
+
+  --color-neutral: #2f2a35;
+  --color-neutral-content: #ffffff;
+
+  --color-info: #2563eb;
+  --color-info-content: #ffffff;
+
+  --color-success: #15803d;
+  --color-success-content: #ffffff;
+
+  --color-warning: #b45309;
+  --color-warning-content: #ffffff;
+
+  --color-error: #b91c1c;
+  --color-error-content: #ffffff;
+
+  --radius-selector: 0.5rem;
+  --radius-field: 0.5rem;
+  --radius-box: 0.75rem;
+
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+
+  --border: 1px;
+
+  --depth: 1;
+  --noise: 0;
+}
+
+@plugin "daisyui/theme" {
+  name: "tianyan-dark";
+  default: false;
+  prefersdark: true;
+  color-scheme: dark;
+
+  --color-base-100: #1c1730;
+  --color-base-200: #241f3d;
+  --color-base-300: #322b4d;
+  --color-base-content: #f2f0f7;
+
+  --color-primary: #8b5cf6;
+  --color-primary-content: #ffffff;
+
+  --color-secondary: #a78bfa;
+  --color-secondary-content: #1c1730;
+
+  --color-accent: #c4b5fd;
+  --color-accent-content: #1c1730;
+
+  --color-neutral: #3a3350;
+  --color-neutral-content: #f2f0f7;
+
+  --color-info: #60a5fa;
+  --color-info-content: #0c1a33;
+
+  --color-success: #4ade80;
+  --color-success-content: #052e16;
+
+  --color-warning: #fbbf24;
+  --color-warning-content: #451a03;
+
+  --color-error: #f87171;
+  --color-error-content: #450a0a;
+
+  --radius-selector: 0.5rem;
+  --radius-field: 0.5rem;
+  --radius-box: 0.75rem;
+
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+
+  --border: 1px;
+
+  --depth: 1;
+  --noise: 0;
+}
+
+@theme inline {
+  --font-sans: var(--font-sans), var(--font-sans-thai), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, "Cascadia Code", monospace;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-weight: 500;
+}

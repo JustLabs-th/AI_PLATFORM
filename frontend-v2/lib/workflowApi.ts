@@ -1,0 +1,227 @@
+"use client";
+
+import { aiFetch } from "@/lib/aiAuth";
+
+export type WorkflowStatus = "draft" | "active" | "archived";
+
+/**
+ * `domain.Workflow`. The v2 Workflow section is a **list/create shell** —
+ * the visual React Flow editor (`frontend/components/workflow/*`,
+ * `@xyflow/react`, tool registry, Python adapters, publish/deploy) is a
+ * large separate port (see plan.md Phase 14). The backend also exposes no
+ * delete/rename for a workflow, so this client only lists and creates.
+ * `GET`/`POST /v1/projects/{key}/workflows`.
+ */
+export interface Workflow {
+  id: string;
+  project_id: string;
+  workflow_key: string;
+  name: string;
+  description: string;
+  status: WorkflowStatus;
+  draft_json?: unknown;
+  updated_at: string;
+  created_at: string;
+}
+
+function slugify(input: string): string {
+  const base = input
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return base || "workflow";
+}
+
+/** Best-effort node count from the draft graph (object or JSON string). */
+export function workflowNodeCount(draft: unknown): number | null {
+  let obj = draft;
+  if (typeof obj === "string") {
+    try {
+      obj = JSON.parse(obj);
+    } catch {
+      return null;
+    }
+  }
+  const nodes = (obj as { nodes?: unknown })?.nodes;
+  return Array.isArray(nodes) ? nodes.length : null;
+}
+
+import type { ToolManifest } from "@/lib/workflowEditor/types";
+
+/** `GET /v1/workflow-tools` — the static tool registry (no auth). */
+export async function listWorkflowTools(): Promise<ToolManifest[]> {
+  const res = await aiFetch(`/workflow-tools`);
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(body?.detail || body?.title || "Failed to load workflow tools");
+  return Array.isArray(body?.data) ? (body.data as ToolManifest[]) : [];
+}
+
+/** `GET /v1/projects/{key}/workflows/{workflow_key}` — workflow + its current draft. */
+export async function getWorkflow(projectKey: string, workflowKey: string): Promise<Workflow> {
+  const res = await aiFetch(
+    `/projects/${encodeURIComponent(projectKey)}/workflows/${encodeURIComponent(workflowKey)}`
+  );
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(body?.detail || body?.title || "Failed to load workflow");
+  return body.data as Workflow;
+}
+
+/**
+ * `PUT .../workflows/{workflow_key}/draft` — optimistic lock on `updated_at`.
+ * Returns the new lock timestamp; a stale `updated_at` is a 409.
+ */
+export async function saveWorkflowDraft(
+  projectKey: string,
+  workflowKey: string,
+  body: { draft_json: unknown; updated_at?: string }
+): Promise<{ updated_at: string }> {
+  const res = await aiFetch(
+    `/projects/${encodeURIComponent(projectKey)}/workflows/${encodeURIComponent(workflowKey)}/draft`,
+    { method: "PUT", body }
+  );
+  const parsed = await res.json().catch(() => null);
+  if (!res.ok) {
+    if (res.status === 409) {
+      throw new Error("This workflow was changed elsewhere — reload before saving again.");
+    }
+    throw new Error(parsed?.detail || parsed?.title || "Failed to save draft");
+  }
+  return (parsed?.data ?? parsed) as { updated_at: string };
+}
+
+export interface WorkflowVersion {
+  id: string;
+  workflow_id?: string;
+  version_num: number;
+  change_note?: string;
+  runtime_hash?: string;
+  created_at?: string;
+  definition_json?: unknown;
+}
+
+const wf = (projectKey: string, workflowKey: string) =>
+  `/projects/${encodeURIComponent(projectKey)}/workflows/${encodeURIComponent(workflowKey)}`;
+
+/**
+ * `POST .../workflows/{key}/validate` — server-side structural validation of a draft definition
+ * (required config, dangling edges, etc.), run before every Deploy in `frontend`'s real
+ * `openDeploy()` flow. Re-added 2026-09-17 after being deleted alongside the Packages tab removal
+ * — that was a mistake: this endpoint has nothing to do with Packages, it's load-bearing for
+ * Deploy.
+ */
+export async function validateWorkflowDefinition(
+  projectKey: string,
+  workflowKey: string,
+  definitionJson: unknown
+): Promise<{ valid: boolean; errors?: unknown[]; warnings?: unknown[] }> {
+  const res = await aiFetch(`${wf(projectKey, workflowKey)}/validate`, {
+    method: "POST",
+    body: { definition_json: definitionJson },
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(body?.detail || body?.title || "Validation failed");
+  return (body?.data ?? body) as { valid: boolean; errors?: unknown[]; warnings?: unknown[] };
+}
+
+/** `POST .../workflows/{key}/versions` — freeze the current definition as an immutable version. */
+export async function publishWorkflowVersion(
+  projectKey: string,
+  workflowKey: string,
+  body: { definition_json: unknown; change_note?: string }
+): Promise<WorkflowVersion> {
+  const res = await aiFetch(`${wf(projectKey, workflowKey)}/versions`, { method: "POST", body });
+  const parsed = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(parsed?.detail || parsed?.title || "Failed to publish version");
+  return parsed.data as WorkflowVersion;
+}
+
+export async function listWorkflowVersions(
+  projectKey: string,
+  workflowKey: string
+): Promise<WorkflowVersion[]> {
+  const res = await aiFetch(`${wf(projectKey, workflowKey)}/versions`);
+  const parsed = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(parsed?.detail || parsed?.title || "Failed to load versions");
+  return Array.isArray(parsed?.data) ? (parsed.data as WorkflowVersion[]) : [];
+}
+
+/**
+ * `POST .../workflow-deployments` — deploy a published version to an Edge.
+ * `parameter_values` carries per-camera-node bindings as
+ * `{ "<nodeKey>.camera_key": "<edge camera key>" }` (edge_camera nodes only).
+ */
+export async function createDeployment(
+  projectKey: string,
+  body: {
+    workflow_version_id: string;
+    edge_id: string;
+    parameter_values?: Record<string, string>;
+    secret_bindings?: Record<string, unknown>;
+  }
+): Promise<{ id: string }> {
+  const res = await aiFetch(`/projects/${encodeURIComponent(projectKey)}/workflow-deployments`, {
+    method: "POST",
+    body: { secret_bindings: {}, ...body },
+  });
+  const parsed = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(parsed?.detail || parsed?.title || "Failed to deploy");
+  return parsed.data as { id: string };
+}
+
+/**
+ * `POST .../workflows/{workflow_key}/quick-setup/generate-code` — the
+ * internal LLM writes `main(event)` from the "describe your logic" text.
+ * Output is validated server-side before it's returned; on any failure the
+ * backend falls back to a deterministic template.
+ */
+export async function generateQuickSetupCode(
+  projectKey: string,
+  workflowKey: string,
+  input: { extraLogic: string; zones?: Array<{ name: string }> }
+): Promise<{ code: string; explanation?: string; warnings?: string[] }> {
+  const res = await aiFetch(
+    `/projects/${encodeURIComponent(projectKey)}/workflows/${encodeURIComponent(workflowKey)}/quick-setup/generate-code`,
+    { method: "POST", body: { extra_logic: input.extraLogic, zones: input.zones ?? [] } }
+  );
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(body?.detail || body?.title || "Code generation failed");
+  return (body.data ?? body) as { code: string; explanation?: string; warnings?: string[] };
+}
+
+export async function listWorkflows(projectKey: string): Promise<Workflow[]> {
+  const res = await aiFetch(`/projects/${encodeURIComponent(projectKey)}/workflows`);
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(body?.detail || body?.title || "Failed to load workflows");
+  return Array.isArray(body?.data) ? (body.data as Workflow[]) : [];
+}
+
+/**
+ * `workflow_key` must be unique in the project — derived from the name and
+ * retried with a numeric suffix on 409, same as `createProject`.
+ */
+export async function createWorkflow(
+  projectKey: string,
+  input: { name: string; description: string }
+): Promise<Workflow> {
+  const baseKey = slugify(input.name);
+  let key = baseKey;
+  let res: Response | null = null;
+  let body: { data?: Workflow; detail?: string; title?: string } | null = null;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    res = await aiFetch(`/projects/${encodeURIComponent(projectKey)}/workflows`, {
+      method: "POST",
+      body: { workflow_key: key, name: input.name.trim(), description: input.description.trim() },
+    });
+    body = await res.json().catch(() => null);
+    if (res.status !== 409) break;
+    key = `${baseKey}-${Math.floor(1000 + Math.random() * 9000)}`;
+  }
+
+  if (!res || !res.ok || !body?.data) {
+    throw new Error(body?.detail || body?.title || "Failed to create workflow");
+  }
+  return body.data;
+}
