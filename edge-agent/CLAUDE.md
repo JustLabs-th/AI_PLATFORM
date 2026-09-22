@@ -38,24 +38,25 @@ deepstream-runtime/  native Jetson data plane (C++); owns cameras under single-i
 python_tools/        Python tool library injected into executed Workflows (tools.*)
 ```
 
-## Live preview (single-ingest v2, Phase 5 — in progress)
+## Live preview (single-ingest v2 implemented; GigE soak pending)
 
-Preview is moving from "one ffmpeg per viewer, each opening its own RTSP
-session" to a WebRTC branch off the camera's existing tee, so viewers cost no
-upstream connections. The native side is done and verified; `live_preview.go`
-has **not** been converted yet and is the last ffmpeg caller in the tree.
+With `SINGLE_INGEST_V2=true`, `live_preview.go` dispatches to `runWebRTCLiveSession`,
+which uses the native manager's RTSP or MVS preview methods and relays signalling and
+overlay metadata. Preview branches from shared acquisition. The legacy FFmpeg/MJPEG
+path still exists when Single-ingest v2 is disabled; it is not the GigE path.
 
-The Agent's role is to relay signalling and nothing else — media goes Edge to
+For the native path, the Agent relays signalling and overlay metadata; media goes Edge to
 browser directly and must never transit the Agent or the Backend:
 
 | direction | native NDJSON |
 |-----------|---------------|
 | Agent → runtime (stdin) | `start_preview`, `preview_answer`, `preview_ice`, `stop_preview` |
-| runtime → Agent (stdout) | `preview_offer`, `preview_ice`, `preview_state` |
+| runtime → Agent (stdout) | `preview_offer`, `preview_ice`, `preview_state`, `preview_overlay` |
 
-Note ffmpeg is **not installed on the device** and is not coming back — it was
-removed from the evidence path in Phase 4 (`FFmpegBinary` is gone from `Config`).
-Anything still shelling out to it is broken in production, not merely legacy.
+The legacy path requires FFmpeg on the target; source inspection does not establish
+whether it is installed. Do not restore a separate camera owner for the native path.
+GigE post-fix long-duration stability remains unverified; follow `../docs/SESSION_HANDOFF.md`
+for the controlled soak and its prerequisites.
 
 ## Core Principles
 

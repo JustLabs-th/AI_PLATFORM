@@ -145,9 +145,13 @@ export default function LiveAIMonitor({ projectKey, deployment, version, edge }:
               {mode === 'ai' && (
                 <Box component="svg" viewBox="0 0 1 1" preserveAspectRatio="none" sx={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
                   {zones.map((zone) => <polygon key={zone.id} points={zone.polygon.map((point) => `${point.x},${point.y}`).join(' ')} fill="rgba(0,229,255,.08)" stroke="#00e5ff" strokeWidth="0.003" />)}
-                  {objects.map((object) => {
+                  {objects.map((object, index) => {
                     const [x, y, width, height] = object.bbox;
-                    return <g key={`${object.track_id}-${object.class_id}`}>
+                    // Tracking is optional, so multiple detections in one frame can
+                    // legitimately share the same track/class identity. Include the
+                    // frame and per-frame position to make React discard every stale
+                    // SVG node when fresh overlay metadata arrives.
+                    return <g key={`${preview.overlay?.frame_num ?? 0}-${index}-${object.class_id}`}>
                       <rect x={x} y={y} width={width} height={height} fill="none" stroke="#76ff03" strokeWidth="0.003" />
                       <rect x={x} y={Math.max(0, y - 0.035)} width={Math.min(width, 0.28)} height="0.035" fill="rgba(0,0,0,.75)" />
                       <text x={x + 0.004} y={Math.max(0.025, y - 0.009)} fill="#fff" fontSize="0.022">{object.class_name} {(object.confidence * 100).toFixed(0)}% #{object.track_id}</text>

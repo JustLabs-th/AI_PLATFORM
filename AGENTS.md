@@ -2,7 +2,7 @@
 
 ## Project purpose
 
-SRT Vision Intelligence Platform (S-VIP), by piepie, is an internal industrial computer-vision
+TIANYAN Industrial Vision & Edge AI Platform, by piepie, is an internal industrial computer-vision
 platform. It manages projects, datasets, labeling, model training/import, workflow authoring,
 deployment to Edge devices, live monitoring, Events, evidence, and dashboards. Camera media stays
 on the Edge; the central control plane handles configuration and retained data.

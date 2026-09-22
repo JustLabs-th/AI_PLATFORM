@@ -1,4 +1,4 @@
-# SRT Vision Intelligence Platform (S-VIP) - Workspace Guide
+# TIANYAN Industrial Vision & Edge AI Platform - Workspace Guide
 
 This is the workspace-level guide. It covers what is true across the whole platform and points to
 each subsystem's own guide for the details. Read the guide for the subsystem you are working in.
@@ -10,7 +10,8 @@ each subsystem's own guide for the details. Read the guide for the subsystem you
 | Workspace (this file) | `CLAUDE.md` | Any cross-cutting change; understanding the whole system |
 | Planning workflow | `rule.md` | Before every change (how to plan and update `plan.md`) |
 | Status & roadmap | `plan.md` | Before starting work; update after verified work |
-| Frontend | `frontend/CLAUDE.md` | Working in the Next.js app |
+| Frontend | `frontend/CLAUDE.md` | Working in the production Next.js app (MUI) |
+| Frontend v2 | `frontend-v2/CLAUDE.md` | Working in the Tailwind/daisyUI rebuild — see `plan.md` Phase 14 |
 | AI Service | `ai-service/CLAUDE.md` | Working in the Go backend / control plane |
 | AI Worker | `ai-worker/CLAUDE.md` | Working in the GPU worker |
 | Edge Agent | `edge-agent/CLAUDE.md` | Working in the on-device agent/runtime |
@@ -22,8 +23,12 @@ that crosses subsystem boundaries.
 
 The platform is four separately deployable systems:
 
-- **`frontend`** — Next.js App Router UI. Authoring, dashboards, and operations. Never runs Python,
-  training, inference, or package installation, and never holds Edge/service secrets.
+- **`frontend`** — Next.js App Router UI (MUI/Emotion). The current production frontend. Authoring,
+  dashboards, and operations. Never runs Python, training, inference, or package installation, and
+  never holds Edge/service secrets.
+- **`frontend-v2`** — Next.js App Router UI (Tailwind CSS 4 + daisyUI), rebuilding `frontend` under
+  Phase 14 (`plan.md`). Not yet deployed; `frontend` remains production until cutover. Same system
+  boundaries as `frontend` below apply once it has an equivalent client.
 - **`ai-service`** — Go backend and workflow control plane. Owns auth, all domain data, immutable
   versioning, dependency resolution, and orchestration of workers and Edges.
 - **`ai-worker`** — Stateless, pull-based GPU worker. Claims training/prediction jobs and uploads

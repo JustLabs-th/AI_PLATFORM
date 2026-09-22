@@ -116,6 +116,7 @@ struct CameraSpec {
   std::string serial_number;
   std::string device_ip;
   std::string pixel_format;
+  double exposure_us{0}, gain_db{0}, frame_rate{0};
   int latency_ms{200};
   int source_id{-1};
 };
@@ -226,6 +227,8 @@ struct CameraSource {
   gint64 snapshots_written{};
   gint64 decoded_frames{};      // written from the decoder's streaming thread
   gint64 prev_decoded_frames{};
+  gint64 preview_frames{};
+  gint64 prev_preview_frames{};
 
   // Stats counters, written from streaming threads via pad probe.
   gint64 buffers_total{};
@@ -471,6 +474,10 @@ struct Manager {
   guint64 bin_seq{};
   guint gie_seq{};
   bool shutting_down{};
+  // CUDA illegal-address errors poison the process-wide CUDA context.  The
+  // affected branch cannot be recovered in-process; exit non-zero so the Go
+  // supervisor can relaunch this runtime and replay the desired topology.
+  bool fatal_gpu_error{};
 };
 
 Manager* g_manager = nullptr;
@@ -497,6 +504,35 @@ std::string redact_uris(const std::string& text) {
   std::string result(replaced);
   g_free(replaced);
   return result;
+}
+
+bool is_fatal_cuda_error(const std::string& text, const std::string& detail) {
+  std::string combined = text + "\n" + detail;
+  std::transform(combined.begin(), combined.end(), combined.begin(), [](unsigned char value) {
+    return static_cast<char>(g_ascii_tolower(value));
+  });
+  return combined.find("cudaerrorillegaladdress") != std::string::npos ||
+         combined.find("cuda error 700") != std::string::npos ||
+         combined.find("cuda error: 700") != std::string::npos ||
+         combined.find("cuda_err_no: 700") != std::string::npos ||
+         combined.find("illegal memory access") != std::string::npos;
+}
+
+bool is_fatal_gpu_pipeline_error(const std::string& text, const std::string& detail,
+                                 const std::string& origin) {
+  if (is_fatal_cuda_error(text, detail)) return true;
+  std::string normalized_text = text;
+  std::string normalized_origin = origin;
+  std::transform(normalized_text.begin(), normalized_text.end(), normalized_text.begin(),
+                 [](unsigned char value) { return static_cast<char>(g_ascii_tolower(value)); });
+  std::transform(normalized_origin.begin(), normalized_origin.end(), normalized_origin.begin(),
+                 [](unsigned char value) { return static_cast<char>(g_ascii_tolower(value)); });
+  // DeepStream logs cudaErrorIllegalAddress directly from gstnvinfer, but the
+  // bus error delivered to this callback contains only this shorter message.
+  // Restrict the fallback to an inference element so ordinary camera/video
+  // conversion failures retain their existing isolation behavior.
+  return normalized_text.find("buffer conversion failed") != std::string::npos &&
+         normalized_origin.find("infer") != std::string::npos;
 }
 
 void log_line(const std::string& camera_key, const std::string& message) {
@@ -554,8 +590,8 @@ void emit_state(const CameraSource& source, const std::string& reason) {
 
 void emit_stats(CameraSource& source) {
   const gint64 now_us = g_get_monotonic_time();
-  const gint64 buffers = source.buffers_total;
-  const gint64 bytes = source.bytes_total;
+  const gint64 buffers = __atomic_load_n(&source.buffers_total, __ATOMIC_RELAXED);
+  const gint64 bytes = __atomic_load_n(&source.bytes_total, __ATOMIC_RELAXED);
   double fps = 0, kbps = 0, elapsed = 0;
   if (source.prev_stats_us > 0 && now_us > source.prev_stats_us) {
     elapsed = (now_us - source.prev_stats_us) / 1e6;
@@ -602,6 +638,13 @@ void emit_stats(CameraSource& source) {
     source.prev_decoded_frames = decoded;
     json_builder_set_member_name(b, "decode_fps");
     json_builder_add_double_value(b, std::round(decode_fps * 10) / 10);
+    const gint64 preview_frames = __atomic_load_n(&source.preview_frames, __ATOMIC_RELAXED);
+    const double preview_fps = elapsed > 0 ? (preview_frames - source.prev_preview_frames) / elapsed : 0;
+    source.prev_preview_frames = preview_frames;
+    if (g_getenv("EDGE_MEDIA_DIAGNOSTICS") && elapsed > 0) {
+      log_line(source.spec.camera_key, "media-rates input_fps=" + std::to_string(fps) +
+          " nvmm_fps=" + std::to_string(decode_fps) + " h264_fps=" + std::to_string(preview_fps));
+    }
   }
   if (!source.last_error.empty()) {
     json_builder_set_member_name(b, "last_error");
@@ -1686,6 +1729,8 @@ GstPadProbeReturn preview_input_probe(GstPad*, GstPadProbeInfo* info, gpointer u
 
 GstPadProbeReturn preview_output_probe(GstPad*, GstPadProbeInfo* info, gpointer user_data) {
   auto* source = static_cast<CameraSource*>(user_data);
+  if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER)
+    __atomic_add_fetch(&source->preview_frames, 1, __ATOMIC_RELAXED);
   if ((GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) &&
       !source->preview_output_logged) {
     source->preview_output_logged = true;
@@ -2649,7 +2694,7 @@ void emit_preview_overlays(const WorkflowBranch& branch, const NvDsFrameMeta* fr
     for (auto& [session_id, subscription] : g_manager->overlay_subscriptions) {
       if (subscription.deployment_id != branch.deployment_id ||
           subscription.camera_key != camera->second ||
-          now - subscription.last_emit_us < 200000) continue;  // max 5 fps
+          now - subscription.last_emit_us < 33333) continue;  // bounded at 30 updates/s
       subscription.last_emit_us = now;
       sessions.push_back(session_id);
     }
@@ -3333,6 +3378,10 @@ void emit_branch_stats(WorkflowBranch& branch, double elapsed) {
   }
   const gint64 inferred = model_totals.empty() ? 0 : model_totals.front();
   const double infer_fps = model_fps.empty() ? 0.0 : model_fps.front();
+  if (g_getenv("EDGE_MEDIA_DIAGNOSTICS") && elapsed > 0) {
+    log_line("", "media-rates deployment=" + branch.deployment_id +
+                 " infer_fps=" + std::to_string(infer_fps));
+  }
 
   JsonBuilder* b = json_builder_new();
   json_builder_begin_object(b);
@@ -3570,6 +3619,17 @@ gboolean bus_message(GstBus*, GstMessage* message, gpointer user_data) {
       const std::string origin = GST_MESSAGE_SRC(message) ? GST_OBJECT_NAME(GST_MESSAGE_SRC(message)) : "unknown";
       g_clear_error(&error);
       g_free(debug);
+      if (is_fatal_gpu_pipeline_error(text, detail, origin)) {
+        // CUDA error 700 leaves the whole CUDA context unusable. Branch/source
+        // isolation is unsafe from this point onward, even if GStreamer keeps
+        // the process alive. Exit through normal cleanup; IngestManager.Run
+        // observes the non-zero exit and restarts us with topology replay.
+        log_line("", "fatal CUDA context error from " + origin + "; requesting supervised restart");
+        manager.fatal_gpu_error = true;
+        manager.shutting_down = true;
+        g_main_loop_quit(manager.loop);
+        break;
+      }
       if (CameraSource* source = source_for_message(manager, message)) {
         // One camera's failure must never take down the process — contain it
         // to that source bin and let backoff bring it back.
@@ -3630,6 +3690,14 @@ void handle_add_camera(Manager& manager, JsonObject* obj) {
   if (json_object_has_member(obj, "serial_number")) spec.serial_number = json_object_get_string_member(obj, "serial_number");
   if (json_object_has_member(obj, "device_ip")) spec.device_ip = json_object_get_string_member(obj, "device_ip");
   if (json_object_has_member(obj, "pixel_format")) spec.pixel_format = json_object_get_string_member(obj, "pixel_format");
+  auto json_number = [&](const char* key) -> double {
+    if (!json_object_has_member(obj, key)) return 0.0;
+    JsonNode* node = json_object_get_member(obj, key);
+    return (node && JSON_NODE_HOLDS_VALUE(node)) ? json_node_get_double(node) : 0.0;
+  };
+  spec.exposure_us = json_number("exposure_us");
+  spec.gain_db = json_number("gain_db");
+  spec.frame_rate = json_number("frame_rate");
   if (json_object_has_member(obj, "latency_ms")) spec.latency_ms = static_cast<int>(json_object_get_int_member(obj, "latency_ms"));
   if (json_object_has_member(obj, "source_id")) spec.source_id = static_cast<int>(json_object_get_int_member(obj, "source_id"));
   const bool is_mvs = spec.source_kind == "mvs";
@@ -4534,6 +4602,17 @@ void run_live_read(void* h, const Request& req) {
   json_builder_add_double_value(b, get_float(h, "ExposureTime"));
   json_builder_set_member_name(b, "gain_db");
   json_builder_add_double_value(b, get_float(h, "Gain"));
+  json_builder_set_member_name(b, "frame_rate");
+  json_builder_add_double_value(b, get_float(h, "AcquisitionFrameRate"));
+  json_builder_set_member_name(b, "pixel_format");
+  const std::string pixfmt = pixfmt_name(get_enum(h, "PixelFormat"));
+  json_builder_add_string_value(b, pixfmt.c_str());
+  json_builder_set_member_name(b, "trigger_mode_value");
+  json_builder_add_int_value(b, static_cast<gint64>(get_enum(h, "TriggerMode")));
+  json_builder_set_member_name(b, "trigger_source_value");
+  json_builder_add_int_value(b, static_cast<gint64>(get_enum(h, "TriggerSource")));
+  json_builder_set_member_name(b, "acquisition_frame_rate_enabled");
+  json_builder_add_boolean_value(b, get_bool(h, "AcquisitionFrameRateEnable"));
   int wmax = get_int(h, "WidthMax").cur;
   int hmax = get_int(h, "HeightMax").cur;
   json_builder_set_member_name(b, "width_max");
@@ -4641,6 +4720,21 @@ class Worker {
     if (open_matching(tmp, id.serial_number, id.device_ip, err) != 0) return nullptr;
     void* h = tmp.h;
     tmp.h = nullptr;  // take ownership; ~Handle must not close it
+    // Apply the persisted image settings to the same exclusive handle that
+    // owns shared ingest. Previously add_camera forwarded only identity and
+    // pixel format, so the feed silently used the camera's factory frame rate.
+    if (id.exposure_us > 0) {
+      MV_CC_SetEnumValue(h, "ExposureAuto", 0);
+      MV_CC_SetFloatValue(h, "ExposureTime", static_cast<float>(id.exposure_us));
+    }
+    if (id.gain_db > 0) {
+      MV_CC_SetEnumValue(h, "GainAuto", 0);
+      MV_CC_SetFloatValue(h, "Gain", static_cast<float>(id.gain_db));
+    }
+    if (id.frame_rate > 0) {
+      MV_CC_SetBoolValue(h, "AcquisitionFrameRateEnable", true);
+      MV_CC_SetFloatValue(h, "AcquisitionFrameRate", static_cast<float>(id.frame_rate));
+    }
     if (MV_CC_StartGrabbing(h) != MV_OK) {
       MV_CC_CloseDevice(h);
       MV_CC_DestroyHandle(h);
@@ -4663,9 +4757,11 @@ class Worker {
   // or stale handle. Some MVS errors return immediately instead of honoring the
   // 200 ms timeout; blindly retrying those used an entire CPU core forever.
   int grab_and_push(void* h) {
+    const gint64 started = g_get_monotonic_time();
     MV_FRAME_OUT frame;
     std::memset(&frame, 0, sizeof(frame));
     const int grab_rc = MV_CC_GetImageBuffer(h, &frame, 200);
+    const gint64 grabbed = g_get_monotonic_time();
     if (grab_rc != MV_OK) return grab_rc;
     const int w = frame.stFrameInfo.nWidth;
     const int hgt = frame.stFrameInfo.nHeight;
@@ -4685,8 +4781,11 @@ class Worker {
     cvt.pDstBuffer = bgr.data();
     cvt.nDstBufferSize = static_cast<unsigned int>(bgr.size());
     const int rc = MV_CC_ConvertPixelType(h, &cvt);
+    const gint64 converted = g_get_monotonic_time();
     MV_CC_FreeImageBuffer(h, &frame);
-    if (rc != MV_OK || cvt.nDstLen == 0) return rc != MV_OK ? rc : -1;
+    // Reject a short/oversized conversion before padding reads every row or
+    // gst_buffer_fill copies the SDK-reported length from our host allocation.
+    if (rc != MV_OK || cvt.nDstLen != bgr.size()) return rc != MV_OK ? rc : -1;
 
     // DeepStream's NvBufSurfTransform — used by nvstreammux to scale into the
     // batch and by nvinfer to scale into the network input — rejects a surface
@@ -4732,6 +4831,23 @@ class Worker {
     GstBuffer* buf = gst_buffer_new_allocate(nullptr, push_len, nullptr);
     gst_buffer_fill(buf, 0, push_data, push_len);
     const GstFlowReturn fr = gst_app_src_push_buffer(GST_APP_SRC(feed_appsrc_), buf);  // takes buf
+    if (g_getenv("EDGE_MEDIA_DIAGNOSTICS")) {
+      const gint64 finished = g_get_monotonic_time();
+      if (!measure_since_) measure_since_ = started;
+      ++measure_frames_;
+      measure_grab_us_ += grabbed - started;
+      measure_convert_us_ += converted - grabbed;
+      measure_push_us_ += finished - converted;
+      if (finished - measure_since_ >= 5000000) {
+        log_line("mvs", "media-timing delivered_fps=" +
+            std::to_string(measure_frames_ * 1e6 / (finished - measure_since_)) +
+            " grab_ms=" + std::to_string(measure_grab_us_ / (1000.0 * measure_frames_)) +
+            " convert_ms=" + std::to_string(measure_convert_us_ / (1000.0 * measure_frames_)) +
+            " pad_push_ms=" + std::to_string(measure_push_us_ / (1000.0 * measure_frames_)));
+        measure_since_ = finished;
+        measure_frames_ = measure_grab_us_ = measure_convert_us_ = measure_push_us_ = 0;
+      }
+    }
     if (!feed_logged_push_) {
       feed_logged_push_ = true;
       log_line("mvs", "preview first frame pushed " + std::to_string(w) + "x" + std::to_string(hgt) +
@@ -4862,6 +4978,8 @@ class Worker {
   int feed_w_{0};
   int feed_h_{0};
   bool feed_logged_push_{false};
+  // Owned exclusively by the MVS worker thread; diagnostics contain no media.
+  gint64 measure_since_{}, measure_frames_{}, measure_grab_us_{}, measure_convert_us_{}, measure_push_us_{};
 
  public:
   // Reject check used from handle_mvs (main loop) — apply/read must not run
@@ -4967,6 +5085,9 @@ bool build_mvs_ingest_source(Manager& manager, CameraSource& source, JsonObject*
   id.serial_number = source.spec.serial_number;
   id.device_ip = source.spec.device_ip;
   id.pixel_format = source.spec.pixel_format;
+  id.exposure_us = source.spec.exposure_us;
+  id.gain_db = source.spec.gain_db;
+  id.frame_rate = source.spec.frame_rate;
   mvs::g_worker.start_preview_feed(appsrc, id, source.spec.camera_key);
   emit_state(source, "");
   log_line(source.spec.camera_key, "MVS raw source attached to shared NVMM ingest");
@@ -5562,6 +5683,17 @@ bool pose_parser_self_test() {
          std::abs(parsed[0].width - 100.0F) < 0.001F;
 }
 
+bool fatal_cuda_error_self_test() {
+  return is_fatal_cuda_error("cudaErrorIllegalAddress", "") &&
+         is_fatal_cuda_error("TensorRT failure", "CUDA error 700: an illegal memory access") &&
+         is_fatal_cuda_error("failure", "cuda_err_no: 700") &&
+         is_fatal_gpu_pipeline_error("Buffer conversion failed", "",
+                                     "branch-deployment-candidate-1-infer-0") &&
+         !is_fatal_gpu_pipeline_error("Buffer conversion failed", "", "camera-convert") &&
+         !is_fatal_gpu_pipeline_error("camera disconnected", "resource temporarily unavailable",
+                                      "camera-source");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -5580,6 +5712,14 @@ int main(int argc, char** argv) {
       return 1;
     }
     std::fprintf(stdout, "pose parser self-test passed (raw + end-to-end, max_people=10)\n");
+    return 0;
+  }
+  if (argc == 2 && std::string(argv[1]) == "--self-test-fatal-errors") {
+    if (!fatal_cuda_error_self_test()) {
+      std::fprintf(stderr, "fatal error classifier self-test failed\n");
+      return 1;
+    }
+    std::fprintf(stdout, "fatal error classifier self-test passed\n");
     return 0;
   }
   if (argc != 1) {
@@ -5655,5 +5795,5 @@ int main(int argc, char** argv) {
   g_io_channel_unref(stdin_channel);
   gst_object_unref(manager.pipeline);
   g_main_loop_unref(manager.loop);
-  return 0;
+  return manager.fatal_gpu_error ? 1 : 0;
 }

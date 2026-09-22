@@ -14,6 +14,12 @@ RUN grep -vE '^\s*(#|$)' requirements.txt | grep -q . && \
 COPY main.py ./
 COPY worker/ ./worker/
 
+# The pinned Ultralytics base image includes its release-matched nano checkpoint
+# at /ultralytics/yolo26n.pt. Training resolves this architecture from the worker
+# package directory, so copy it there to avoid a runtime GitHub download.
+RUN test -s /ultralytics/yolo26n.pt && \
+    install -D -m 0644 /ultralytics/yolo26n.pt ./worker/jobs/models/yolo26n.pt
+
 RUN groupadd --gid 10001 worker && \
     useradd --uid 10001 --gid worker --groups video --no-create-home --shell /usr/sbin/nologin worker && \
     mkdir -p /work /artifacts && \

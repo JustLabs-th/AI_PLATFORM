@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Training Flow</title>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}
+:root{--color-paper:#f5f5f5;--color-ink:#2d3142;--color-muted:#4f5d75;--color-accent:#eb6c36;
+  --font-sans:'Geist',system-ui,sans-serif;--font-serif:'Instrument Serif',serif;--font-mono:'Geist Mono',ui-monospace,monospace;}
+body{font-family:var(--font-sans);background:var(--color-paper);color:var(--color-ink);min-height:100vh;
+  display:flex;align-items:center;justify-content:center;padding:3rem 2rem;}
+.frame{max-width:1300px;width:100%;}
+.eyebrow{font-family:var(--font-mono);font-size:.66rem;font-weight:500;letter-spacing:.18em;text-transform:uppercase;color:var(--color-muted);margin-bottom:.5rem;}
+h1{font-family:var(--font-serif);font-size:clamp(1.5rem,2.4vw + .75rem,2rem);font-weight:400;letter-spacing:-.02em;line-height:1.15;margin-bottom:.4rem;}
+.sub{font-size:.85rem;color:var(--color-muted);margin-bottom:1.5rem;max-width:720px;}
+svg{width:100%;min-width:1000px;display:block;}
+</style>
+</head>
+<body>
+<div class="frame">
+  <p class="eyebrow">Swimlane · Training Flow · AI_PLATFORM</p>
+  <h1>Dataset to deployed model</h1>
+  <p class="sub">ai-worker is stateless and pull-based — it claims a job rather than being pushed to. A promoted Model Version is bound into a Workflow tool node, then rides the normal publish/deploy path.</p>
+  <svg viewBox="0 0 1150 700" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="train-title train-desc">
+    <title id="train-title">Dataset-to-deployed-model training flow</title>
+    <desc id="train-desc">Swimlane diagram: Frontend labels a dataset, ai-service creates a training job, ai-worker claims and trains on GPU, ai-service uploads and promotes the Model Version, the Frontend binds it into a Workflow tool node, ai-service publishes and deploys, and edge-agent runs it.</desc>
+    <defs>
+      <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+      <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#eb6c36"/></marker>
+    </defs>
+    <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+    <!-- Lane dividers -->
+    <line x1="40" y1="80" x2="1110" y2="80" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+    <line x1="40" y1="220" x2="1110" y2="220" stroke="rgba(45,49,66,0.10)" stroke-width="1"/>
+    <line x1="40" y1="360" x2="1110" y2="360" stroke="rgba(45,49,66,0.10)" stroke-width="1"/>
+    <line x1="40" y1="500" x2="1110" y2="500" stroke="rgba(45,49,66,0.10)" stroke-width="1"/>
+    <line x1="40" y1="640" x2="1110" y2="640" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+    <line x1="130" y1="80" x2="130" y2="640" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+
+    <!-- Lane labels -->
+    <text x="52" y="154" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" letter-spacing="0.14em">FRONTEND</text>
+    <text x="52" y="294" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" letter-spacing="0.14em">AI-SERVICE</text>
+    <text x="52" y="434" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" letter-spacing="0.14em">AI-WORKER</text>
+    <text x="52" y="574" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" letter-spacing="0.14em">EDGE-AGENT</text>
+
+    <!-- ===== ARROWS ===== -->
+    <!-- 1 Label -> 2 Create job -->
+    <path d="M190,150 H192 Q200,150 200,158 V282 Q200,290 208,290 H210" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+    <!-- 2 Create job -> 3 Claim & train -->
+    <path d="M340,290 H342 Q350,290 350,298 V422 Q350,430 358,430 H360" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+    <!-- 3 Claim & train -> 4 Upload & promote (focal) -->
+    <path d="M490,430 H492 Q500,430 500,422 V298 Q500,290 508,290 H510" fill="none" stroke="#eb6c36" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+    <!-- 4 Upload & promote -> 5 Bind into Workflow -->
+    <path d="M640,290 H642 Q650,290 650,282 V158 Q650,150 658,150 H660" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+    <!-- 5 Bind -> 6 Publish & deploy -->
+    <path d="M790,150 H792 Q800,150 800,158 V282 Q800,290 808,290 H810" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+    <!-- 6 Publish & deploy -> 7 Run on Edge -->
+    <path d="M940,290 H942 Q950,290 950,298 V562 Q950,570 958,570 H960" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+    <!-- ===== STEPS ===== -->
+    <!-- 1 Label dataset -->
+    <rect x="60" y="122" width="130" height="56" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <text x="125" y="146" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist',sans-serif" text-anchor="middle">Label dataset</text>
+    <text x="125" y="162" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" text-anchor="middle">ground-truth · AI-assist</text>
+
+    <!-- 2 Create training job -->
+    <rect x="210" y="262" width="130" height="56" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <text x="275" y="282" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist',sans-serif" text-anchor="middle">Create training</text>
+    <text x="275" y="296" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist',sans-serif" text-anchor="middle">job</text>
+    <text x="275" y="310" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" text-anchor="middle">queued</text>
+
+    <!-- 3 Claim & train (focal) -->
+    <rect x="360" y="402" width="130" height="56" rx="6" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1"/>
+    <text x="425" y="422" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist',sans-serif" text-anchor="middle">Claim &amp; train</text>
+    <text x="425" y="438" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" text-anchor="middle">GPU · pull-based</text>
+    <text x="425" y="450" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" text-anchor="middle">stateless worker</text>
+
+    <!-- 4 Upload & promote -->
+    <rect x="510" y="262" width="130" height="56" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <text x="575" y="282" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist',sans-serif" text-anchor="middle">Upload &amp; promote</text>
+    <text x="575" y="296" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" text-anchor="middle">verified artifact</text>
+    <text x="575" y="308" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" text-anchor="middle">→ Model Version</text>
+
+    <!-- 5 Bind into Workflow -->
+    <rect x="660" y="122" width="130" height="56" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <text x="725" y="142" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist',sans-serif" text-anchor="middle">Bind into</text>
+    <text x="725" y="156" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist',sans-serif" text-anchor="middle">Workflow</text>
+    <text x="725" y="170" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" text-anchor="middle">Model tool node</text>
+
+    <!-- 6 Publish & deploy -->
+    <rect x="810" y="262" width="130" height="56" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <text x="875" y="282" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist',sans-serif" text-anchor="middle">Publish &amp; deploy</text>
+    <text x="875" y="296" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" text-anchor="middle">version locked</text>
+    <text x="875" y="308" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" text-anchor="middle">with-workflow</text>
+
+    <!-- 7 Run on Edge -->
+    <rect x="960" y="542" width="130" height="56" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <text x="1025" y="566" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist',sans-serif" text-anchor="middle">Run on Edge</text>
+    <text x="1025" y="582" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" text-anchor="middle">TensorRT cache</text>
+
+    <!-- ===== LEGEND ===== -->
+    <line x1="40" y1="660" x2="1110" y2="660" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+    <text x="40" y="676" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" letter-spacing="0.18em">LEGEND</text>
+    <rect x="140" y="668" width="14" height="10" rx="2" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <text x="160" y="676" fill="#4f5d75" font-size="8.5" font-family="'Geist',sans-serif">Step</text>
+    <rect x="232" y="668" width="14" height="10" rx="2" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1"/>
+    <text x="252" y="676" fill="#4f5d75" font-size="8.5" font-family="'Geist',sans-serif">GPU-bound compute (focal)</text>
+  </svg>
+</div>
+</body>
+</html>

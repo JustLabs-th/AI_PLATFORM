@@ -1186,7 +1186,7 @@ const VisionLabSystem: React.FC = () => {
           <FatoryMapping />
         </Box>
         {/* ====== Help FAB Button ====== */}
-  <Tooltip title="S-VIP documentation" placement="left" arrow>
+  <Tooltip title="TIANYAN documentation" placement="left" arrow>
     <Fab
       onClick={() => setHelpOpen(true)}
       sx={{
@@ -1229,7 +1229,7 @@ const VisionLabSystem: React.FC = () => {
       <DialogTitle>
         <Stack direction="row" justifyContent="space-between" alignItems="center">
           <Typography fontWeight={700} variant="h6">
-            S-VIP Documentation
+            TIANYAN Documentation
           </Typography>
           <IconButton onClick={() => setHelpOpen(false)} size="small">
             <X size={20} />

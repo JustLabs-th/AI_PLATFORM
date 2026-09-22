@@ -2,6 +2,7 @@ import logging
 import os
 import threading
 import time
+from pathlib import Path
 
 from worker.http_client import HttpClient
 from worker.utils import rfc3339_now
@@ -26,7 +27,9 @@ def _collect_device_info() -> dict:
 
 
 def _find_base_model() -> str:
-    base_dir = os.environ.get("MODEL_DIR", "/models")
+    base_dir = os.environ.get(
+        "MODEL_DIR", str(Path(__file__).resolve().parent / "jobs" / "models")
+    )
     for name in ("yolo11l.pt", "yolo11m.pt", "yolo11n.pt", "yolo26l.pt", "yolo26s.pt", "yolo26n.pt"):
         if os.path.exists(os.path.join(base_dir, name)):
             return name

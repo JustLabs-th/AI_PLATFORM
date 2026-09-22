@@ -153,7 +153,7 @@ const About: React.FC = () => {
             fontWeight: 600,
           }}
         >
-          About S-VIP
+          About TIANYAN
         </Typography>
       </Box>
       {/* About Section - ใช้ width: 100% เพื่อให้ยืดเต็ม */}
@@ -199,16 +199,16 @@ const About: React.FC = () => {
                   fontSize: { xs: "1.5rem", sm: "2rem", md: "2.5rem" },
                 }}
               >
-                S-VIP
+                TIANYAN
               </Typography>
               <Typography variant="subtitle1" color="text.secondary">
-                SRT Vision Intelligence Platform · by piepie
+                TIANYAN Industrial Vision & Edge AI Platform · by piepie
               </Typography>
             </Box>
           </Box>
 
           <Typography variant="body1" paragraph sx={{ lineHeight: 1.7 }}>
-            S-VIP is Sumitomo Rubber Thailand&apos;s internal platform for building,
+            TIANYAN is Sumitomo Rubber Thailand&apos;s internal platform for building,
             deploying, and monitoring industrial computer-vision solutions.
           </Typography>
 

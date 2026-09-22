@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Platform Data Model</title>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}
+:root{--color-paper:#f5f5f5;--color-ink:#2d3142;--color-muted:#4f5d75;--color-accent:#eb6c36;
+  --font-sans:'Geist',system-ui,sans-serif;--font-serif:'Instrument Serif',serif;--font-mono:'Geist Mono',ui-monospace,monospace;}
+body{font-family:var(--font-sans);background:var(--color-paper);color:var(--color-ink);min-height:100vh;
+  display:flex;align-items:center;justify-content:center;padding:3rem 2rem;}
+.frame{max-width:1200px;width:100%;}
+.eyebrow{font-family:var(--font-mono);font-size:.66rem;font-weight:500;letter-spacing:.18em;text-transform:uppercase;color:var(--color-muted);margin-bottom:.5rem;}
+h1{font-family:var(--font-serif);font-size:clamp(1.5rem,2.4vw + .75rem,2rem);font-weight:400;letter-spacing:-.02em;line-height:1.15;margin-bottom:.4rem;}
+.sub{font-size:.85rem;color:var(--color-muted);margin-bottom:1.5rem;max-width:680px;}
+svg{width:100%;min-width:900px;display:block;}
+</style>
+</head>
+<body>
+<div class="frame">
+  <p class="eyebrow">ER / Data Model · AI_PLATFORM</p>
+  <h1>Project owns everything</h1>
+  <p class="sub">The Project is the aggregate root; every other entity is scoped to exactly one Project. Dashed border = immutable/versioned once published.</p>
+  <svg viewBox="0 0 1150 620" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="erd-title erd-desc">
+    <title id="erd-title">AI Platform core data ownership model</title>
+    <desc id="erd-desc">Entity-relationship diagram showing Project as the aggregate root owning Dataset, Label, Edge and Workflow; Dataset feeds Training Job, which produces a Model Version bound into a Workflow; Workflow deploys to Edge as a Deployment.</desc>
+    <defs>
+      <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+    </defs>
+    <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+    <!-- ===== RELATIONSHIP LINES (drawn first) ===== -->
+    <!-- Project -> Dataset -->
+    <path d="M260,168 H282 Q290,168 290,160 V118 Q290,110 298,110 H320" fill="none" stroke="#4f5d75" stroke-width="1"/>
+    <!-- Project -> Label -->
+    <path d="M260,196 H282 Q290,196 290,204 V252 Q290,260 298,260 H320" fill="none" stroke="#4f5d75" stroke-width="1"/>
+    <!-- Project -> Workflow -->
+    <path d="M260,224 H422 Q430,224 430,232 V292 Q430,300 438,300 H600" fill="none" stroke="#4f5d75" stroke-width="1"/>
+    <!-- Project -> Edge -->
+    <path d="M260,252 H282 Q290,252 290,260 V422 Q290,430 298,430 H320" fill="none" stroke="#4f5d75" stroke-width="1"/>
+    <!-- Dataset -> Training Job (same row, straight) -->
+    <line x1="520" y1="110" x2="600" y2="110" stroke="#4f5d75" stroke-width="1"/>
+    <!-- Training Job -> Model Version (same row, straight) -->
+    <line x1="800" y1="110" x2="880" y2="110" stroke="#4f5d75" stroke-width="1"/>
+    <!-- Model Version -> Workflow (bound as tool node) -->
+    <path d="M980,180 V204 Q980,212 972,212 H808 Q800,212 800,220" fill="none" stroke="#4f5d75" stroke-width="1"/>
+    <rect x="900" y="200" width="46" height="12" rx="2" fill="#f5f5f5"/>
+    <text x="923" y="209" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" text-anchor="middle" letter-spacing="0.08em">BOUND</text>
+    <!-- Workflow -> Deployment -->
+    <path d="M820,300 H842 Q850,300 850,308 V332 Q850,340 858,340 H880" fill="none" stroke="#4f5d75" stroke-width="1"/>
+    <rect x="854" y="312" width="60" height="12" rx="2" fill="#f5f5f5"/>
+    <text x="884" y="321" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" text-anchor="middle" letter-spacing="0.06em">DEPLOYS</text>
+    <!-- Deployment -> Edge (routes below Workflow to avoid intervening box) -->
+    <path d="M880,400 H552 Q544,400 544,408 V422 Q544,430 536,430 H520" fill="none" stroke="#4f5d75" stroke-width="1"/>
+
+    <!-- Cardinality ticks on Project's four relationships (root fan-out) -->
+    <rect x="266" y="160" width="12" height="12" rx="2" fill="#f5f5f5"/>
+    <text x="272" y="170" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle" font-weight="600">1</text>
+    <rect x="304" y="102" width="14" height="12" rx="2" fill="#f5f5f5"/>
+    <text x="311" y="112" fill="#4f5d75" font-size="9" font-family="'Geist Mono',monospace" text-anchor="middle" font-weight="600">N</text>
+
+    <!-- ===== ENTITIES ===== -->
+
+    <!-- Project (aggregate root, focal) -->
+    <rect x="40" y="140" width="220" height="140" rx="6" fill="rgba(235,108,54,0.04)" stroke="#eb6c36" stroke-width="1.2"/>
+    <rect x="40" y="140" width="220" height="40" rx="6" fill="rgba(235,108,54,0.10)" stroke="none"/>
+    <rect x="40" y="172" width="220" height="8" fill="rgba(235,108,54,0.10)"/>
+    <line x1="40" y1="180" x2="260" y2="180" stroke="rgba(235,108,54,0.40)" stroke-width="1"/>
+    <text x="56" y="156" fill="#eb6c36" font-size="8" font-family="'Geist Mono',monospace" letter-spacing="0.14em">ENTITY · AGGREGATE ROOT</text>
+    <text x="56" y="172" fill="#2d3142" font-size="14" font-weight="600" font-family="'Geist',sans-serif">Project</text>
+    <text x="56" y="200" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace"># id</text><text x="244" y="200" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">uuid</text>
+    <text x="56" y="220" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">name</text><text x="244" y="220" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">text</text>
+    <text x="56" y="240" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">→ owner</text><text x="244" y="240" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">user uuid</text>
+    <text x="56" y="260" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">created_at</text><text x="244" y="260" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">timestamp</text>
+
+    <!-- Dataset -->
+    <rect x="320" y="40" width="200" height="140" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <rect x="320" y="40" width="200" height="40" rx="6" fill="rgba(45,49,66,0.04)" stroke="none"/>
+    <rect x="320" y="72" width="200" height="8" fill="rgba(45,49,66,0.04)"/>
+    <line x1="320" y1="80" x2="520" y2="80" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+    <text x="336" y="56" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" letter-spacing="0.14em">ENTITY</text>
+    <text x="336" y="72" fill="#2d3142" font-size="14" font-weight="600" font-family="'Geist',sans-serif">Dataset</text>
+    <text x="336" y="100" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace"># id</text><text x="504" y="100" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">uuid</text>
+    <text x="336" y="120" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">→ project_id</text><text x="504" y="120" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">uuid</text>
+    <text x="336" y="140" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">image / label</text><text x="504" y="140" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">nested</text>
+
+    <!-- Label -->
+    <rect x="320" y="200" width="180" height="120" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <rect x="320" y="200" width="180" height="40" rx="6" fill="rgba(45,49,66,0.04)" stroke="none"/>
+    <rect x="320" y="232" width="180" height="8" fill="rgba(45,49,66,0.04)"/>
+    <line x1="320" y1="240" x2="500" y2="240" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+    <text x="336" y="216" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" letter-spacing="0.14em">ENTITY</text>
+    <text x="336" y="232" fill="#2d3142" font-size="14" font-weight="600" font-family="'Geist',sans-serif">Label</text>
+    <text x="336" y="260" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace"># id</text><text x="484" y="260" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">uuid</text>
+    <text x="336" y="280" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">→ project_id</text><text x="484" y="280" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">uuid</text>
+    <text x="336" y="300" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">name</text><text x="484" y="300" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">text</text>
+
+    <!-- Edge (owns Camera, nested) -->
+    <rect x="320" y="360" width="200" height="140" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <rect x="320" y="360" width="200" height="40" rx="6" fill="rgba(45,49,66,0.04)" stroke="none"/>
+    <rect x="320" y="392" width="200" height="8" fill="rgba(45,49,66,0.04)"/>
+    <line x1="320" y1="400" x2="520" y2="400" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+    <text x="336" y="376" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" letter-spacing="0.14em">ENTITY</text>
+    <text x="336" y="392" fill="#2d3142" font-size="14" font-weight="600" font-family="'Geist',sans-serif">Edge</text>
+    <text x="336" y="420" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace"># id</text><text x="504" y="420" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">uuid</text>
+    <text x="336" y="440" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">→ project_id</text><text x="504" y="440" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">uuid</text>
+    <text x="336" y="460" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">→ cameras</text><text x="504" y="460" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">nested, N</text>
+
+    <!-- Training Job -->
+    <rect x="600" y="40" width="200" height="140" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <rect x="600" y="40" width="200" height="40" rx="6" fill="rgba(45,49,66,0.04)" stroke="none"/>
+    <rect x="600" y="72" width="200" height="8" fill="rgba(45,49,66,0.04)"/>
+    <line x1="600" y1="80" x2="800" y2="80" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+    <text x="616" y="56" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" letter-spacing="0.14em">ENTITY</text>
+    <text x="616" y="72" fill="#2d3142" font-size="14" font-weight="600" font-family="'Geist',sans-serif">Training Job</text>
+    <text x="616" y="100" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace"># id</text><text x="784" y="100" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">uuid</text>
+    <text x="616" y="120" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">→ dataset_id</text><text x="784" y="120" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">uuid</text>
+    <text x="616" y="140" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">status</text><text x="784" y="140" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">enum</text>
+
+    <!-- Model Version -->
+    <rect x="880" y="40" width="200" height="140" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <rect x="880" y="40" width="200" height="40" rx="6" fill="rgba(45,49,66,0.04)" stroke="none"/>
+    <rect x="880" y="72" width="200" height="8" fill="rgba(45,49,66,0.04)"/>
+    <line x1="880" y1="80" x2="1080" y2="80" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+    <text x="896" y="56" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" letter-spacing="0.14em">ENTITY</text>
+    <text x="896" y="72" fill="#2d3142" font-size="14" font-weight="600" font-family="'Geist',sans-serif">Model Version</text>
+    <text x="896" y="100" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace"># id</text><text x="1064" y="100" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">uuid</text>
+    <text x="896" y="120" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">→ job_id</text><text x="1064" y="120" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">uuid</text>
+    <text x="896" y="140" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">status</text><text x="1064" y="140" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">draft/promoted</text>
+
+    <!-- Workflow (dashed = draft editable / published immutable) -->
+    <rect x="600" y="220" width="220" height="160" rx="6" fill="rgba(45,49,66,0.03)" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3"/>
+    <rect x="600" y="220" width="220" height="40" rx="6" fill="rgba(45,49,66,0.05)" stroke="none"/>
+    <rect x="600" y="252" width="220" height="8" fill="rgba(45,49,66,0.05)"/>
+    <line x1="600" y1="260" x2="820" y2="260" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+    <text x="616" y="236" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" letter-spacing="0.14em">ENTITY · DRAFT ⇄ IMMUTABLE</text>
+    <text x="616" y="252" fill="#2d3142" font-size="14" font-weight="600" font-family="'Geist',sans-serif">Workflow</text>
+    <text x="616" y="280" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace"># id</text><text x="804" y="280" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">uuid</text>
+    <text x="616" y="300" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">→ project_id</text><text x="804" y="300" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">uuid</text>
+    <text x="616" y="320" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">draft</text><text x="804" y="320" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">json, editable</text>
+    <text x="616" y="340" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">published_version</text><text x="804" y="340" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">int, immutable</text>
+    <text x="616" y="360" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">runtime_lock</text><text x="804" y="360" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">bool</text>
+
+    <!-- Deployment (owns Event) -->
+    <rect x="880" y="260" width="200" height="160" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <rect x="880" y="260" width="200" height="40" rx="6" fill="rgba(45,49,66,0.04)" stroke="none"/>
+    <rect x="880" y="292" width="200" height="8" fill="rgba(45,49,66,0.04)"/>
+    <line x1="880" y1="300" x2="1080" y2="300" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+    <text x="896" y="276" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" letter-spacing="0.14em">ENTITY</text>
+    <text x="896" y="292" fill="#2d3142" font-size="14" font-weight="600" font-family="'Geist',sans-serif">Deployment</text>
+    <text x="896" y="320" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">→ workflow_id</text><text x="1064" y="320" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">uuid</text>
+    <text x="896" y="340" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">→ edge_id</text><text x="1064" y="340" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">uuid</text>
+    <text x="896" y="360" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">status</text><text x="1064" y="360" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">enum</text>
+    <text x="896" y="380" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace">→ events</text><text x="1064" y="380" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" text-anchor="end">EventEnvelope v1, N</text>
+
+    <!-- ===== LEGEND ===== -->
+    <line x1="40" y1="536" x2="1110" y2="536" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+    <text x="40" y="552" fill="#4f5d75" font-size="8" font-family="'Geist Mono',monospace" letter-spacing="0.18em">LEGEND</text>
+    <rect x="140" y="544" width="14" height="10" rx="2" fill="rgba(235,108,54,0.04)" stroke="#eb6c36" stroke-width="1"/>
+    <text x="160" y="552" fill="#4f5d75" font-size="8.5" font-family="'Geist',sans-serif">Aggregate root</text>
+    <rect x="280" y="544" width="14" height="10" rx="2" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <text x="300" y="552" fill="#4f5d75" font-size="8.5" font-family="'Geist',sans-serif">Entity</text>
+    <rect x="368" y="544" width="14" height="10" rx="2" fill="rgba(45,49,66,0.03)" stroke="#4f5d75" stroke-width="1" stroke-dasharray="3,2"/>
+    <text x="388" y="552" fill="#4f5d75" font-size="8.5" font-family="'Geist',sans-serif">Draft editable / published immutable</text>
+    <text x="616" y="552" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace" font-weight="600">#</text>
+    <text x="630" y="552" fill="#4f5d75" font-size="8.5" font-family="'Geist',sans-serif">Primary key</text>
+    <text x="722" y="552" fill="#2d3142" font-size="10" font-family="'Geist Mono',monospace" font-weight="600">→</text>
+    <text x="736" y="552" fill="#4f5d75" font-size="8.5" font-family="'Geist',sans-serif">Foreign key</text>
+    <text x="828" y="552" fill="#4f5d75" font-size="10" font-family="'Geist Mono',monospace" font-weight="600">1 / N</text>
+    <text x="858" y="552" fill="#4f5d75" font-size="8.5" font-family="'Geist',sans-serif">Cardinality</text>
+  </svg>
+</div>
+</body>
+</html>

@@ -7,10 +7,10 @@ const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d
 
 export const metadata: Metadata = {
   title: {
-    default: "S-VIP",
-    template: "%s | S-VIP",
+    default: "TIANYAN",
+    template: "%s | TIANYAN",
   },
-  description: "SRT Vision Intelligence Platform — by piepie",
+  description: "TIANYAN Industrial Vision & Edge AI Platform — by piepie",
   icons: {
     icon: `data:image/svg+xml,${encodeURIComponent(svg)}`,
   },

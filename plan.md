@@ -1,6 +1,6 @@
 # TIANYAN Industrial Vision & Edge AI Platform — Plan & Status
 
-**Last updated:** 2026-09-09 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
+**Last updated:** 2026-09-15 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
 > **How to use this file**
 > - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
@@ -29,14 +29,26 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 | 8 | Interactive Sessions | 🟡 | Slice 8.0 contract/auth foundation started. Must reuse the selected Edge's installed runtime, Tool bindings, model cache, and Single-ingest camera pipeline; no second server-side vision runtime. Left: Edge session control, bounded Python runner, output stream/history, cancellation/expiry, frontend Run/Stop. |
 | 9 | Deploy Ops & Observability | 🟡 | Deployment WebSocket transcript, install progress, structured Edge journal relay, heartbeat resources, ingest/camera/branch/per-model metrics, Event/evidence history, and local Edge health are delivered. Left: durable searchable log retention, alerts, fleet capacity/SLO UI, audit timeline. |
 | 10 | Admin, Governance & Security | 🟡 | Admin nav, member mgmt, package registry, guards, and central admin-owned Edge Registry with project assignment and device-access control. Left: secret vault, broader policies, durable Edge audit browser. |
-| 11 | Production Hardening | 🟡 | AI Worker production baseline delivered and locally verified. Left: platform-wide rollback/DR, signing/SBOM, load/soak tests, SLOs and alerts. |
+| 11 | Production Hardening | 🟡 | AI Worker `yolo26n.pt` is bundled and deployed as `1.10.17-yolo26n-bundled`; offline load and production heartbeat discovery pass. A real GPU train smoke remains. Left: platform-wide rollback/DR, signing/SBOM, load/soak tests, SLOs and alerts. |
 | 12 | Advanced Capabilities | ⬜ | Backlog; gated behind production baseline. |
 | 13 | Events, Analytics & Dashboards | 🟡 | Contract + ingestion + Edge delivery (live-proven) + schema catalog/field-discovery + Event History screen + retention cleanup done. Left: analytics, dashboards. |
 | 14 | Frontend UI Migration (`frontend-v2`) | 🟡 | Replace MUI/Emotion with Tailwind CSS 4 + daisyUI in a fresh `frontend-v2/` Next.js 16 app; `frontend/` keeps serving production untouched until parity. Scaffold, theme tokens, `lib/aiAuth.ts` port, Login page (+ 3D vision-scan hero), authenticated shell (Navbar + collapsible/responsive Sidebar) done and build-verified. Left: real pages behind the 9 "soon"-badged nav items, backend-connected auth test, route guard, component/pattern library. |
+| 15 | AI Platform MCP Server (`mcp-server/`) | 🟡 | Python/FastMCP server exposing all of `ai-service` (projects, datasets, labels, images/annotations, models, jobs, Workflows, deployments, Edges, Events, dashboards, members, users, package registry, workers) to MCP clients — logs in as a real user account, no new authorization surface. 65 tools across 13 domains shipped, package installs and tool registry verified. Left: provision a real service account, verify a live tool call through an actual MCP client, decide stdio-vs-hosted. |
 
 ---
 
 ## 2. Now (current focus)
+
+**2026-09-15 priority: Edge stability and smooth preview (Phase 11, In Progress).**
+Native CUDA failure recovery was observed at 10:32:38: child exit 1, relaunch one second later,
+MVS and inference back at 10:32:40; the browser session remained failed. Next: eliminate the
+CUDA trigger, measure camera-to-browser frame cadence, and recover preview sessions automatically.
+A diagnostic build with a 30-update/s overlay ceiling, SDK output-length validation, and opt-in
+five-second MVS grab/conversion and input/NVMM/H.264/inference rates is built and staged on `.245`.
+Native fatal classifier and pose parser self-tests pass. Installer
+`deploy/install-edge-media-diagnostics.sh` checks the binary checksum/dependencies and retains a
+rollback backup. Operator sudo installation and live rate measurements are outstanding; no new
+platform release or smooth-video qualification is claimed.
 
 **2026-09-09 priority override — Critical QC remediation (Phase 11, In Progress).**
 The user requested SEC-01 (required startup secrets), SEC-02 (private object storage with
@@ -212,6 +224,31 @@ metadata; retention policy; approve/promote/archive/rollback states; task-specif
 (classification/segmentation/pose/OBB); e2e tests with fixture dataset.
 **Exit:** a version reproducible from stored config + snapshot; invalid datasets stop before
 training; metrics/artifacts survive refresh and deployment.
+
+**🔴 TICKET AL-01 — pre-label / auto-label stacks duplicate annotations on re-run (QC 2026-09-10).**
+`POST /v1/projects/{key}/jobs` (`job_type: "predict"`, `save_annotations: true`) → `predict.py` →
+`POST /internal/images/{id}/annotations/batch` → `mediaUC.AddAnnotations` → `CreateAnnotation`
+(bare `INSERT`). `AddAnnotations` is **append-only with no de-duplication** — deliberately so it
+never wipes `source: "manual"` work, but it also never clears its *own* prior output. Effects:
+- Running auto-label twice on a dataset = every object boxed twice; N runs = N copies. No
+  idempotency key, no clear-by-`source='ai_assist'`, no clear-by-`job_id`, no IoU/overlap merge.
+- `job_id` is stored per row and `GET /v1/jobs/{job_id}/annotations` lists one run, but there is
+  **no DELETE-by-job or DELETE-by-source** — `repository/interfaces.go` only has
+  `DeleteAnnotationsByImage` and `DeleteAnnotation(id)`.
+- Not caused by "Test model" sharing the route: the `save_annotations` flag cleanly gates the write
+  on both sides — ai-service `createJob` defaults it false (`worker_handler.go` ~L323), `predict.py:42`
+  defaults it false and only calls `_post_annotations` when true (`predict.py:158`), and all three
+  old-frontend call sites set it correctly (`DatasetsTab.tsx:249` / `LabelingTab.tsx:816` true,
+  `test_model.tsx:281` false). A test run that sends the flag correctly writes nothing. *If*
+  duplicates appear after a "Test", the caller is wrongly sending `save_annotations: true`.
+Fix (spans `ai-service` + `ai-worker`, not `frontend-v2`):
+  1. Before a pre-label pass writes to an image, delete that image's existing `source = 'ai_assist'`
+     rows (manual untouched) so a re-run *replaces* instead of *stacking* — new
+     `DELETE /internal/images/{id}/annotations?source=ai_assist` the worker calls before the batch,
+     or a `replacePriorAiAssist` flag on `addAnnotationsBatch` doing it in the same tx.
+  2. Make `addAnnotationsBatch` idempotent per `(image_id, job_id)` (guards worker retries).
+  3. `frontend-v2` `AutoLabelDialog`: detect existing `ai_assist` annotations and offer
+     "Replace previous auto-labels" vs "Add on top" (needs a count/filter endpoint — none today).
 
 ### Phase 4 — Workflow Builder Foundation — 🟡
 **Goal:** compose reusable Python Workflows from connected Tool capabilities.
@@ -472,7 +509,7 @@ discoverable retained fields; retention + authz have automated tests.
 
 ---
 
-### Phase 14 — Frontend UI Migration (`frontend-v2`) — 🟡
+### Phase 14 — Frontend UI Migration (`frontend-v2`) — 🟢 (cut over to production 2026-09-17)
 **Goal:** replace the MUI/Emotion-based `frontend` with a Tailwind CSS 4 + daisyUI UI, addressing
 the 2026-08-26 UX/UI evaluation's findings (no centralized design tokens, MUI-default palette never
 actually chosen, low-contrast Login, scattered hard-coded styling) with a real design system
@@ -484,17 +521,55 @@ migration; `frontend-v2` is cut over only once it reaches feature and route pari
 temporary duplication (two frontends, two deploy targets) for zero regression risk to the
 production UI while ~86 components (75 of them importing MUI) are rebuilt.
 
-**Stack:** Next.js 16.3.4, React 19.2.8, TypeScript, Tailwind CSS 4, daisyUI 5, Manrope (UI) +
-JetBrains Mono (data/telemetry) via `next/font/google`. Same architecture rules as `frontend/CLAUDE.md`
-(pages → feature/hook → domain component → typed API client → `aiFetch`-equivalent; no Next.js
-internal API routes for AI-service operations; gateway boundary unchanged) — carried over verbatim
-until `frontend-v2/CLAUDE.md` is written.
+**Stack:** Next.js 16.3.4, React 19.2.8, TypeScript, Tailwind CSS 4, daisyUI 5.7.32, Inter + Noto
+Sans Thai (UI) + JetBrains Mono (technical identifiers only) via `next/font/google`. Same
+architecture rules as `frontend/CLAUDE.md` (pages → feature/hook → domain component → typed API
+client → `aiFetch`-equivalent; no Next.js internal API routes for AI-service operations; gateway
+boundary unchanged) — carried over verbatim until `frontend-v2/CLAUDE.md` is written.
 
-**Design tokens (`app/globals.css`):** two named daisyUI themes, `tianyan-dark` (default) and
-`tianyan-light`, toggled via `data-theme` on `<html>`. Palette is a "machine-vision" cyan
-(`primary`) reserved for interactive/brand elements, with amber carrying `warning`/`accent`
-semantics exclusively so the two never compete. Radii are tight (0.25–0.5rem selector/field,
-0.5rem box) — an operator console, not a rounded consumer SaaS look.
+**Design tokens (`app/globals.css`) — redesigned 2026-09-15 (explicit spec, light/purple
+industrial-software direction, superseding the 2026-09-10 dark-navy-blue entry below):** a single
+daisyUI theme, `tianyan` (`default: true`, `prefersdark: false`, `color-scheme: light`). The
+toggle was removed the same day this shipped, then **re-added same day** ("ทำ dark theme ด้วย") —
+`hooks/useTheme.ts` restored, `Navbar`'s Sun/Moon button back, `GenerateCodeTab`'s Monaco theme
+switches `vs-dark`/`light` again. **`tianyan-dark`** (`prefersdark: true`): `base-100` `#1c1730` ·
+`base-content` `#f2f0f7` · `primary` `#8b5cf6` (brighter purple than the light theme's `#6d28d9` —
+needed for contrast against a dark ground; content stays white, ~4.1:1 against it, enough for the
+bold 15–16px button text this app uses everywhere, though under the 4.5:1 AA floor for regular-size
+body text if that combination were ever used for paragraph copy) · `secondary`/`accent` lighter
+violet steps with dark content · functional colors flipped to their light/bright variants
+(`success` `#4ade80`, `warning` `#fbbf24`, `error` `#f87171`, `info` `#60a5fa`, all with a matching
+dark `-content`) so they read against a dark surface instead of disappearing into it. Same
+radii/size/border/depth/noise as the light theme. `VisionScanScene`'s literal WebGL colors (can't
+consume CSS vars) were re-picked to read against either theme — `SCAN_COLOR` moved to the brighter
+`#8b5cf6` step so it isn't a low-contrast dark purple on a dark hero panel.
+Palette: `primary` `#6d28d9` (purple) ·
+`secondary` `#8b5cf6` · `accent` `#7c3aed` · `base-100` `#ffffff` · `base-200` `#f5f6fa` · `base-300`
+`#e4e7ed` · functional colors (`info`/`success`/`warning`/`error`) at higher-contrast, more muted
+hues than typical (`success` `#15803d`, `warning` `#b45309`, `error` `#b91c1c`, all with white
+`-content`) for the accessibility-first/40–60+-user-age direction. Radii opened up from the old
+tight operator-console values to `0.5rem` (selector/field) / `0.75rem` (box) — "modern industrial
+software" reads rounder than the old dense-console look. Body font-weight is 500 by default (never
+400) — the explicit brief was that thin/light weights are hard to read for the target age range;
+`font-light`/`font-thin`/`font-extralight` audited for and confirmed absent app-wide already. Every
+literal hex that mirrored the old blue `primary` (`#7692ff`, plus one stray cyan `#22d3ee`) was
+swapped to the new purple `#6d28d9` — `AnnotationCanvas`/`AnnotationSidePanel`/`LabelPalette`
+`DEFAULT_COLOR`, `FactoryMapScene` `MARKER_COLOR`, `AnalyticsWidget` chart `COLORS[0]`,
+`LiveMonitorView`'s zone-polygon stroke, `ZoneEditor.ZONE_COLORS[0]`, and `VisionScanScene`'s
+`SCAN_COLOR` (its `DIM_COLOR`/`EDGE_COLOR` were also re-picked lighter — they were dark tones tuned
+to stay faint against a dark navy ground; against the new near-white `bg-primary/5` login panel
+they'd have read as high-contrast dark shapes instead of "barely there until scanned"). Login page
+(`app/page.tsx` + `LoginForm.tsx`) rebuilt per spec: light-purple branding panel + white form panel,
+`text-3xl` heading, `h-12` inputs/button, visible `focus-visible:ring-primary/30` states. Sidebar
+section labels and nav-item weights bumped for legibility (`font-bold`/`font-semibold`, no more
+`font-mono` uppercase micro-text for section headers). Projects page/cards got the spec's card
+border/hover states, a real (not fabricated) "Total Projects" stat tile, and a proper `badge` for
+project type replacing a tiny mono uppercase label. Shared `components/ui/Dialog.tsx` (used by
+every dialog built this session) got a visible `modal-box` border and bolder title — cascades to
+every dialog that already builds on it without touching each one individually.
+Superseded 2026-09-10 entry, kept for history: two named daisyUI themes, `tianyan-dark` (default)
+and `tianyan-light`, toggled via `data-theme` on `<html>`, a blue brand ramp — `#091540` navy ·
+`#1B2CC1` blue · `#7692FF` periwinkle · `#ABD2FA` light blue — tight 0.25–0.5rem radii.
 
 **Done:**
 - `frontend-v2/` scaffolded (`create-next-app`, App Router, TypeScript, ESLint, Turbopack).
@@ -830,37 +905,704 @@ semantics exclusively so the two never compete. Radii are tight (0.25–0.5rem s
   authenticated app to list cameras.
 
 **Left (everything feature-facing):**
-- Resizing/moving an existing annotation box on the canvas — draw/select/delete shipped above, not
-  this; needs resize handles with min-size clamping, a meaningfully bigger interaction than the
-  drag-to-draw gesture already built.
+- ~~Resizing/moving an existing annotation box~~ **shipped 2026-09-10.** A selected box gets an HTML
+  overlay (so handles stay square under the SVG's `preserveAspectRatio="none"`): a full-box move
+  surface + 8 resize handles (4 corners, 4 edge midpoints, each with its matching resize cursor).
+  Drag the body to move, a handle to resize; `w`/`h` clamped to `MIN_BOX_FRACTION` (no inversion),
+  the rect kept inside `[0,1]`. Commits on pointer-up via a new `useImageAnnotations.updateBox`
+  (full-list replace, label untouched) → `AnnotationCanvas` `onUpdateBox` prop. Verified against a
+  production build: SE-handle drag from centre→(0.7,0.75) produced bbox `{0.5, 0.525, 0.4, 0.45}`
+  (centre convention, exact); a body drag of (−0.15,−0.125) produced `{0.35, 0.4, 0.4, 0.45}`;
+  slamming a handle past the opposite corner clamped to `w=h=0.010` without flipping.
+- **Train-model card (2026-09-10, user request):** `TrainModelCard.tsx` under the Annotations panel.
+  Routes to the project's model-training section (`projectSectionPath(projectKey, "models")` — that
+  page is still `ComingSoonSection`, the card just gets you there). Warns when any *loaded* image
+  still has `annotation_count === 0`; a background image legitimately has none, so there's a
+  per-image "This image has no objects — skip" (marks the selected image background) and a bulk
+  "Skip all N as background", both reversible ("Marked as background — undo"). "Background" is
+  client-only (`hooks/useBackgroundImages.ts`, localStorage keyed `tianyan:v2:bg-images:<datasetId>`,
+  `useSyncExternalStore` cached-snapshot pattern) — ai-service has **no reviewed/negative-sample
+  flag on an image**, so this can't be shared across users/devices; the count is also only over
+  loaded images (the card says so when `images.length < total`). Verified against a production
+  build: skip drops the count, hitting 0 flips the card from amber "N have no annotation yet" +
+  "Go to training anyway" to green "all annotated or marked background" + "Go to training"; undo
+  restores it; the set persists in localStorage (`["img2","img3"]`); link href `/projects/demo/models`.
+- **Auto-label brought back (2026-09-10, user: "ปุ่ม auto label หายไป"):** `frontend`'s DatasetsTab
+  "Auto-label Dataset" had no v2 equivalent. Rebuilt as `AutoLabelDialog.tsx` (button beside "Add
+  media" in the dataset header): pick a model version + a confidence threshold (0.1–0.95 slider,
+  default 0.5), then a `predict` job with `save_annotations: true` is queued
+  (`POST /v1/projects/{key}/jobs`) and **polled** to completion (`GET /v1/jobs/{id}` every 2s — the
+  `/stream` WebSocket exists but polling is gateway-proof and the backend documents it for progress
+  bars). On `completed` the dialog refetches the image list (`useDatasetImages.refresh`) and the
+  open image's annotations (new `useImageAnnotations.reload`, a `reloadKey` bump on the fetch
+  effect). New modules: `lib/modelsApi.ts` (`listModelVersions`), `lib/jobsApi.ts`
+  (`createAutoLabelJob`/`getJob`), `hooks/useAutoLabel.ts` (plain `while` poll loop — a
+  self-referencing `useCallback` trips `react-hooks/immutability`). Verified against a production
+  build with mocked routes: models load into the select, Start queues the job, the bar advances
+  ("Auto-labeling 30%"), and on `completed` `onComplete` fires once and the dialog closes.
+  **Known backend limitation — see Phase 3 TICKET AL-01:** the pre-label write path is append-only
+  with no de-dup, so re-running auto-label stacks duplicate boxes. The dialog does not yet warn or
+  offer "replace previous"; fixing that needs an `ai-service`/`ai-worker` change first.
 - The Edge-camera capture tab's WebRTC live path is unverified against a real Edge (no reachable
   Edge/camera in this environment) — the signaling port compiles and the no-backend path degrades
   cleanly, but a real start-live → capture round-trip still needs checking on a deployment with an
   online Edge camera. The old frontend's direct raw-`rtsp://`-URL mode was dead code (`{false && …}`)
   and was deliberately not ported.
-- Each of the 8 remaining "soon" project sections (Model Versions, Workflow, Edge, Event History,
-  Dashboards, Members, Live Monitor) is its own substantial feature area — do not attempt any of
-  them as one page, and do not flip a section's `built` flag before its real page exists.
-- Real pages behind the 8 remaining sidebar items still rendering disabled with a "soon" badge:
-  Release Management, Project & Edge Monitoring, Manage Member, Edge Registry, Worker Monitor,
-  Python Package Registry, System Architecture, About — in `frontend`'s current phase order (see §1
-  dashboard).
-- A component/pattern library on daisyUI primitives (data tables, dialogs, the Workflow
-  React Flow canvas equivalent, Monaco integration) before feature pages can be built on it, not
-  invented ad hoc per page. The Projects page needed only a card, a dropdown menu, and one confirm
-  dialog so far — a real data table (needed by several of the "Left" items above) hasn't been
-  designed yet.
+- **All 9 project-detail sections are now `built: true`** (Overview, Datasets, Model Versions,
+  Workflow*, Edge, Event History, Dashboards, Members, Live Monitor). *Workflow is the list/create
+  shell only — its visual editor is `TICKET WF-EDITOR-01`.
+  **Live Monitor shipped 2026-09-10** (`live.built = true`): pick a Workflow deployment (from
+  `GET /v1/projects/{key}/workflow-deployments`, joined to its Edge via `useProjectEdges` for a
+  readable label), pick one of that Edge's cameras, Raw / AI-overlay toggle, Start/Stop. WebRTC
+  video comes through `hooks/useCameraLivePreview.ts` — which was **un-stripped for this**: `mode`
+  + `deployment_id` restored on `startLive`/`createLiveSession`, and the `overlay` signal
+  (`LiveOverlayMetadata` = objects + zones) is handled again and returned. AI mode draws detection
+  boxes + zone polygons as a `viewBox="0 0 1 1"` SVG over the `<video>` (normalized coords). Only
+  a `running` deployment can start. `LiveMonitorView` is keyed by `deployment.id` so switching
+  tears the session down. **Not ported** (deliberate, keeps it bounded): parsing the published
+  Workflow version's `definition_json` to (a) filter the camera list to just the workflow's cameras
+  and (b) render zones immediately from the definition — zones here come from the runtime overlay
+  metadata only. New: `lib/deploymentsApi.ts`, `hooks/useDeployments.ts`,
+  `components/projects/live/LiveMonitorView.tsx`; `lib/cameraCaptureApi.ts` +
+  `hooks/useCameraLivePreview.ts` extended. Verified: `tsc`, clean `npm run build` (route present),
+  `eslint` exit 0 — the WebRTC path itself is still unverified against a real online Edge (same
+  caveat as the dataset Edge-camera capture tab). Browser check skipped (MCP browser server down
+  all session).
+  **Dashboards shipped 2026-09-10** (`dashboards.built = true`). Full port of `frontend`'s
+  ProjectDashboardsTab: dashboard CRUD (`GET/POST/PUT/DELETE /v1/projects/{key}/dashboards`), a
+  widget grid on a 12-col layout, and a `WidgetConfigDialog` (type kpi/line/bar/pie/table/
+  latest_evidence · event_type from the catalog · measure + measure_field · dimension/time_bucket ·
+  one optional filter · width). Analytic widgets query `POST .../events/analytics`; feed widgets
+  reuse `listEvents`/`listEventEvidence`. **Chart lib chosen: `recharts@3.10.1`** (React-19-ready,
+  same as the old frontend, one dep to also cover the deferred per-epoch training-metrics graph).
+  `DashboardView` is keyed by `dashboard.id` in the page so it remounts with a fresh draft on
+  selection change — sidesteps prop→state sync. Two widget fetch effects use the microtask-defer
+  pattern for `react-hooks/set-state-in-effect`. New: `lib/dashboardsApi.ts`, `hooks/useDashboards.ts`,
+  `components/projects/dashboards/{AnalyticsWidget,EventFeedWidget,DashboardWidgetCard,WidgetConfigDialog,CreateDashboardDialog,DashboardView}.tsx`;
+  `lib/eventsApi.ts` gained `EventField`/`fields` on the catalog entry. Deferred: drag-reorder
+  widgets, per-widget "view events" drill-down. Verified: `tsc`, clean `npm run build` (route
+  present, recharts bundled), `eslint` exit 0 — browser check still skipped (MCP browser server
+  down all session).
+  **Event History shipped 2026-09-10** (`events.built = true`): `GET /v1/projects/{key}/events`
+  (paginated `data`/`total`/`limit`/`offset`, 25/page) in a daisyUI `table` — columns type /
+  occurred / camera / edge / tool_key / schema_version / persistence_mode badge. Filter bar:
+  event_type (from `GET .../events/catalog`), edge (from `useProjectEdges`), camera_key (exact,
+  commits on blur/Enter not per keystroke). Row expands to its evidence
+  (`GET .../events/{id}/evidence` — presigned snapshot `<img>` / clip `<video>` URLs, used
+  directly) and payload JSON (present only for `full_payload` contracts). New: `lib/eventsApi.ts`,
+  `hooks/useEvents.ts`, `components/projects/events/{EventRow,EventFilters}.tsx`. This is the first
+  real table in v2 — kept it page-local rather than abstracting a shared `<DataTable>` prematurely;
+  extract one once Dashboards/Live Monitor show what's actually common. Verified: `tsc`, clean
+  `npm run build` (route present), `eslint` exit 0 — browser check still skipped (MCP browser
+  server down all session).
+  **Workflow — list/create shell shipped 2026-09-10** (`workflow.built = true`, user chose this
+  scope over a full editor port). `GET`/`POST /v1/projects/{key}/workflows` is *all* the backend
+  exposes to the frontend — no delete/rename — so the page only lists (name / workflow_key /
+  best-effort node count from `draft_json` / status badge / updated date) and creates (name →
+  slugified key, 409-retry-with-suffix like `createProject`). A row links to
+  `/projects/[key]/workflow/[workflowKey]` — **`TICKET WF-EDITOR-01`**, a redesigned multi-slice
+  build of the editor.
+  - **Course correction 2026-09-10:** a first Slice 1 built the *old* React Flow node-canvas — but
+    upstream commit `ad71ef0` (Jul 2026, "replace Workflow canvas with a Quick Setup stepper")
+    **removed the canvas entirely**; the current UX is a **linear node list + one Python file**
+    (Node Setup tab · Generate Code tab · Deploy Status tab · Review & Deploy dialog). The canvas
+    version was scrapped, `@xyflow/react` dropped, and `lib/workflowEditor/types.ts` given local
+    `FlowNode`/`FlowEdge` shims instead of xyflow types. `definition.ts` stays (still the
+    parse/serialize runtime contract — `draft_json` keeps `nodes`/`edges`).
+  - **Authoring half shipped 2026-09-10** (`workflow` sub-nav `built`, editor route live):
+    - **Node Setup tab** — accordion of tool nodes (Camera / Model / Event **seeded** on first
+      load if absent, first one auto-expands), "Add node" from `GET /v1/workflow-tools`.
+      Per-tool config: **Camera** = connection mode (edge_camera / direct_rtsp) → edge + camera
+      `<select>` (from `useProjectEdges`) or rtsp_url + transport, plus a **visual zone (ROI)
+      editor**: "Capture frame" grabs one throwaway snapshot
+      (`POST cameras/{id}/capture-requests` kind=snapshot, polled — `hooks/useCameraSnapshot.ts`,
+      60s presigned `image_url`) and you click the frame to add polygon vertices to the active zone
+      (`ZoneEditor.tsx`, points normalized 0–1, per-zone name/color/undo/clear/delete). Direct-RTSP
+      cameras can't snapshot (no Edge) so those zones stay point-entry only.
+      **Event** = event_type / schema_version / persistence_mode / retention_days +
+      payload-JSON-schema textarea (parse-on-valid); everything else = `GenericConfig`
+      (JSON-schema form — enough for Model, whose schema is all primitives). If the tool registry
+      request fails it now shows a header error + per-node warning instead of empty accordions.
+    - **Generate Code tab** — one `main.py` (plain monospace `<textarea>` with tab-indent; a
+      syntax editor is later polish), "Describe the event logic" → **Generate logic**
+      (`POST .../quick-setup/generate-code`, server-validated), Insert template, and an
+      AI-coding-guide dialog with a copyable prompt built from the configured Model nodes.
+    - **Save draft** — `PUT .../draft`, optimistic lock on `updated_at` (409 → "changed
+      elsewhere"). Packages / edges in `draft_json` round-trip untouched.
+    New: `hooks/useWorkflowEditor.ts` (node-list, not graph), `lib/workflowApi.ts`
+    (+`getWorkflow`/`saveWorkflowDraft`/`listWorkflowTools`/`generateQuickSetupCode`),
+    `lib/workflowEditor/{types,definition}.ts`,
+    `components/projects/workflow/editor/{NodeSetupTab,GenerateCodeTab,GenericConfig,toolIcon}.tsx`,
+    the editor route page. Verified: `tsc`, clean `npm run build` (route present), `eslint` exit 0
+    — browser check skipped (MCP browser server down all session).
+  - **Per-tool panels shipped 2026-09-10:** `CameraConfig` (mode → edge/camera selects or
+    rtsp_url + transport/fps/reconnect, and a `ZoneEditor` — per-zone canvas over the live WebRTC
+    frame, `useCameraLivePreview`, with dwell + `entry`/`occupancy` trigger, default box polygon,
+    Full/Center presets, numbered vertices; direct-RTSP falls back to point-entry).
+    `EventConfig` (event_type / schema_version / persistence / retention + payload-JSON-schema
+    textarea). `ModelConfig` **rebuilt 2026-09-17** ("หน้า node setup ตรง node Model เอามาไม่ครบนะ",
+    with a screenshot of the real panel) — the 2026-09-10 version was a shallow port (a
+    `model_version_id` select + whatever `GenericConfig` happened to render from the tool's raw
+    schema), missing the actual `ModelToolProperties.tsx` contract entirely: Pipeline
+    Stage (primary/secondary — a Workflow has exactly one primary model, up to three secondary),
+    read-only Model Classes loaded from the selected version's `output_metadata.class_names`,
+    Model Task (locked to Object Detection on the primary node), a Model `<select>` keyed
+    `model_key` (not `model_version_id` — a real field-name bug in the old port, not just missing
+    UI) with a "Latest version (auto-updates)" option alongside pinned versions, secondary-only
+    trigger fields (Triggered By Model — a `<select>` of sibling primary-model nodes, which needed
+    `NodeSetupTab` to start passing `nodes`/`nodeKey` down where it hadn't before; Trigger Classes;
+    Activation Window), confidence/IoU/max-detections thresholds (max-detections capped at 10 for
+    pose vs 1000 for detect), and object tracking (ByteTrack) with min-consecutive-frames +
+    confidence-smoothing, shown only on a primary node with tracking on. Ported field-for-field
+    from the 263-line original this time, not reconstructed from the tool's JSON schema. Everything
+    else besides Camera/Event/Model still stays on generic `GenericConfig`.
+  - **Review & Deploy shipped 2026-09-10:** `DeployDialog` — publish the current definition as an
+    immutable version (`POST .../versions`, saves the draft first if dirty) or pick an existing one
+    (`listWorkflowVersions`), select an Edge, bind each `edge_camera` node to one of that Edge's
+    cameras, then `POST .../workflow-deployments` with
+    `parameter_values = { "<nodeKey>.camera_key": "<key>" }` (the shape the old WorkflowTab uses).
+    Ends on a "deployment queued" confirmation pointing at Live Monitor / Edge for progress.
+    New this pass: `components/projects/workflow/editor/{CameraConfig,EventConfig,ModelConfig,ZoneEditor,DeployDialog}.tsx`,
+    `lib/workflowApi.ts` (+`publishWorkflowVersion`/`listWorkflowVersions`/`createDeployment`),
+    `useWorkflowEditor` gained `serialize()`.
+  - **Pre-deploy class-name check shipped 2026-09-17** ("เช็ค model classes กับ main.py ว่าชื่อ
+    class name ตรงกันไหม แล้วทำการแจ้งเตือน"): opening `DeployDialog` now cross-checks `main.py`
+    against every configured Model node's real class list and shows a non-blocking warning banner
+    for any mismatch — the common real bug this catches is a model that got swapped/retrained with
+    different class names while `event.class_name != "old_name"` in the code still references the
+    old one, silently making that branch permanently true or false. New
+    `lib/workflowEditor/classCheck.ts`: `resolveModelVersion`/`resolveModelClassNames` (the same
+    "pinned `model_key`, else highest `version_num` for the node's task" resolution `ModelConfig`
+    itself uses — factored out so both stay in sync, and `ModelConfig.tsx` now calls the shared
+    helper instead of carrying its own copy), `extractReferencedClassNames` (a regex over `main.py`
+    for `class_name == "x"` / `!= 'x'` comparisons in either operand order — a heuristic over
+    source text, not a real Python parse, so it says nothing about dynamically-built names and can
+    flag intentionally-dead defensive code as a false positive), `findUnknownClassNames` (the diff
+    against every Model node's resolved classes, deduplicated). `DeployDialog` gained a `codeSource`
+    prop (threaded from the page's `editor.codeSource`) and runs the check when the dialog opens,
+    alongside its existing version-list fetch — best-effort, a failure to compute it doesn't block
+    opening the dialog or deploying. Deliberately non-blocking: a name this misses or a name this
+    wrongly flags are both realistic outcomes of a text-regex heuristic, so it's a heads-up to
+    confirm, not a hard validation gate — DeployDialog still has no real pre-deploy `validate()`
+    call at all (a pre-existing gap noted earlier this phase, not touched here).
+  - **Camera-binding auto-select shipped 2026-09-17**, after confirming with the user that
+    per-node camera binding is the correct design (matches `frontend`'s own `WorkflowDeployDialog`
+    exactly — checked before changing anything, no "apply to every connected camera" shortcut
+    exists there either, and can't: a Workflow can have more than one Camera node with distinct
+    zone/ROI config tied to a specific physical camera's field of view, and one Edge can run
+    multiple deployments sharing its camera pool, so "every camera on the Edge" is never a safe
+    default). Narrow, deliberately conservative convenience on top of that design: selecting an
+    Edge now auto-fills the binding only when there is exactly one Camera node **and** exactly one
+    enabled camera on that Edge — the one case where the mapping isn't actually a choice. Any other
+    shape (more than one Camera node, or more than one candidate camera) stays fully manual, since
+    which node maps to which physical camera isn't guessable from count alone.
+  - **Version step rebuilt to auto-publish, 2026-09-17** ("ทำไมไม่ได้ new version workflow ให้ละ
+    ทำไมให้เลือก version เดิม" — a real UX gap, not a bug report on the class-name check raised
+    just before it). The previous version of this dialog required a manual "Publish current"
+    click and defaulted the version `<select>` to whatever the latest *existing* published version
+    happened to be — which could be stale relative to unsaved or unpublished edits, exactly what
+    the user was hitting. Read `frontend`'s real `openDeploy()`
+    (`app/index/ai-initiative/WorkflowTab.tsx`) before rebuilding rather than guessing again: the
+    production flow (1) validates the current definition (`POST .../validate`) and aborts with the
+    error if invalid, (2) saves the draft if dirty, (3) compares the latest published version's
+    `definition_json` against the current definition and **publishes a new version automatically**
+    whenever they differ (or the draft was dirty) — with an automatic change note, no user input —
+    and (4) shows the version as a **disabled**, informational `<select>` ("prepared
+    automatically"), never something the user picks. Ported that contract exactly; the interaction
+    around a validation failure is redesigned to an inline error banner instead of closing the
+    dialog and firing a native alert, matching this app's own established pattern elsewhere (kept
+    behavior, changed presentation, per this phase's "redesign, don't 1:1 port" preference).
+    Re-added `validateWorkflowDefinition` and a `definition_json` field on `WorkflowVersion` to
+    `lib/workflowApi.ts` — **`validate` had been deleted by mistake** when the Packages tab was
+    removed two days earlier; it has nothing to do with Packages, it's load-bearing for Deploy, and
+    removing it silently broke this exact flow until now. `DeployDialog` gained a `preparing` state
+    (distinct from `busy`, which is only the final Deploy click) showing a spinner while
+    validate/save/publish/class-check run in sequence when the dialog opens.
+  - **Real bug found and fixed via the validate check above, 2026-09-17:** turning validate on
+    immediately surfaced `"edges: tool node is not connected to the main node and will not be
+    injected into runtime"` for every tool node in a real workflow. Traced into
+    `ai-service/internal/handler/http/workflow_handler.go`'s `unconnected_tool` check: it requires
+    an edge `{source: <tool node id>, target: main}` for every tool node, a requirement carried
+    over unchanged from the canvas era. Checked `frontend`'s real `addTool`
+    (`WorkflowTab.tsx`) and its `definition.ts`'s `toApiWorkflowDefinition` — **neither one ever
+    creates this edge**; only `edges` already present in a loaded draft (i.e. hand-drawn on the
+    old, now-removed canvas) survive the round-trip. So this is a genuine, pre-existing gap in
+    production `frontend` itself, not something introduced by porting: any tool node added through
+    the current node-list UI, in *either* frontend, has no way for the author to satisfy this
+    requirement, because there's no canvas left to draw the edge on. Fixed in `frontend-v2` at the
+    serialization boundary rather than leaving it broken to match: `toApiWorkflowDefinition`
+    (`lib/workflowEditor/definition.ts`) now synthesizes the missing `tool → main` edge for every
+    tool node that doesn't already have one, preserving any edges that do already exist (e.g.
+    carried forward from a workflow drawn on the old canvas) untouched — the node-list UX has no
+    concept of an "unwired" tool node to begin with, every configured one is implicitly wired to
+    main, so the synthesis just makes the wire format say what the UI already means. `frontend`
+    still has this bug; not touched (out of scope — a `frontend-v2`-only fix at the point this
+    contract is produced).
+  - **All 3 deferred slices shipped 2026-09-15** on explicit direction ("ทำ 1,2 ให้เสร็จก่อน"),
+    turning the editor from 3 tabs into 4 (Node Setup / Generate Code / Packages / Deploy Status).
+    - ~~**Packages + validate:**~~ **removed same day** ("packages เอาออก เราไม่ได้ใช้แล้ว" — not a
+      bug, a direction change once the user saw it live). Had gained
+      `components/projects/workflow/editor/PackagesTab.tsx` (debounced package search, add/remove,
+      "Check dependencies" resolve, standalone Validate) and `lib/workflowApi.ts`
+      `validateWorkflowDefinition`/`searchPythonPackages`/`addWorkflowPackage`/
+      `removeWorkflowPackage`/`resolveWorkflowPackages` — all deleted again; `useWorkflowEditor`'s
+      `runtime` moved back from real state into the `restRef` ref (nothing in the UI mutates it now,
+      so it just round-trips through `draft_json` untouched, same shape as before this slice). The
+      editor is back to 3 tabs. Worth keeping on record: the original's own Packages dialog
+      (`packagesOpen` state in `frontend`'s `WorkflowTab.tsx`) has no button anywhere that opens it
+      either — dead code there too — so this isn't a parity regression, `frontend` doesn't
+      meaningfully offer it either.
+      **Correction (2026-09-17):** deleting `validateWorkflowDefinition` here was a mistake —
+      it is a separate, load-bearing contract (`POST .../validate`) that the real Deploy flow
+      depends on, unrelated to Packages; removing it silently broke Deploy's version-preparation
+      step until the fix two entries below. Re-added.
+    - **Monaco editor:** `@monaco-editor/react` installed (the one new npm dependency this pass —
+      a network/proxy hiccup blocked the first two install attempts with a transient 407, resolved
+      on retry without any workaround). `GenerateCodeTab`'s `main.py` textarea is now a real
+      Python-mode Monaco instance, theme-synced to `useTheme()` (`vs-dark`/`light`), replacing the
+      manual "Tab inserts 4 spaces" keydown handler with Monaco's own indentation.
+    - **Live deploy-status timeline:** new `lib/deploymentStatusStream.ts` (ported from
+      `frontend/lib/deploymentStatusStream.ts` — a `WebSocket` with exponential-backoff reconnect,
+      authenticated via a one-time ticket since a socket can't carry an `Authorization` header);
+      `getStreamTicket` (`POST /v1/auth/stream-ticket`) was missing from `frontend-v2/lib/aiAuth.ts`
+      entirely and had to be ported now, first real gap found in that "ported verbatim" claim.
+      `components/projects/workflow/editor/DeploymentStatusView.tsx` (progress bar + 3-step
+      Queued/Deploying/Ready stepper + a live scrolling terminal of raw install/runtime events) and
+      `DeployStatusTab.tsx` (deployment list sidebar, auto-selecting the newest still-converging
+      one, Stop with a confirm `Dialog`) + `hooks/useDeploymentStatusTab.ts` (5s poll, scoped to
+      this Workflow's own versions since `/workflow-deployments` is project-wide) +
+      `lib/deploymentsApi.ts` gained `stopDeployment`.
+    Verified: `tsc`, clean `npm run build` (route present), `eslint .` exit 0 across every file in
+    this pass — browser check still skipped (MCP browser server down this session; CORS blocker
+    also still unresolved on the backend side per the user's own plan to fix it separately), so the
+    WebSocket stream itself is unexercised against a live Edge.
+  New (shell): `hooks/useWorkflows.ts`, `components/projects/workflow/CreateWorkflowDialog.tsx`,
+  the list route page.
+  **Edge shipped 2026-09-10** (`edge.built = true`): **read-only monitoring**, matching
+  `frontend`'s EdgeTab — assign/register/rotate/delete are the admin Edge Registry's job, not this
+  section. Card grid of `GET /v1/projects/{key}/edges` enriched per-edge with
+  `GET .../edges/{edge_key}` for the redacted camera list; polls every 12s (`useProjectEdges`).
+  Each card: name / edge_key / Online·Offline / device_type + agent version / platform / last
+  heartbeat / host + CPU·RAM·GPU·temp chips (from `last_heartbeat_meta`, which arrives as
+  object|JSON-string|base64-JSON — `decodeHeartbeatMeta`) / tool-health integrations / camera
+  key+status list. `EdgePropertiesDialog` shows the enrollment reference (Server URL, Project Key,
+  Edge Name, Edge Key — copy buttons) with the token masked (write-only). New:
+  `lib/projectEdgesApi.ts`, `hooks/useProjectEdges.ts`,
+  `components/projects/edge/{EdgeCard,EdgePropertiesDialog}.tsx`. Lint note: the properties
+  dialog's `window.location.origin` seed is a lazy `useState` initializer, not an effect
+  (`react-hooks/set-state-in-effect`) — safe since RouteGuard blocks SSR of the `(app)` tree.
+  Verified: `tsc`, clean `npm run build` (route present), `eslint` exit 0 — browser check still
+  skipped (MCP browser server down all session).
+  **Members shipped 2026-09-10** (`members.built = true`): list of `GET /v1/projects/{key}/members`
+  (avatar initials / name / employee_id / Owner·Member badge + role `<select>` + remove), an
+  `AddMemberDialog` that adds by **employee_id** (`POST .../members`, backend resolves it to an
+  active account), inline role change (`PATCH .../members/{user_id}`) and confirm-then-remove
+  (`DELETE`). All mutations are owner/admin-only server-side — a 403 shows as an inline error, no
+  client-side gating. New: `lib/projectMembersApi.ts`, `hooks/useProjectMembers.ts`,
+  `components/projects/members/{MemberRow,AddMemberDialog}.tsx`. Used a list-row layout, not a data
+  table (3 fields + 2 actions) — the shared daisyUI data-table pattern is still deferred to a
+  denser section (Event History / Edge). Verified: `tsc`, clean `npm run build` (route present),
+  `eslint` exit 0 — browser check still skipped (MCP browser server down this session); mirrors the
+  proven `useDatasets`/`CreateDatasetDialog`/`DatasetList`/`useConfirmDialog` patterns.
+  **Model Versions shipped 2026-09-10** (`projectNavItems` `models.built = true`): card grid of
+  `GET /v1/projects/{key}/models` (name / Trained·Pretrained badge / version + date + task_type /
+  up to 6 metric tiles decoded from the object|JSON-string|base64-JSON `metrics` field via
+  `decodeMetrics`, ported verbatim from `frontend`'s ModelVersionsTab), client-paginated at 12.
+  `ImportModelDialog` (multipart `.pt` + name + detect/pose + comma class names →
+  `POST .../models/import`), `StartTrainingDialog` (dataset + epochs + `n/s/m/l/x` →
+  `train_detect` job, polled to completion), and a read-only `TrainingJobsList` of `train*` jobs
+  from `GET /v1/projects/{key}/jobs`. The auto-label poll loop was extracted to
+  `hooks/useJobProgress.ts` (`run(createJobThunk)`) and now backs both `useAutoLabel` and the
+  training dialog. New: `lib/modelsApi.ts` (extended), `lib/jobsApi.ts` (`createTrainingJob`,
+  `listJobs`, `ModelSize`), `hooks/useModelVersions.ts`, `hooks/useTrainingJobs.ts`,
+  `components/projects/models/*`. Deferred: live training-log tail, per-epoch metric graph/modal,
+  version detail page, multi-version compare, promote/archive/rollback, deploy-from-here.
+  Verified: `tsc`, clean `npm run build` (route present), `eslint` exit 0 — browser check skipped
+  this round (the MCP browser server dropped mid-session); all pieces reuse patterns already
+  live-verified (`useJobProgress` via the auto-label run, native-dialog + multipart via AddMedia).
+- **All 8 of the original main-sidebar items now have real pages ("soon" badge fully retired).**
+  **Release Management shipped 2026-09-15** (`navItems` `release.built = true`, the last of the 8):
+  unlike every other page ported this phase, confirmed by reading the full 649-line original that
+  it has **zero backend calls** — every number (alarm triggers, downtime, deploy heatmap, AI alarm
+  detail log) comes from a seeded deterministic PRNG (`buildMockAlarms`/`buildMockDowntime`/
+  `buildMockWeeks`/`buildMockAlarmDetails`); `ai-service` has no alarm/downtime/deploy-history
+  endpoint. Flagged this to the user before touching it (asked whether to port the mock UI as-is,
+  ship an honest placeholder, or scope a real backend contract first); user said port it for now
+  ("เอามาไว้ก่อนก็ได้"). New: `lib/releaseMock.ts` (generators ported verbatim, header comment
+  states plainly this is placeholder data — do not wire to a real endpoint without checking a
+  contract first, since none exists), `components/release/{AlarmChart,DowntimeChart,
+  DeployHeatmap,AlarmDetailTable}.tsx` — stacked-bar + area-chart via `recharts` (reused from the
+  Dashboards work) with theme-token `contentStyle`/`stroke`/`fill` (`var(--color-error)` etc.,
+  same convention as the Monitoring page) instead of the original's literal hex; the deploy heatmap
+  keeps GitHub's own green scale on purpose (recognizable regardless of theme) rather than
+  restyling it to the brand palette. No `AdminGuard` — original used a plain `ProtectedRoute`, not
+  `requireSystemAdmin`, and `navItems`' `/release` entry has no `adminOnly` either. Caught and fixed
+  a `react-hooks/immutability` violation in the month-label computation (a `let` mutated inside a
+  `.map` callback survived a naive `useMemo` wrap — needed an actual `reduce` with an accumulator,
+  not just relocating the mutation into a memo). Verified: `tsc`, clean `npm run build` (route
+  present, static), `eslint .` exit 0 — browser check still skipped (MCP browser server down this
+  session; CORS/origin-allowlist login blocker also still unresolved on the backend side per the
+  user's own plan to fix it separately).
+  **Project & Edge Monitoring shipped 2026-09-15** (`navItems` `monitoring.built = true`): unlike
+  the deprecated Workflow canvas earlier this session, `git log -- app/index/monitoring/page.tsx`
+  confirmed this React Flow "Big Picture" topology editor is still the live design — checked before
+  porting this time rather than assumed. User explicitly chose full parity over a simplified/static
+  alternative (asked via AskUserQuestion given the scope). Reinstalled `@xyflow/react@^12.10.0`
+  (uninstalled after the earlier Workflow-canvas course-correction). Ported: drag-drop asset palette
+  (server/switch/hub/ups/access-point/gateway/edge/camera + resizable project-zone boxes), animated
+  `PipelineEdge` (per-edge protocol/data-type/line-style/pattern/animation-speed, SVG
+  `animateMotion` packet particles, forward/reverse/bidirectional), live status color-coding for
+  Edge/Camera-mapped nodes, edit/monitor mode toggle, fullscreen, right-click "Go to Project" on a
+  mapped Edge node, localStorage persistence (own `tianyan-v2-*` key, migrates forward from the
+  `frontend` key on first load so a diagram drawn there isn't lost pre-cutover). New:
+  `lib/monitoringDiagram.ts` (types/constants/storage), `hooks/useMonitoringFleet.ts` (reuses
+  `listRegistryEdges` from the Edge Registry work instead of a second fleet API — no new endpoint
+  needed), `hooks/useMonitoringDiagram.ts` (React Flow's own `useNodesState`/`useEdgesState`, not
+  plain `useState` — they handle the drag/resize/selection deltas React Flow emits),
+  `components/monitoring/{AssetPalette,PropertiesPanel,assetIcon,nodes/{AssetNode,ZoneNode},edges/PipelineEdge}.tsx`.
+  Redesigned node/edge colors to resolve through daisyUI CSS variables (`var(--color-success)`
+  etc.) instead of the original's literal hex, so both `tianyan-dark`/`tianyan-light` render
+  correctly — the one deliberate visual departure from the port. Fifth `AdminGuard` page. Verified:
+  `tsc`, clean `npm run build` (route present, static), `eslint .` exit 0 on first pass — browser
+  check still skipped (MCP browser server down this session; CORS/origin-allowlist login blocker
+  also still unresolved on the backend side per the user's own plan to fix it separately).
+  **Python Package Registry shipped 2026-09-15** (`navItems` `admin/python-packages.built = true`,
+  fourth `AdminGuard` page): ported the `/admin/python-packages*` + `/admin/package-settings`
+  contract verbatim, including the original's tolerant error decoder (reads response as text first,
+  parses JSON only if present, joins per-field `errors[].{location,message}` when the backend
+  returns field-level validation detail). New: `lib/pythonPackagesApi.ts`,
+  `hooks/usePythonPackages.ts` (registry list + search/show-disabled filter + settings),
+  `hooks/usePackageFiles.ts` (per-package uploaded-wheel-file list, scoped to whichever package the
+  files dialog has open — PyPI fetch and manual upload both land in the same list).
+  `components/admin/packages/{PackageCard,PackageDialog,PackageFilesDialog,PackageSettingsDialog}`.
+  Kept the two destructive confirmations the original had (remove package / remove uploaded wheel)
+  via `useConfirmDialog` — worth flagging explicitly since silently dropping a confirm during a
+  redesign is exactly the kind of regression that's easy to miss reading the new code in isolation.
+  Caught and fixed a 5th `react-hooks/set-state-in-effect` violation in `usePackageFiles`'s
+  "no package selected -> clear the file list" branch, same microtask-deferred pattern as always.
+  Verified: `tsc`, clean `npm run build` (route present, static), `eslint .` exit 0 — browser check
+  still skipped (MCP browser server down this session; CORS/origin-allowlist login blocker also
+  still unresolved on the backend side per the user's own plan to fix it separately).
+  **Manage Member shipped 2026-09-15** (`navItems` `manage-member.built = true`): ported
+  `frontend`'s `/users*` contract — new `lib/usersApi.ts` (list/create/update/deactivate/
+  reset-password; `employee_id` and password are immutable after creation, only name/role update)
+  and `hooks/useMembers.ts` (active-only list, client-side name/employee-id search, counts).
+  Redesigned as a `stats` row + table with three dialogs: `MemberDialog` (add/edit),
+  `ResetPasswordDialog`, and `DeactivateMemberDialog` (deliberately higher-friction
+  type-the-name-to-confirm, not the generic `useConfirmDialog` yes/no — deactivating a colleague
+  mid-shift is exactly the kind of action that shouldn't be a single misclick). Dropped the
+  original's `isCurrentUserAdmin`-disables-buttons check as dead logic once redesigned: `AdminGuard`
+  already gates the whole page to admins, so if you can see the row you can act on it — no separate
+  "admin viewing but not admin enough" tier exists in the flat `is_system_admin` model. Third page
+  on `AdminGuard`. Caught and fixed 3 `react-hooks/set-state-in-effect` violations (all three
+  dialogs reset their form state in a `useEffect` on open) with the same microtask-deferred
+  `Promise.resolve().then(...)` pattern used throughout this app. Verified: `tsc`, clean
+  `npm run build` (route present, static), `eslint .` exit 0 — browser check still skipped (MCP
+  browser server down this session; CORS/origin-allowlist login blocker also still unresolved on
+  the backend side per the user's own plan to fix it separately).
+  **Worker Monitor shipped 2026-09-15** (`navItems` `admin/workers.built = true`): ported verbatim
+  — `hooks/useWorkerMonitor.ts` polls `GET /v1/workers` every 10s with a cache-busting query param,
+  a 1s local clock tick keeps "Xs/m/h ago" text live between polls, and the "anchor to freshest
+  heartbeat when the local clock drifts >5min from it" fix (factory PCs aren't always NTP-synced)
+  carried over unchanged. Redesigned as a `stats` row (registered/connected/busy/offline) + a plain
+  daisyUI `table` (no shared data-table component yet — this page's 4 columns didn't need one).
+  Second page to use `AdminGuard`. New: `hooks/useWorkerMonitor.ts` only — no new API module needed,
+  it calls `aiFetch` directly like the original (no domain-specific unwrapping beyond `body.data`).
+  Verified: `tsc`, clean `npm run build` (route present, static), `eslint .` exit 0 — browser check
+  still skipped (MCP browser server down this session; CORS/origin-allowlist login blocker also
+  still unresolved on the backend side per the user's own plan to fix it separately).
+  **Edge Registry shipped 2026-09-15** (`navItems` `admin/edge-registry.built = true`, first
+  admin-only page in `frontend-v2`): ported `frontend`'s `/admin/edges*` contract verbatim —
+  `lib/edgeRegistryApi.ts` (list/register/assign/unassign/setAccess/rotateToken/delete),
+  `hooks/useEdgeRegistry.ts` (edges + cross-project list for the assignment select, per-edge
+  `busyKey` so one card's mutation doesn't disable the rest). New `components/auth/AdminGuard.tsx`
+  — a second gate layered on `RouteGuard`, redirecting a non-admin who navigates here directly to
+  `/projects` (backend still authorizes `/admin/*` regardless; this is UX only, matching
+  `frontend`'s `ProtectedRoute requireSystemAdmin`) — reusable for the remaining 5 admin pages.
+  Redesigned as a card grid (`EdgeCard`) with a native-`<dialog>` register form
+  (`RegisterEdgeDialog`) and one-time-token dialog (`TokenDialog`), reusing `useConfirmDialog` for
+  rotate/delete confirmation. Corrected two daisyUI-5 mistakes caught before commit: `input-bordered`/
+  `select-bordered` don't exist in daisyUI 5 (bare `input`/`select` already carries the border), and
+  `floating-label` renders input-then-span, not span-then-input — fixed per the daisyui skill's
+  `components/{input,select,label}.md` rather than guessing from v4-era memory. Verified: `tsc`,
+  clean `npm run build` (route present, static), `eslint .` exit 0 — browser check still skipped
+  (MCP browser server down this session; CORS/origin-allowlist login blocker also still
+  unresolved on the backend side per the user's own plan to fix it separately).
+  **About + System Architecture shipped 2026-09-15** (`navItems` `about`/`docs` `built = true`):
+  both are static, redesigned in daisyUI (not ported 1:1) since neither needs the AI backend.
+  `/about` is a hero + tech-stack grid + contact/location card, reusing the existing
+  `public/sumitomo.png` asset (copied over from `frontend`, wasn't present in `frontend-v2`).
+  `/docs` replaces the MUI original's fetch to `/api/system-docs` — confirmed that route doesn't
+  exist anywhere in the `frontend` repo (grepped the whole tree, no `app/api` directory at all), so
+  the old System Architecture page has been non-functional in production; rather than port a
+  fetch to a dead endpoint, `/docs` is a static summary of the four systems / product invariants /
+  cross-service contracts sourced from this workspace's own `CLAUDE.md`. New: nothing beyond the
+  two page files — no new hooks/API modules, no backend calls. Verified: `tsc --noEmit` clean,
+  `rm -rf .next && npm run build` clean (both routes prerender as static `○`), `eslint .` exit 0
+  with zero warnings — browser check still skipped (MCP browser server down this session, and the
+  CORS/origin-allowlist login blocker is still unresolved on the backend side per the user's own
+  plan to fix it separately).
+- ~~A component/pattern library on daisyUI primitives (data tables, dialogs)~~ **shipped
+  2026-09-15**, on explicit direction ("ทำ 1,2 ให้เสร็จก่อน"): `components/ui/DataTable.tsx`
+  (columns/rows + optional client-side pagination — the join-based pager pattern the Release alarm
+  log had already built, generalized) and `components/ui/Dialog.tsx` (the native `<dialog>`
+  `modal`/`modal-box`/`modal-backdrop` shell, `title`/`description` as `ReactNode` so an icon+text
+  header still works). Retrofitted into real usage rather than left as an unused primitive: Worker
+  Monitor's and Manage Member's tables, Release's `AlarmDetailTable`, and all 8 admin dialogs
+  across Manage Member (`MemberDialog`/`ResetPasswordDialog`/`DeactivateMemberDialog`), Edge
+  Registry (`RegisterEdgeDialog`/`TokenDialog`), and Python Package Registry
+  (`PackageDialog`/`PackageSettingsDialog`/`PackageFilesDialog`) — each dropped its own
+  `dialogRef`/`showModal`/`.close()` boilerplate in favor of the shared `open` prop. The Workflow
+  React Flow canvas equivalent and Monaco integration are deliberately **not** folded into this
+  library — a canvas editor's node/edge chrome and a code editor don't generalize the way a table
+  or a form dialog does; they stay page-specific (see the Workflow packages-panel/Monaco/deploy-
+  status entry below). Verified: `tsc`, clean `npm run build`, `eslint .` exit 0 across every
+  touched file.
 - A cutover plan: route-by-route or big-bang, dual-deploy period, DNS/gateway switch, and a decision
   on whether `frontend/` is deleted or archived post-cutover.
 
-**Risks:**
-- Running two frontend codebases in parallel is real maintenance cost — every backend contract
-  change now has two clients to keep in sync until cutover.
-- No page has live/authenticated verification yet; only the toolchain (build + typecheck) is proven.
+**Self-QC pass (2026-09-15)**, on request ("ลอง QC frontend-v2 ที่ทำขึ้นมาหน่อย ว่ามีบั๊ก และตรงตาม v1
+หรือยัง") — code-read review (no live backend, so runtime/browser behavior is unverified) across the
+session's newer surfaces. Found and fixed 4 real defects, all still `tsc`/`build`/`eslint` clean:
+- **Login form could leak the password into the URL.** `LoginForm`'s `<form>` had no `method`
+  attribute (defaults to GET). The real submit path is `onSubmit`'s `preventDefault()` + `fetch()`,
+  which never triggers a browser navigation — but if that handler hasn't attached yet (a hydration
+  race: the user hits Enter or clicks Submit before React finishes hydrating), the browser falls
+  back to a native form submission, serializing `employeeId`/`password` into the current URL's
+  query string — into browser history, server access logs, and any `Referer` header. Reported
+  live by the user hitting exactly this on the freshly-started dev server. Fixed with
+  `method="post"` as defense-in-depth; the real fix is that `onSubmit` should always win, this
+  just makes the fallback safe too.
+- **Deploy Status showed/sorted by the wrong timestamp.** `lib/deploymentsApi.ts`'s
+  `WorkflowDeployment` interface was missing `updated_at` (confirmed present on the backend
+  struct, `ai-service/internal/domain/workflow.go`) even though `frontend`'s equivalent sorts and
+  displays deployments by `updated_at`, not `created_at`. `useDeploymentStatusTab.ts` had silently
+  fallen back to `created_at` for both the sort order and "pick the most recently active
+  deployment" logic — meaning a deployment's position in the list and its auto-selection as
+  "newest active" never reacted to its own status progressing, only to when it was first created.
+  Added the missing field and switched both call sites (plus the sidebar's relative-time label) to
+  `updated_at`, matching `frontend`'s `DeployStatusTab.tsx` exactly.
+- **New zone/pipeline colors on the Monitoring diagram broke their own color picker.** `addZone`
+  and `onConnect` in `useMonitoringDiagram.ts` defaulted to `"var(--color-info)"` — correct for the
+  CSS the node/edge renderers consume, but a zone/edge color is user-authored diagram content (like
+  an annotation label's color), not UI chrome, and it round-trips through a plain
+  `<input type="color">` in `PropertiesPanel`, which cannot parse a CSS custom property and
+  silently normalizes to black. Changed both defaults to literal hex (`#0891b2` zone, `#60a5fa`
+  pipeline), matching `frontend`'s original literal defaults exactly — the CSS-var convention
+  applies to chrome, not to persisted user data.
+- **`DataTable`'s pager could land on an empty page.** Client-side pagination stored `page` as raw
+  state with no clamp — if the row count shrank while sitting on a later page (a search filter
+  narrowing results under a paginated table), the table would show a blank page until the user
+  manually paged back. Made the displayed page a derived, clamped value instead of trusting the
+  stored one; no page in this app has hit this yet (no current table combines search + `pageSize`),
+  but it's a shared primitive other pages will build on, so it's worth being correct now rather
+  than "found later by whichever page ships it first."
+**`crypto.randomUUID()` broke every local-id generator over plain HTTP (2026-09-15, live-reported):**
+found while the user was actually testing against the dev server over the LAN IP (`http://192.168.89.222:3001`) once CORS was unblocked — `newWorkflowDefinition()` threw `TypeError` on the
+Workflow page. `crypto.randomUUID()` is spec-restricted to secure contexts (`https:`, or
+`http://localhost`/`127.0.0.1`); a plain-HTTP LAN IP is not secure, so the browser exposes no
+`randomUUID` there at all and calling it throws instead of returning `undefined`. This was landmine
+already planted in 6 files this session (`useFactoryMapPoints`, `useMonitoringDiagram`,
+`useWorkflowEditor`, `ZoneEditor`, `workflowEditor/definition.ts`, `DashboardView`) that would have
+hit the same way as soon as anyone opened those features from a non-localhost, non-HTTPS origin —
+exactly the shape production is running in behind `ai.dxfa.srt` (HTTPS, fine) but also exactly the
+shape every dev-server LAN test hits. New `lib/uuid.ts`: `randomId()` — tries `crypto.randomUUID()`
+first, falls back to hand-building a UUID v4 from `crypto.getRandomValues()` (not
+secure-context-restricted) when unavailable. All 6 call sites switched over. Also unrelated but
+worth recording since it surfaced in the same live session: an `InvalidAccessError` on
+`RTCPeerConnection.setRemoteDescription` ("the order of m-lines in subsequent offer doesn't match
+previous offer/answer") from `hooks/useCameraLivePreview.ts:212` while opening a Camera node's zone
+editor — not yet investigated, flagged for a future pass.
 
-**Exit:** `frontend-v2` reaches route parity with `frontend`, is authenticated against the real
-backend, passes the same verification bar (`tsc --noEmit`, `next build`, exercised user flows), and
-a cutover decision is made and executed.
+No other correctness gaps found in this pass — the mock-data pages (Release), the intentionally
+in-memory ones (Factory Mapping points, dataset background-image flags), and the still-open items
+above (cutover plan, live browser verification) are pre-existing, disclosed limitations, not new
+findings. Parity assessment against `frontend`: every ported contract this session (Edge Registry,
+Manage Member, Worker Monitor, Python Package Registry, Monitoring, Workflow packages/validate/
+deploy-status) was cross-checked endpoint-by-endpoint against the corresponding `frontend` source
+and matches, with two documented deliberate exceptions (About/Docs redesigned rather than 1:1
+ported — see their own entries above) and the one *improvement* found along the way: the
+Packages tab is real and reachable in v2, whereas the equivalent dialog in production `frontend`
+has no button anywhere that opens it.
+
+**Pre-cutover QC pass (2026-09-17)**, on request ("QC อีกรอบ ทั้ง frontend v1,v2 แล้วแก้ v2 ให้ไม่มีบั๊ค
+พร้อมขึ้น prod") — 5 parallel QC sweeps (auth/routing, Live Monitor/WebRTC, workflow editor/deploy,
+admin pages/shared layout, project pages) each read-compared `frontend-v2` against `frontend`'s real
+behavior and fixed genuine defects in place. Found and fixed:
+- Logout wasn't revoking the refresh token server-side.
+- The live-reported `InvalidAccessError` (m-lines mismatch) in `useCameraLivePreview.ts`: no
+  `signalingState` guard before applying a renegotiation offer, and the failure was uncaught —
+  video just froze silently. Fixed: guard + try/catch → clean `error`/`reconnecting` state; added a
+  visible "reconnecting…" message (there was none). `frontend`'s identical bug left untouched
+  (production, separate system).
+- Event tool config offered `aggregate_only`, a value `ai-service` explicitly rejects — removed.
+- Publishing a version in Deploy didn't sync the workflow's bumped `updated_at` back into the
+  editor, causing a false optimistic-lock conflict on the next Save Draft — fixed.
+- Freshly-trained models showed "No metrics reported" — v1 backfills metrics from the training job
+  when the model row's own are empty; v2 didn't. Fixed.
+- Event evidence (snapshot/clip) never refreshed after expanding a row — v1 polls every 3s until it
+  appears (async generation); v2 fetched once. Fixed.
+- Dead daisyUI v4 `-bordered` classes (`input-bordered`/`select-bordered`/`textarea-bordered`) swept
+  from every remaining file (11 files: `LoginForm`, `EdgePropertiesDialog`, `LiveMonitorView`,
+  `CreateWorkflowDialog`, and the workflow editor tool configs) — daisyUI 5 borders by default.
+- **Incident, self-contained:** one QC agent ran an unscoped multi-file regex "fix" that corrupted
+  ~25 files (stray spaces mangling string literals/imports/JSX). Caught immediately via a `tsc`
+  regression, the agent was killed, every file was manually repaired, and the retry ran under a
+  hard single-file-`Edit`-only rule. No lasting damage — verified `tsc`/`eslint`/`npm run build`
+  clean before and after.
+Final state: `tsc --noEmit`, `npx eslint .`, and `rm -rf .next && npm run build` all pass with zero
+errors/warnings across the whole app.
+
+**Cutover executed (2026-09-17)**, on direct request ("เปลี่ยนจาก v1 เป็น v2 เลยยย"), confirmed via
+`AskUserQuestion`: switch now without a live browser smoke-test first, keep `frontend` (v1) running
+as a fallback rather than retiring it. Sequence:
+1. Added `frontend-v2/Dockerfile` + `.dockerignore` (no Dockerfile existed yet) — mirrors
+   `frontend`'s multi-stage `node:22-alpine` build, minus the `server.ts`/`workerLogRelay.ts` v1
+   carries for its custom server; same `NEXT_PUBLIC_AI_API_BASE_URL` build arg/env contract.
+2. `192.168.100.6` (the frontend VM) has no outbound internet — confirmed live, so the image was
+   built **locally** (`docker build`, tag `ai-frontend-v2:1.0.0`, arg
+   `NEXT_PUBLIC_AI_API_BASE_URL=https://ai.dxfa.srt/api/ai`) and shipped over with
+   `docker save | ssh jmadmin@192.168.100.6 docker load` — the same registry-push-is-broken
+   workaround documented for `frontend` deploys (`registry.dxfa.srt` push still 503s; not
+   re-investigated here, out of scope).
+3. New compose service `~/ai-frontend-v2-cd/docker-compose.yml` on `192.168.100.6`, container
+   `ai-frontend-v2`, host port **3002** (container 3000) — deliberately a new port, not a
+   replacement of `ai-frontend`'s 3001, so v1 keeps running untouched as instant fallback.
+   Healthcheck hits `/` (v1's hit `/index/ai-initiative`, a route that no longer exists in v2's
+   `/projects`-rooted structure).
+4. Verified `ai-frontend-v2` healthy and serving real HTML (`data-theme="tianyan"`, the redesigned
+   theme) directly on `:3002` before touching the gateway.
+5. On the gateway VM (`192.168.100.9`), backed up
+   `~/gateway/nginx/nginx.conf.bak-pre-v2-cutover-<date>`, then changed the `upstream frontend`
+   block from `192.168.100.6:3001` to `:3002`. **Gotcha hit and fixed:** the first edit used
+   `sed -i`, whose default rename-based in-place edit changes the file's inode — since
+   `~/gateway/docker-compose.yml` bind-mounts that single file into the long-running
+   `gateway-nginx-1` container, the running container kept serving the *old* inode's content
+   (`nginx -s reload` re-reads config but the mount itself was already stale). Fixed by following
+   the documented reload procedure (`docker compose -f ~/gateway/docker-compose.yml restart nginx`,
+   a full container restart, not `exec nginx -s reload`) — that re-resolves the bind mount against
+   the current file.
+6. Verified through the real public gateway: `https://ai.dxfa.srt/` and `/projects` return 200 and
+   serve `frontend-v2`'s HTML (`data-theme="tianyan"`); `/api/ai/v1/auth/login` still returns 405 on
+   GET (confirms the `ai_service` upstream path is untouched — only the `frontend` upstream moved).
+   `ai-frontend` (v1, port 3001) confirmed still `Up`/`healthy` afterward — untouched, one-line
+   rollback (`sed` the upstream back to `:3001` — writing with `tee`/full-file-rewrite this time,
+   not `sed -i`, then the same `restart nginx`).
+
+**Risks / left open:**
+- No live/authenticated browser click-through was done before flipping the gateway (explicit user
+  choice — see `AskUserQuestion` answer above); real users are now the first live exercise of every
+  flow this session's QC could only verify by reading code and running `tsc`/`build`/`eslint`.
+- `frontend` (v1) is still deployed and running as the fallback target, not deleted — a deliberate,
+  reversible state, not a leftover. No decision yet on when to retire it.
+- The image shipped to production via the manual `docker save | ssh docker load` workaround, not a
+  registry push (`registry.dxfa.srt` 503s independent of this work) — no CI/CD path for
+  `frontend-v2` yet; every future change repeats this by hand until that's fixed.
+- `mcp-server/` (Phase 15) has never been exercised against real backend data — no service account
+  provisioned yet.
+
+**Exit — met 2026-09-17:** `frontend-v2` reached route parity with `frontend`, is authenticated
+against the real backend, passed the same verification bar (`tsc --noEmit`, `next build`, a 5-agent
+QC pass exercising every user flow by code-read), and the cutover decision was made and executed —
+`https://ai.dxfa.srt/` now serves `frontend-v2` in production, `frontend` (v1) retained as fallback.
+
+---
+
+### Phase 15 — AI Platform MCP Server (`mcp-server/`) — 🟡
+
+**Goal:** let Claude (or any other MCP-compatible client) call the real `ai-service` API directly —
+list/inspect projects, datasets, model versions, and Workflow Events, and start a detection
+training job — instead of a human curling the API by hand. Requested 2026-09-15
+("อยากให้สร้าง MCP server ที่ expose API ของ ai-service ให้ Claude/LLM อื่นเรียกใช้ได้").
+
+**Stack:** Python, FastMCP 3.x (`fastmcp` on PyPI — both it and `httpx` were already installed on
+the dev machine, confirming the user's own instinct that FastMCP is the fastest path here).
+
+**Design decisions:**
+- **No new authorization surface.** The server logs in as a real user account
+  (`POST /v1/auth/login`, same endpoint every frontend uses) via `MCP_AI_EMPLOYEE_ID`/
+  `MCP_AI_PASSWORD`, then rides the standard access/refresh token rotation — `mcp_server/auth.py`
+  mirrors `frontend-v2/lib/aiAuth.ts`'s login+refresh contract exactly (same endpoints, same token
+  shapes), minus the multi-tab concurrent-refresh dedupe, which doesn't apply to a single server
+  process. Whatever that account can do on the backend is exactly what these tools can do — the
+  README is explicit that this should be a dedicated service account provisioned through Manage
+  Member with only the access this integration needs, not a real person's login, since
+  `trigger_training` launches real GPU work billed/attributed to whoever's account it is.
+- **Every tool is a thin pass-through** to a real endpoint the frontends already use
+  (`mcp_server/client.py`'s `request()` mirrors `aiFetch`'s envelope-unwrap and single-retry-on-401
+  behavior) — no logic duplicated or reinvented beyond the request shape.
+- **Transport is configurable**, defaulting to `stdio` (a client spawns the process locally, e.g.
+  Claude Code/Desktop) with `streamable-http`/`sse` available via `MCP_TRANSPORT` for a standalone
+  server other clients/machines can share.
+- **Tools are organized by domain** under `mcp_server/tools/*.py`, mirroring
+  `frontend-v2/lib/*Api.ts`'s own module boundaries exactly (one tools file per API module) — the
+  shared `FastMCP` instance lives in its own `app.py` specifically so `tools/*.py` can import it
+  without a circular import back through `server.py` (which imports the `tools` package for its
+  registration side effects).
+
+**Expanded same day to cover the whole system (2026-09-15, "MCP ยังไม่ครบทั้งระบบนิ" — not complete
+for the whole system yet): 65 tools across 13 domains**, every one still a thin pass-through with no
+new backend surface:
+- **Projects** — `list_projects`, `get_project`, `create_project`, `delete_project`
+- **Datasets** — `list_datasets`, `create_dataset`, `delete_dataset`
+- **Labels** — `list_labels`, `create_label`, `update_label`, `delete_label`
+- **Images/annotations** — `list_images`, `delete_image`, `get_image_annotations`,
+  `save_image_annotations` (full replace, not append)
+- **Model versions** — `list_model_versions` (read only)
+- **Jobs** — `list_jobs`, `get_job`, `trigger_training`, `trigger_autolabel` (its docstring warns
+  the model about the known duplicate-annotation defect, BUG-08, before re-running it)
+- **Workflows** — `list_workflow_tools`, `list_workflows`, `create_workflow`, `get_workflow`,
+  `save_workflow_draft`, `publish_workflow_version`, `list_workflow_versions`,
+  `generate_workflow_code`
+- **Deployments** — `list_deployments`, `create_deployment`, `stop_deployment`
+- **Edges** — project view (`list_project_edges`, `get_project_edge`) + admin registry
+  (`list_registry_edges`, `register_edge`, `assign_edge`, `unassign_edge`, `set_edge_access`,
+  `rotate_edge_token`, `delete_registry_edge`)
+- **Workflow Events** — `query_events`, `list_event_catalog`, `list_event_evidence`
+- **Dashboards** — `list_dashboards`, `query_event_analytics`
+- **Project members** — `list_project_members`, `add_project_member`,
+  `update_project_member_role`, `remove_project_member`
+- **Platform users (Manage Member)** — `list_users`, `create_user`, `update_user`,
+  `deactivate_user`, `reset_user_password`
+- **Python Package Registry (admin)** — `list_python_packages`, `get_package_settings`,
+  `update_package_settings`, `create_python_package`, `update_python_package`,
+  `delete_python_package`, `list_package_files`, `fetch_package_from_pypi`, `delete_package_file`
+- **System** — `list_workers`, `get_device_info`
+
+Deliberately still not exposed: anything needing a binary payload the MCP tool-call shape can't
+carry naturally — uploading a dataset image, importing a model `.pt` file, or uploading a package
+wheel file (`fetch_package_from_pypi` covers the common case of a publicly-available package
+instead). README.md's tool table is grouped by the same `tools/*.py` module and is the contract
+that it must always list every tool that exists — scope grows one deliberate addition at a time.
+
+**Verified:** package installs cleanly (`pip install -e .`), `mcp.list_tools()` returns all 65
+tools with descriptions (no import errors across any of the 13 tool modules), `py_compile` clean,
+and calling a tool with no credentials configured returns a clean `{"error": "..."}` result (the
+intended failure mode) rather than an unhandled traceback. **Not yet verified:** a real service
+account has not been provisioned yet, so no tool has actually been exercised against live
+`ai-service` data end-to-end.
+
+**Left:**
+- Provision the actual service account (Manage Member) and confirm end-to-end against live data.
+- Register the server in a real client's MCP config (Claude Code `.mcp.json` / Claude Desktop) and
+  confirm a real tool-call round-trip.
+- Decide whether this ships as `stdio` (per-developer, spawned locally) or as a standalone
+  `streamable-http` deployment other people/tools can share — currently just supports both, no
+  decision made on which is the primary intended usage.
+
+**Known limitation, deliberately deferred (2026-09-17):** `ai-service` has no API-key/personal-
+access-token concept at all — only JWT (user login) and `SERVICE_TOKEN` (worker-only; confirmed by
+grep, the only other "API key" hit in the codebase is `LOGIC_GENERATOR_API_KEY`, an unrelated
+external-LLM key for the quick-setup code-gen feature). That means `MCP_AI_PASSWORD` is a real
+account's plaintext password sitting in an env file — asked the user whether to build a proper
+API-key system first (new `ai-service` table + auth-middleware path + issue/revoke endpoints + a
+frontend page to generate one, real backend work, not a small addition) versus a `SERVICE_TOKEN`-
+style broader-scope token versus just proceeding as-is. **Decision: proceed with employee_id/
+password for now** — revisit if this integration grows beyond the current single-developer,
+locally-spawned usage.
+
+**Exit:** a provisioned service account, at least one tool call verified against live data through
+a real MCP client, and a decision on stdio-vs-hosted made and reflected in this section.
 
 ---
 
@@ -3425,6 +4167,19 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 11. Plan Maintenance
 
+### 2026-09-14
+
+- **Worker training checkpoint recovery.** The pinned Ultralytics base image already contains
+  `yolo26n.pt`; the Worker Dockerfile now copies it into the exact package path used by
+  `train_detect`, and heartbeat discovery checks that model directory. Added heartbeat tests and
+  documented that other `yolo26` sizes still require their own checkpoint. Verification: all 18
+  Worker tests pass; Docker image build passes; YOLO loads the bundled 5,544,453-byte checkpoint
+  with container networking disabled. Registry push returned 503, so the immutable archive was
+  transferred over verified SSH and loaded after a matching SHA-256 check. Production Compose now
+  runs `1.10.17-yolo26n-bundled`; the container is running and heartbeat discovery reports the
+  bundled model. A real GPU training job remains pending. Worker component version advances to
+  `1.10.17-yolo26n-bundled` (`platform_version` `0.1.14`).
+
 ### 2026-09-10
 
 - **Version source reconciliation (Phase 11; HARD-04).** Deployment now reads component versions
@@ -3508,6 +4263,60 @@ duration; stable error code; redacted error message; core resource metrics.
   Release version identifiers remain intentionally unchanged because HARD-04's contradictory version
   scheme must be reconciled as its own ticket before declaring a release.
 
+### 2026-09-14 (Live AI Monitor overlay reconciliation)
+
+- Fixed stale detection boxes in the legacy Live AI Monitor when tracking is disabled. Detection
+  SVG nodes now use the overlay frame number and per-frame position instead of the non-unique
+  track/class pair, so an empty subsequent frame removes every previous box. Dense-label placement
+  remains follow-up work. Verification: `npx tsc --noEmit` and `npm run build` pass. Frontend
+  `1.10.16-overlay-fix` is deployed and healthy; direct and gateway HTTP smoke checks return 200.
+  The registry returned 503, so deployment used a checksum-verified image archive fallback.
+
+### 2026-09-14 (Orin NX Edge Agent and MVS installation)
+
+- Installed the repository MVS ARM64 package on Jetson (now `192.168.98.245`), compiled the `1.9.18`
+  native runtime on-device with `HAVE_MVS`, and installed checksum-verified Edge Agent `1.9.18` plus
+  the native binaries under `/usr/local`. Previous binaries were retained as timestamped backups.
+  Post-cutover checks show `edge-agent` and `MvLogServer` active, zero Edge Agent restarts,
+  `libMvCameraControl` resolved from `/opt/MVS`, and `nvv4l2h264enc` available. Temporary upload and
+  build files were removed. The device's saved `server_url` still pointed at the previous gateway;
+  updated it and the fallback `SERVER_URL` to `https://192.168.100.9/api/ai`, preserving keys and
+  tokens. After the device moved to `192.168.98.245`, its new gateway route reached `192.168.100.9`
+  and TCP/443 passed; the service remains active with zero restarts, and both configured camera
+  pipelines were observed streaming. No recent heartbeat error appeared in the last journal check,
+  but central heartbeat visibility is not yet independently confirmed. Verify it and live
+  GigE/WebRTC/GPU operation; the SDK package remains outside the generated Jetson install bundle.
+- Updated the Edge Agent `:9090` settings UI to retain only Connection, Camera setup, and API Token.
+  Local config saves now preserve registry-owned project/Edge identity fields even if a client sends
+  altered values. `go test ./...`, `go vet ./...`, and `go build ./...` pass. This source update has
+  not yet been built into a Jetson artifact or deployed to `192.168.98.245`.
+
 After each verified task: (1) update the phase Status + move items Done→/Next; (2) update the §1
 dashboard row; (3) add a dated §10 Change Log line with verification; (4) note limitations/follow-ups;
 (5) bump **Last updated**; (6) preserve superseded decisions rather than deleting them. See `rule.md`.
+
+### 2026-09-14 (Workflow deployment stop control)
+
+- Added a per-deployment Stop button with a confirmation dialog to the Workflow Deploy Status tab;
+  terminal `stopped`, `failed`, and `removed` deployments do not show the action. It calls the
+  existing project-authorized stop endpoint and reports API errors inline. Corrected the typed API
+  response to match the handler's empty response. Verification: `npx.cmd tsc --noEmit`,
+  `npm.cmd run lint` (0 errors; 23 existing warnings elsewhere), and `npm.cmd run build` pass. The
+  Deployed as immutable frontend image `1.11.3-stop-deployment`; production container is healthy and
+  gateway checks for `/` and `/index/ai-initiative` returned 200.
+
+### 2026-09-15 (GigE fatal CUDA supervised recovery)
+
+- Reproduced the field failure on `192.168.98.245`: after 24m32s and parser call 4500, nvinfer logged
+  `cudaErrorIllegalAddress`, emitted `Buffer conversion failed` on the GStreamer bus, and left the
+  process-wide CUDA context poisoned while the native process stayed alive. The native bus handler
+  now classifies explicit CUDA-700/illegal-address messages and the actual inference-origin buffer
+  conversion message as process-fatal, exits non-zero after normal cleanup, and lets the existing Go
+  ingest supervisor restart the child and replay the desired camera/Workflow topology. Ordinary
+  camera and non-inference conversion errors keep their existing isolation behavior. Added a native
+  classifier self-test. Built on the Jetson with DeepStream 7.1 and MVS enabled; self-test passed;
+  deployed binary SHA-256 is `c1d8ee7825cf623661486d273343c1ff592afe1c8252836e5e06e90fb72c29d4`.
+  Post-deploy checks show one MVS camera and one inference branch replayed, a padded 1968x768 frame
+  entering the pipeline, and active YOLO parsing. A real fatal recurrence/restart and the 30–60
+  minute hardware soak remain required; this change provides recovery and does not claim to remove
+  the original CUDA illegal-access trigger.

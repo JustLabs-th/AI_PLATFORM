@@ -31,13 +31,17 @@ stability are not yet settled.
 
 ## Current Work
 
+- Training recovery: the Worker Dockerfile copies the pinned base image's `yolo26n.pt` into the
+  training model directory. Worker tests, image build, and offline YOLO model loading pass. The
+  immutable `1.10.17-yolo26n-bundled` image is deployed; production heartbeat discovery reports
+  `yolo26n.pt` and the checkpoint hash matches the build. A real GPU training job remains to be run.
 - The cross-component changes are committed; source/manifest versions still disagree and deployed
   binary identity remains unverified.
 - GigE stability after the recent fixes has not passed a recorded 30–60 minute soak.
 - Overlay labels/keys need correction when tracking is disabled.
 - GigE exact-frame evidence and branch self-recovery remain incomplete.
-- Critical QC source fixes are implemented and locally verified. AI Service and Worker are deployed
-  as `1.10.9-critical-qc`; JWT, service-token, and S3 credentials were rotated; Worker TLS trust,
+- Critical QC source fixes are implemented and locally verified. AI Service is deployed as
+  `1.10.9-critical-qc`; Worker now runs `1.10.17-yolo26n-bundled`. JWT, service-token, and S3 credentials were rotated; Worker TLS trust,
   registration, and heartbeat pass; anonymous MinIO access returns 403; and a signed package fetch
   returns 200. The trusted HTTPS object gateway and database credential rotation are now complete;
   SEC-01 through SEC-03 are operationally closed.
@@ -84,8 +88,9 @@ stability are not yet settled.
 
 ## Recommended Next Task
 
-Proceed to `HARD-02`. HARD-01, SEC-04 through
-SEC-08, SEC-10, and OPS-02 are deployed; do not repeat their rollout. HARD-04 source remediation is
+Run a small GPU `train_detect` job and confirm it starts epochs without trying to download a
+checkpoint; the Worker runs `1.10.17-yolo26n-bundled` and heartbeat reports `yolo26n.pt`. Legacy
+frontend audit items remain paused while frontend-v2 is in progress. HARD-04 source remediation is
 complete, while release artifact hashes and the separate GigE hardware soak remain.
 
 Run a controlled GigE soak on the target Jetson with a known deployment, Live AI Monitor alternately

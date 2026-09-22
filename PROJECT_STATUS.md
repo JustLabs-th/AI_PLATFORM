@@ -1,9 +1,8 @@
 # Project Status
 
-Snapshot: 2026-09-11. Repository inspection started from a clean working tree at `3ff8f6f`
-(`Merge branch 'feat/workflow-sessions-phase8'`). “Implemented” below means present in repository
-source, not necessarily deployed. Release metadata is not reliable until the version contradiction
-under Known Issues is resolved.
+Snapshot: 2026-09-15. “Implemented” below means present in repository source, not necessarily
+deployed. Release metadata is not reliable until the version contradiction under Known Issues is
+resolved.
 
 ## Completed
 
@@ -18,6 +17,12 @@ under Known Issues is resolved.
   manager, resource limits, and disk guardian are implemented with Go tests.
 - Native GigE/MVS discover/read/apply/reset, ROI controls, WebRTC preview, and shared inference ingest
   are present in the C++ runtime behind optional `HAVE_MVS` support.
+- The Edge Agent local settings UI now has only Connection, Camera setup, and API Token sections;
+  saving local settings preserves the provisioned Edge identity and project assignment. This source
+  change has not yet been deployed to the Jetson.
+- Workflow Deploy Status now exposes a confirmed Stop action for non-terminal deployments. Frontend
+  image `1.11.3-stop-deployment` is deployed healthy on production; gateway checks for `/` and
+  `/index/ai-initiative` returned 200.
 - DeepStream configuration now writes YOLO input scale `1/255` in both native config paths. The
   parser includes low-rate output diagnostics for field investigation.
 - Object tracking is opt-in in the current Workflow UI/backend normalization; an explicit `false`
@@ -31,11 +36,25 @@ under Known Issues is resolved.
 - The cross-component implementation is committed, but release readiness still requires review,
   version reconciliation, a fresh validation pass, release notes, and traceable artifacts.
 - GigE/DeepStream reliability work has fixed specific acquisition and preprocessing defects, but its
-  long-duration stability test is still outstanding.
+  long-duration stability test is still outstanding. The native runtime now treats an nvinfer
+  buffer-conversion/CUDA-700 failure as process-fatal so the Go supervisor can restart it and replay
+  desired topology instead of leaving a poisoned CUDA context alive. This recovery build is running
+  on `192.168.98.245`; startup, MVS acquisition, model load, and inference are verified.
+- Jetson `192.168.98.245` now runs Edge Agent `1.9.18` with the Hikrobot MVS SDK and an on-device
+  native runtime compiled with `HAVE_MVS`; the service and MVS log service are active, the ingest
+  manager resolves `libMvCameraControl`, and Jetson NVENC is present. Its saved `server_url` and
+  fallback `SERVER_URL` point to `https://192.168.100.9/api/ai`; TCP/443 is reachable from the
+  current subnet. The service is active with zero restarts, and both configured camera pipelines
+  were observed streaming. Central heartbeat visibility and a live GigE/WebRTC test still need
+  confirmation.
 - OCR output is still object-level detection. Ordering detected characters into a stable word/result
   requires explicit post-processing rules and validation against the real line/part geometry.
-- The three Critical QC findings are source-remediated and operationally closed. AI Service/Worker
-  run immutable `1.10.9-critical-qc` images; JWT, service-token, S3, and database credentials were
+- Training recovery: the Worker image now bundles `yolo26n.pt` at the path used by `train_detect`;
+  all 18 Worker tests, image build, and an offline YOLO checkpoint load pass. Production runs
+  immutable `1.10.17-yolo26n-bundled`; heartbeat discovery reports `yolo26n.pt`, and its checkpoint
+  SHA-256 matches the build. A real GPU training job remains the final smoke test.
+- The three Critical QC findings are source-remediated and operationally closed. AI Service runs
+  immutable `1.10.9-critical-qc`; the Worker now runs `1.10.17-yolo26n-bundled`. JWT, service-token, S3, and database credentials were
   rotated after backups. `S3_PUBLIC_URL` uses the trusted `ai.dxfa.srt` gateway, Worker registration/
   heartbeat succeeds with verified TLS, anonymous MinIO access returns 403, and signed package
   downloads return 200 from both platform and Edge paths. Microsoft Edge also reaches the object
@@ -60,18 +79,36 @@ under Known Issues is resolved.
 
 ## Known Issues
 
+### Training and models
+
+- The production `train_detect` failure was caused by a missing local `yolo26n.pt`, which made
+  Ultralytics download it from GitHub during the job. The checkpoint is bundled in the production
+  Worker image and discovered by heartbeat. An end-to-end GPU training run remains unverified.
+  `yolo26` sizes other than `n` still need their matching checkpoint available locally.
+
 ### Runtime and vision
 
-- A previous GigE run showed `nvinfer` buffer-conversion/CUDA/VisualTracker crashes after roughly
-  18 minutes. Tracking is now opt-in and alignment/retry/preprocessing fixes exist, but no recorded
-  30–60 minute post-fix soak proves the crash is gone.
+- GigE inference reproduced an `nvinfer` buffer-conversion failure followed by CUDA illegal-address
+  error 700 after 24m32s. The original trigger is not yet eliminated. The deployed recovery build
+  recognizes the actual GStreamer bus error (`Buffer conversion failed` from an inference element),
+  exits non-zero, and delegates clean-context relaunch/topology replay to the Go supervisor. Its
+  classifier self-test and healthy post-deploy startup pass. A real recurrence at 10:32:38 on
+  September 15 exited with status 1; Go relaunched at 10:32:39 and MVS/inference resumed at
+  10:32:40. The old browser WebRTC session did not recover. This proves native recovery, not
+  crash-free stability or end-to-end preview recovery.
+- A diagnostic native build is staged on `.245` (SHA-256
+  `7fd8b00e7d7e121dc4b24fa8cb2e6c9a5fe90cd9469bafe68af9f62dbcd89145`). It raises the preview
+  overlay ceiling from 5 to 30 updates/s, validates SDK conversion output lengths, and enables
+  five-second acquisition/conversion/encoder/inference diagnostics through
+  `EDGE_MEDIA_DIAGNOSTICS`. Jetson build and both native self-tests pass; installation awaits
+  operator sudo. Camera-rate, WebRTC statistics, and crash-free soak measurements remain pending.
 - `edge-agent/tools/soak_24h.sh` samples service activity/restarts, memory, RTSP connections, and
   spool counts. It does not check native child restarts, GigE frame/inference progress, GPU errors,
   or preview phases. Its PASS alone cannot qualify GigE stability: Go can restart the native
   ingest manager while the systemd service remains active. See the handoff for the required run.
-- Live overlay labels can overlap heavily. With tracking disabled, React keys derived only from
-  track/class identity can collide for multiple untracked objects; rendering needs a unique per-box
-  key and clearer label placement.
+- Live overlay labels can still overlap heavily when a frame contains many detections. The React
+  key collision for multiple untracked objects is fixed by keying each box by frame and per-frame
+  position, so stale SVG boxes are removed when fresh overlay metadata arrives.
 - Current confidence near `0.81` reduced false positives in one live run but may suppress small OCR
   characters. Thresholds and input resolution need measured dataset/camera tuning, not guesswork.
 - Native parser diagnostic output includes sample tensor rows. It is useful temporarily but should
@@ -96,6 +133,9 @@ under Known Issues is resolved.
   has a 37-entry ledger and migration 035 repaired the previously missing session definition column.
 - MVS SDK installation is external and hardware-specific; portable CI cannot validate native MVS,
   DeepStream, TensorRT, CUDA, GStreamer plugins, or camera network behavior.
+- The MVS `.deb` exists under `artifacts/edge-assets`, but the current Jetson install bundle does not
+  include it. New-device installation therefore still needs an explicit SDK step before compiling
+  the native runtime with `HAVE_MVS`.
 - `edge-agent/GIGE_CAMERA_CHECKPOINT.md` contains stale statements from before the GigE data-plane
   bridge and has encoding/readability problems. This status document supersedes it until rewritten.
 
@@ -121,6 +161,10 @@ storage.
 
 ## Recent Changes
 
+- Fixed stale Live AI Monitor SVG detections caused by duplicate React keys when tracking is off,
+  and deployed frontend `1.10.16-overlay-fix`. The container is healthy and both direct and gateway
+  HTTP smoke checks return 200. The registry returned 503, so the checksum-verified image archive
+  fallback was used.
 - Made `platform-version.yaml` the component-version source for deployment builds, added Go linker
   injection for AI Service/Edge, build args for Worker/frontend, and CI drift checks. The deployment
   script now uses per-component tags while preserving its explicit `-Version` override.

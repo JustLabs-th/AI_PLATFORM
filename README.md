@@ -1,4 +1,4 @@
-# SRT Vision Intelligence Platform (S-VIP)
+# TIANYAN Industrial Vision & Edge AI Platform
 
 Production-oriented industrial computer-vision platform for managing datasets, training models,
 deploying multi-camera AI Workflows to NVIDIA Jetson devices, and turning governed Edge Events into

@@ -397,7 +397,7 @@ export const HardwareShowcase = () => {
           </Box>
         </Typography>
         <Typography variant="body1" sx={{ color: "rgba(255,255,255,0.38)", maxWidth: 540, lineHeight: 1.8 }}>
-          S-VIP runs on NVIDIA's latest GPU and Edge AI hardware stack —
+          TIANYAN runs on NVIDIA's latest GPU and Edge AI hardware stack —
           RTX 5060 for model training, Jetson Orin for real-time on-device inference.
         </Typography>
       </Box>

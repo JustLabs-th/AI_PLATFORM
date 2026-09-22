@@ -39,6 +39,9 @@ type gigeApplyResult struct {
 
 type gigeReadResult struct {
 	GigECameraConfig
+	TriggerModeValue            uint64 `json:"trigger_mode_value"`
+	TriggerSourceValue          uint64 `json:"trigger_source_value"`
+	AcquisitionFrameRateEnabled bool   `json:"acquisition_frame_rate_enabled"`
 	// WidthMax/HeightMax are the sensor's full resolution, for the preview crop
 	// tool's pixel readout. Camera facts, not persisted config.
 	WidthMax  int      `json:"width_max"`

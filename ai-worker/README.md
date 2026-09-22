@@ -55,6 +55,10 @@ gate because hosted CI runners do not provide the target GPU.
 
 ## Production baseline
 
+- The Worker image includes the pinned Ultralytics `yolo26n.pt` checkpoint at the path used by
+  `train_detect`, so nano training can start without a runtime GitHub download. Production runs
+  immutable image `1.10.17-yolo26n-bundled`; local offline model loading and production checkpoint
+  discovery passed. A real GPU training job is still the final smoke test.
 - Set `WORKER_IMAGE` to an immutable release tag or digest; Compose intentionally has no `latest`
   fallback.
 - TLS verification is enabled by default. Mount the organization's CA bundle and set

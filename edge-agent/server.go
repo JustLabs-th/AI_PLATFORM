@@ -194,6 +194,14 @@ func handleSaveConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	// Identity and project assignment are owned by the central Edge Registry.
+	// Local settings may update the connection and camera bindings, but must not
+	// rewrite the provisioned Edge identity.
+	current := gConfig.Load().FileConfig
+	fc.ProjectKey = current.ProjectKey
+	fc.EdgeKey = current.EdgeKey
+	fc.EdgeName = current.EdgeName
+	fc.DeviceType = current.DeviceType
 	if fc.ServerURL == "" || fc.EdgeKey == "" {
 		writeError(w, "server_url and edge_key are required", http.StatusBadRequest)
 		return
@@ -421,37 +429,8 @@ input:focus,select:focus{border-color:#1A1A1A}
     <div class="card-header"><h2>Settings</h2></div>
     <div class="card-body">
       <div class="settings-section">
-        <div class="section-title">Edge identity</div>
-        <p class="section-copy">Connect this machine to the correct project and identify it in deployment screens.</p>
-        <div class="form-grid">
-          <div class="form-group">
-            <label for="cfgName">Edge Name</label>
-            <input id="cfgName" type="text" placeholder="traffic-stop" autocomplete="off">
-            <span class="field-hint">Display name shown to operators.</span>
-          </div>
-          <div class="form-group">
-            <label for="cfgEdgeKey">Edge Key</label>
-            <input id="cfgEdgeKey" type="text" placeholder="traffic-stop-edge-01" autocomplete="off">
-            <span class="field-hint">Stable identifier for this physical Edge.</span>
-          </div>
-          <div class="form-group">
-            <label for="cfgProject">Project Key</label>
-            <input id="cfgProject" type="text" placeholder="traffic-stop" autocomplete="off">
-            <span class="field-hint">Must match the project key in the platform.</span>
-          </div>
-          <div class="form-group">
-            <label for="cfgDevice">Device Type</label>
-            <select id="cfgDevice">
-              <option value="computer_runtime">computer_runtime (Jetson / PC)</option>
-              <option value="mobile">mobile (Android / iOS)</option>
-            </select>
-          </div>
-        </div>
-      </div>
-
-      <div class="settings-section">
         <div class="section-title">Connection</div>
-        <p class="section-copy">Backend address, authentication token, and heartbeat behaviour.</p>
+        <p class="section-copy">Backend address and heartbeat behaviour for this Edge.</p>
         <div class="form-grid">
           <div class="form-group span-2">
             <label for="cfgServer">Server URL</label>
@@ -462,6 +441,7 @@ input:focus,select:focus{border-color:#1A1A1A}
             <input id="cfgInterval" type="number" min="5" max="300" placeholder="30">
           </div>
         </div>
+      </div>
 
       <!-- Camera config -->
       <div class="settings-section" style="margin-top:20px">
@@ -484,16 +464,16 @@ input:focus,select:focus{border-color:#1A1A1A}
         </div>
       </div>
 
-      <!-- API token: for an Edge that already exists on the platform. Paste the
-           token shown once when it was created; self-registration cannot adopt
-           an existing Edge. Never rendered back — only its presence is shown. -->
-      <div class="form-group" style="margin-top:20px">
-        <label for="cfgToken">API Token <span id="tokenState" class="section-hint"></span></label>
-        <div class="token-row">
-          <input id="cfgToken" type="password" autocomplete="new-password" spellcheck="false" placeholder="Paste the token shown when the Edge was created" onfocus="clearMaskedToken(this)" onblur="restoreMaskedToken(this)">
+      <div class="settings-section" style="margin-top:20px">
+        <div class="section-title">API Token</div>
+        <p class="section-copy">Device credential provisioned from the Edge Registry. Stored locally and never displayed again.</p>
+        <div class="form-group">
+          <label for="cfgToken">API Token <span id="tokenState" class="section-hint"></span></label>
+          <div class="token-row">
+            <input id="cfgToken" type="password" autocomplete="new-password" spellcheck="false" placeholder="Paste the token shown when the Edge was created" onfocus="clearMaskedToken(this)" onblur="restoreMaskedToken(this)">
+          </div>
+          <span class="field-hint">Paste a newly provisioned token here only when installing or rotating it.</span>
         </div>
-        <span class="field-hint">Saved together with Settings. Stored locally and never displayed again.</span>
-      </div>
       </div>
 
       <div class="actions">
@@ -562,11 +542,7 @@ function renderStatus(s) {
 
 function loadConfig() {
   api('GET', '/api/config', null).then(function(c) {
-    document.getElementById('cfgName').value     = c.edge_name || '';
-    document.getElementById('cfgEdgeKey').value  = c.edge_key || '';
     document.getElementById('cfgServer').value   = c.server_url || '';
-    document.getElementById('cfgProject').value  = c.project_key || '';
-    document.getElementById('cfgDevice').value   = c.device_type || 'computer_runtime';
     document.getElementById('cfgInterval').value = c.heartbeat_interval_sec || 30;
     document.getElementById('hdrEdgeKey').textContent = c.edge_key || '';
     // The token itself is never sent to the browser. Stars only communicate
@@ -1071,10 +1047,6 @@ function saveSettings() {
 function currentSettingsBody() {
   return {
     server_url:             document.getElementById('cfgServer').value.trim(),
-    project_key:            document.getElementById('cfgProject').value.trim(),
-    edge_key:               document.getElementById('cfgEdgeKey').value.trim(),
-    edge_name:              document.getElementById('cfgName').value.trim(),
-    device_type:            document.getElementById('cfgDevice').value,
     heartbeat_interval_sec: parseInt(document.getElementById('cfgInterval').value) || 30,
     web_port:               '9090',
     cameras:                cfgCameras

@@ -170,7 +170,7 @@ export const workflowApi = {
   startDeployment: (projectKey: string, id: string) =>
     request<WorkflowDeployment>(`${project(projectKey)}/workflow-deployments/${encodeURIComponent(id)}/start`, { method: 'POST' }),
   stopDeployment: (projectKey: string, id: string) =>
-    request<WorkflowDeployment>(`${project(projectKey)}/workflow-deployments/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
+    request<void>(`${project(projectKey)}/workflow-deployments/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
   removeDeployment: (projectKey: string, id: string) =>
     request<void>(`${project(projectKey)}/workflow-deployments/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   listEdges: (projectKey: string) =>

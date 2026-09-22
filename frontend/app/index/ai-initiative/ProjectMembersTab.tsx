@@ -194,7 +194,7 @@ const ProjectMembersTab: React.FC<ProjectMembersTabProps> = ({ projectKey, visib
               value={employeeId}
               onChange={(event) => setEmployeeId(event.target.value)}
               onKeyDown={(event) => { if (event.key === 'Enter') void addMember(); }}
-              helperText="The employee must already have an active S-VIP account."
+              helperText="The employee must already have an active TIANYAN account."
             />
             <TextField select fullWidth label="Role" value={role} onChange={(event) => setRole(event.target.value as ProjectRole)}>
               <MenuItem value="member">Member</MenuItem>

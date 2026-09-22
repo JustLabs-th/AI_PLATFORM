@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Alert, Box, Chip, List, ListItemButton, ListItemText, Paper, Stack, Typography } from '@mui/material';
+import { Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, List, ListItem, ListItemButton, ListItemText, Paper, Stack, Typography } from '@mui/material';
 import { workflowApi, type WorkflowDeployment, type WorkflowEdge, type WorkflowVersion } from '@/lib/workflowApi';
 import { CenteredSpinner } from '@/components/CenteredSpinner';
 import DeploymentStatusView from './DeploymentStatusView';
@@ -18,6 +18,7 @@ interface Props {
 const ACTIVE_STATUSES = new Set([
   'pending', 'deploying', 'building_runtime', 'downloading', 'installing', 'starting',
 ]);
+const TERMINAL_STATUSES = new Set(['stopped', 'failed', 'removed']);
 
 function relativeTime(iso?: string): string {
   if (!iso) return '';
@@ -44,6 +45,30 @@ export default function DeployStatusTab({ projectKey, workflowKey, visible }: Pr
   const [edges, setEdges] = useState<WorkflowEdge[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState(false);
+  const [stopTarget, setStopTarget] = useState<WorkflowDeployment | null>(null);
+  const [stoppingId, setStoppingId] = useState<string | null>(null);
+  const [stopError, setStopError] = useState('');
+
+  const confirmStop = async () => {
+    if (!stopTarget || stoppingId) return;
+
+    const target = stopTarget;
+    setStoppingId(target.id);
+    setStopError('');
+    try {
+      await workflowApi.stopDeployment(projectKey, target.id);
+      setDeployments((current) => current.map((deployment) =>
+        deployment.id === target.id
+          ? { ...deployment, status: 'stopped', updated_at: new Date().toISOString() }
+          : deployment,
+      ));
+      setStopTarget(null);
+    } catch (error) {
+      setStopError(error instanceof Error ? error.message : 'Failed to stop deployment.');
+    } finally {
+      setStoppingId(null);
+    }
+  };
 
   useEffect(() => {
     if (!visible) return;
@@ -110,33 +135,52 @@ export default function DeployStatusTab({ projectKey, workflowKey, visible }: Pr
           {deployments.map((deployment) => {
             const edge = edges.find((item) => item.id === deployment.edge_id);
             const version = versions.find((item) => item.id === deployment.workflow_version_id);
+            const canStop = !TERMINAL_STATUSES.has(deployment.status);
             return (
-              <ListItemButton
+              <ListItem
                 key={deployment.id}
-                selected={selectedId === deployment.id}
-                onClick={() => setSelectedId(deployment.id)}
+                disablePadding
+                secondaryAction={canStop ? (
+                  <Button
+                    size="small"
+                    color="error"
+                    disabled={stoppingId === deployment.id}
+                    onClick={() => {
+                      setStopError('');
+                      setStopTarget(deployment);
+                    }}
+                  >
+                    Stop
+                  </Button>
+                ) : undefined}
               >
-                <ListItemText
-                  primary={
-                    <Stack direction="row" alignItems="center" gap={1}>
-                      <Typography fontSize={13} fontWeight={700} noWrap>
-                        {edge?.name || edge?.edge_key || deployment.edge_id}
+                <ListItemButton
+                  selected={selectedId === deployment.id}
+                  onClick={() => setSelectedId(deployment.id)}
+                  sx={{ pr: canStop ? 9 : 2 }}
+                >
+                  <ListItemText
+                    primary={
+                      <Stack direction="row" alignItems="center" gap={1}>
+                        <Typography fontSize={13} fontWeight={700} noWrap>
+                          {edge?.name || edge?.edge_key || deployment.edge_id}
+                        </Typography>
+                        <Chip
+                          size="small"
+                          label={deployment.status}
+                          color={STATUS_COLOR[deployment.status] || 'default'}
+                          sx={{ height: 18, fontSize: 10 }}
+                        />
+                      </Stack>
+                    }
+                    secondary={
+                      <Typography variant="caption" color="text.secondary">
+                        {version ? `v${version.version_num}` : ''} · {relativeTime(deployment.updated_at)}
                       </Typography>
-                      <Chip
-                        size="small"
-                        label={deployment.status}
-                        color={STATUS_COLOR[deployment.status] || 'default'}
-                        sx={{ height: 18, fontSize: 10 }}
-                      />
-                    </Stack>
-                  }
-                  secondary={
-                    <Typography variant="caption" color="text.secondary">
-                      {version ? `v${version.version_num}` : ''} · {relativeTime(deployment.updated_at)}
-                    </Typography>
-                  }
-                />
-              </ListItemButton>
+                    }
+                  />
+                </ListItemButton>
+              </ListItem>
             );
           })}
         </List>
@@ -148,6 +192,27 @@ export default function DeployStatusTab({ projectKey, workflowKey, visible }: Pr
           <Alert severity="info">Select a deployment to view its status.</Alert>
         )}
       </Box>
+      <Dialog
+        open={Boolean(stopTarget)}
+        onClose={() => stoppingId === null && setStopTarget(null)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>Stop this deployment?</DialogTitle>
+        <DialogContent>
+          <Typography>
+            This will stop the Workflow on {stopTarget && (edges.find((edge) => edge.id === stopTarget.edge_id)?.name || 'the selected Edge')}.
+            Stop every active deployment on this Edge before reassigning it.
+          </Typography>
+          {stopError && <Alert severity="error" sx={{ mt: 2 }}>{stopError}</Alert>}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setStopTarget(null)} disabled={stoppingId !== null}>Keep running</Button>
+          <Button onClick={() => void confirmStop()} color="error" variant="contained" disabled={stoppingId !== null}>
+            {stoppingId === stopTarget?.id ? 'Stopping…' : 'Stop deployment'}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Stack>
   );
 }
