@@ -1,11 +1,17 @@
-FROM registry.dxfa.srt/sumitomorubber_thailand/ai-frontend:0f31240e2a1fff23fb975b8f181eca54f59826d5
+FROM node:22-bookworm-slim
 
 WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_PUBLIC_HOST_SERVER_IP=0.0.0.0
 ENV NEXT_PUBLIC_HOST_SERVER_PORT=6789
 
+COPY package.json package-lock.json ./
+COPY node_modules ./node_modules
 COPY .next ./.next
+COPY public ./public
+COPY server.ts ./server.ts
+COPY lib/workerLogRelay.ts ./lib/workerLogRelay.ts
+COPY next.config.js ./next.config.js
 
 EXPOSE 6789
 CMD ["npm", "start"]

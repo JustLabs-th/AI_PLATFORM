@@ -1,0 +1,90 @@
+name: Deploy Frontend
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # The host-side deploy script also holds a non-blocking flock. Including the
+  # revision prevents a stale runner task from blocking a corrected release.
+  group: frontend-production-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    name: Build and deploy frontend production
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build verified frontend runtime
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_AI_API_BASE_URL: https://ai.dxfa.srt/api/ai
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund
+          npm run build
+
+      - name: Prepare deployment credentials
+        shell: bash
+        env:
+          REGISTRY_BUILD_KEY: ${{ secrets.FRONTEND_REGISTRY_BUILD_SSH_KEY }}
+          FRONTEND_DEPLOY_KEY: ${{ secrets.FRONTEND_DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.FRONTEND_CD_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          install -d -m 0700 "$HOME/.ssh"
+          printf '%s\n' "$REGISTRY_BUILD_KEY" > "$HOME/.ssh/registry-build"
+          printf '%s\n' "$FRONTEND_DEPLOY_KEY" > "$HOME/.ssh/frontend-deploy"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 0600 "$HOME/.ssh/registry-build" "$HOME/.ssh/frontend-deploy" "$HOME/.ssh/known_hosts"
+
+      - name: Build and publish immutable image
+        shell: bash
+        env:
+          IMAGE: registry.dxfa.srt/sumitomorubber_thailand/ai-frontend:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          {
+            printf '%s\n' "$IMAGE"
+            tar -czf - \
+              frontend/Dockerfile.runtime \
+              frontend/Dockerfile.runtime.dockerignore \
+              frontend/package.json frontend/package-lock.json \
+              frontend/node_modules frontend/.next frontend/public \
+              frontend/server.ts frontend/lib/workerLogRelay.ts \
+              frontend/next.config.js
+          } | ssh -i "$HOME/.ssh/registry-build" \
+            -o BatchMode=yes -o IdentitiesOnly=yes \
+            worker@192.168.100.25
+
+      - name: Deploy with health check and rollback
+        shell: bash
+        env:
+          IMAGE: registry.dxfa.srt/sumitomorubber_thailand/ai-frontend:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$IMAGE" | ssh -i "$HOME/.ssh/frontend-deploy" \
+            -o BatchMode=yes -o IdentitiesOnly=yes \
+            jmadmin@192.168.100.6
+
+      - name: Verify public route
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error --output /dev/null \
+              https://ai.dxfa.srt/index/ai-initiative; then
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
