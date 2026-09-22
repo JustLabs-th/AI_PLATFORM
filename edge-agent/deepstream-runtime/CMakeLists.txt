@@ -37,7 +37,7 @@ else()
   message(STATUS "MVS SDK not found under ${MVS_ROOT} - GigE/MVS ops disabled in ai-edge-ingest-manager")
 endif()
 
-add_executable(ai-deepstream-runtime src/main.cpp)
+add_executable(ai-deepstream-runtime src/legacy/main.cpp)
 target_include_directories(ai-deepstream-runtime PRIVATE
   ${GSTREAMER_INCLUDE_DIRS}
   ${JSON_GLIB_INCLUDE_DIRS}
@@ -132,7 +132,7 @@ else()
   message(STATUS "gstreamer-rtsp-server-1.0 not found - skipping ai-rtsp-test-server")
 endif()
 
-add_library(ai_yolo_parser SHARED src/yolo_parser.cpp)
+add_library(ai_yolo_parser SHARED src/infrastructure/deepstream/yolo_parser.cpp)
 target_include_directories(ai_yolo_parser SYSTEM PRIVATE
   ${DEEPSTREAM_ROOT}/sources/includes
   /usr/local/cuda/include
