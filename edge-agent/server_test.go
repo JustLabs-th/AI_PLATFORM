@@ -44,7 +44,10 @@ func TestHandleSaveConfigPreservesRegistryIdentity(t *testing.T) {
 	if got.ProjectKey != "assigned-project" || got.EdgeKey != "registered-edge" || got.EdgeName != "Registered Edge" || got.DeviceType != "computer_runtime" {
 		t.Fatalf("registry-owned identity changed after local save: %+v", got.FileConfig)
 	}
-	if got.ServerURL != "https://new.example/api/ai" || got.HeartbeatInterval != 45 {
+	if got.ServerURL != fixedServerURL {
+		t.Fatalf("platform gateway was not locked to fixedServerURL: %+v", got.FileConfig)
+	}
+	if got.HeartbeatInterval != 45 {
 		t.Fatalf("local connection settings were not saved: %+v", got.FileConfig)
 	}
 	if got.APIToken != "existing-device-token" {
@@ -61,5 +64,8 @@ func TestHandleSaveConfigPreservesRegistryIdentity(t *testing.T) {
 	}
 	if persisted.ProjectKey != "assigned-project" || persisted.EdgeKey != "registered-edge" || persisted.EdgeName != "Registered Edge" || persisted.DeviceType != "computer_runtime" {
 		t.Fatalf("persisted registry-owned identity changed: %+v", persisted)
+	}
+	if persisted.ServerURL != fixedServerURL {
+		t.Fatalf("persisted platform gateway was not locked: %+v", persisted)
 	}
 }

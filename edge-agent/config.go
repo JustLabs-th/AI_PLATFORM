@@ -10,6 +10,11 @@ import (
 	"time"
 )
 
+// fixedServerURL is the platform gateway every Edge talks to. It is not
+// operator-configurable from the local UI — see handleSaveConfig — only an
+// explicit SERVER_URL env override at deploy time can change it.
+const fixedServerURL = "https://ai.dxfa.srt/api/ai"
+
 // FileConfig is the JSON-serialisable config stored in config.json.
 // Secrets (APIToken, RegistrationSecret) are never written to the file.
 type FileConfig struct {
@@ -87,7 +92,7 @@ func loadConfig() *Config {
 
 	// Read JSON config (may not exist on first boot)
 	fc := FileConfig{
-		ServerURL:         getEnv("SERVER_URL", "https://ai.dxfa.srt/api/ai"),
+		ServerURL:         getEnv("SERVER_URL", fixedServerURL),
 		ProjectKey:        getEnv("PROJECT_KEY", ""),
 		EdgeKey:           getEnv("EDGE_KEY", ""),
 		EdgeName:          getEnv("EDGE_NAME", ""),

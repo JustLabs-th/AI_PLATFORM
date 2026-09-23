@@ -1,6 +1,6 @@
 # TIANYAN Industrial Vision & Edge AI Platform — Plan & Status
 
-**Last updated:** 2026-09-15 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
+**Last updated:** 2026-09-23 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
 > **How to use this file**
 > - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
@@ -4320,3 +4320,67 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
   entering the pipeline, and active YOLO parsing. A real fatal recurrence/restart and the 30–60
   minute hardware soak remain required; this change provides recovery and does not claim to remove
   the original CUDA illegal-access trigger.
+
+### 2026-09-23 (edge-agent — stalled-camera watchdog + real streaming status in heartbeat)
+
+- **Root cause found on `192.168.76.97` (edge `mixing-6`):** camera `order-cam1` had been reporting
+  `state: streaming` in `/api/status` for 3 days with `last_frame_at` frozen at 2026-09-20 and
+  `last_error: "Could not open resource for reading and writing."`, despite the RTSP camera and
+  network being fully reachable (`gst-discoverer-1.0` succeeded immediately against the live URL).
+  `ai-edge-ingest-manager`'s own reconnect (`schedule_reconnect`/`stall_tick` in
+  `deepstream-runtime/src/runtime/detail/reconnect_stats_bus.ipp`) never crashes the process, so the
+  Go supervisor (`ingest_manager.go: Run()`), which only restarts on process exit, had no way to
+  notice the camera was wedged — the only existing recovery was a manual `systemctl restart
+  edge-agent`.
+- **Fix — `edge-agent/ingest_manager.go` + `main.go`:** added `RunStallWatchdog`, a goroutine ticking
+  every 30s that force-kills the native process (via canceling its stored `procCancel`, exploiting
+  `exec.CommandContext`'s kill-on-cancel) when a camera that has streamed before shows no new frame
+  for 5 minutes, with a 3-minute cooldown so a freshly-relaunched process gets real time to reconnect
+  before the next check. `Run()`'s existing restart-with-backoff loop then relaunches it — the same
+  recovery an operator did by hand, now automatic.
+- **Fix — heartbeat visibility gap:** `beat()` (`heartbeat.go`) was only ever reporting
+  `CheckCameras`'s TCP-dial reachability (`connected`/`no_signal`) to the server, which is why the
+  backend never saw anything wrong for 3 days — the RTSP port stayed open the whole time even though
+  the pipeline was dead. `camera.go`'s `overlayIngestStatus` now replaces that with the native
+  ingest process's real per-camera state (`streaming`/`stalled`/`reconnecting`/`connecting`) and its
+  `last_error`, when single-ingest v2 is running. Added `last_error` to the shared `CameraStatus`
+  contract on both `edge-agent/camera.go` and `ai-service/internal/domain/edge.go`; `ai-service`
+  already special-cased `status == "streaming"` for `LastSeenAt` and stores the camera JSON blob
+  flexibly, so no DB migration was needed and no ai-service redeploy was required for this to work
+  (the new field is `omitempty`, ai-service just won't persist `last_error` until it is redeployed).
+- **Verification:** `go build`/`go vet`/`go test ./...` clean on both `edge-agent` and `ai-service`.
+  Deployed the rebuilt `edge-agent` (SHA-256 `dcdb92117bf43de56222b02af58b00883444c2643693ea75c2962eb880c02cc5`)
+  to `192.168.76.97` only (`ai-service` left un-deployed — additive/backward-compatible, by explicit
+  choice). Restart replayed `order-cam1` cleanly (streaming, inference chain, exact-frame snapshots
+  all reattached); confirmed via `/api/status` that `cameras[].status` now reads `"streaming"` with a
+  live `last_frame_at` on the following heartbeat tick, not just `"connected"`.
+- **Also this session:** refactored `deepstream-runtime/src/ingest_manager.cpp` (~5,700 lines) into
+  16 `runtime/detail/*.ipp` responsibility files, one translation unit preserved (verified
+  byte-identical via full include-order expansion diff against the pre-refactor source); fixed a
+  real crash (`json_object_get_string_member` returning NULL for a non-string JSON field, e.g.
+  `request_id` sent as a number, crashed the whole ingest manager via an unguarded
+  `std::string(nullptr)`) with a new `json_string_member` guard used at every control-line read; both
+  verified and deployed to `192.168.98.245`. Removed the edge-agent local UI's (`:9090`) per-camera
+  "Image settings" panel (exposure/gain/frame rate/crop/flip/live preview) for GigE/MVS cameras —
+  that tuning now happens directly on the camera via the MVS GUI instead — deleting the now-dead
+  `gige_preview.go` and the `/api/gige/apply|read|preview/*` routes/handlers behind it; kept
+  `/api/gige/discover` (camera scan) since Camera setup itself is unchanged. Locked the Server URL
+  field in the same UI to the fixed platform gateway (`fixedServerURL` in `config.go`), enforced
+  both client-side (readonly input) and server-side (`handleSaveConfig` always overwrites
+  `fc.ServerURL`), matching the existing Edge-identity lock pattern.
+- **Also this session (frontend-v2 gateway routing bug, unrelated to edge-agent):** found and fixed
+  a production nginx bug on the gateway (`192.168.100.9`) where `/admin/edge-registry`,
+  `/admin/workers`, and `/admin/python-packages` (frontend-v2's own admin pages, live since the
+  2026-09-17 cutover) were being swallowed by the older, shorter `location /admin` prefix meant for
+  the separate legacy `admin_portal` service (auth-service's admin UI on `192.168.100.24:3000`),
+  which still redirects to the pre-migration domain `dx.ai-vision.srt`. Added three more-specific
+  `location` blocks (nginx picks the longest matching prefix regardless of file order) routing those
+  three paths to the `frontend` upstream instead. Backed up
+  `~/gateway/nginx/nginx.conf.bak-admin-routing-fix-<timestamp>` before editing; the fix required a
+  full `docker compose restart nginx` (not `nginx -s reload`) because of the bind-mount-inode gotcha
+  documented in the 2026-09-17 cutover entry, and the container's actual config path is
+  `/etc/nginx/conf.d/default.conf`, not `/etc/nginx/nginx.conf`. Verified all three paths now return
+  frontend-v2 HTML (`data-theme="tianyan"`) while `/admin` root still correctly goes to the legacy
+  `admin_portal`.
+- **Version bump:** `platform_version` 0.1.14→0.1.15, `edge_agent` 1.9.18→1.9.19, `ai_service`
+  0.1.1→0.1.2 (patch — `last_error` field addition, not yet deployed).

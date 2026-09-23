@@ -87,9 +87,10 @@ type HeartbeatPayload struct {
 
 type CameraStatus struct {
 	CameraKey   string     `json:"camera_key"`
-	Status      string     `json:"status"`
+	Status      string     `json:"status"` // connected | no_signal | streaming | stalled | reconnecting | connecting
 	LatencyMS   float64    `json:"latency_ms,omitempty"`
 	LastFrameAt *time.Time `json:"last_frame_at,omitempty"`
+	LastError   string     `json:"last_error,omitempty"`
 }
 
 // ModelDownloadInfo — ข้อมูลที่ส่งให้ edge เพื่อโหลด model

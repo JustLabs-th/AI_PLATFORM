@@ -19,34 +19,14 @@ type CameraConfig struct {
 }
 
 // GigEDevice is the non-secret identity returned by MVS discovery. GigE Vision
-// has no discovery credentials; image controls are stored only after the
-// operator picks a device. Discovery/read/apply run in the native
-// ai-edge-ingest-manager process (one owner of the camera handle) — see
-// IngestManager.MVSDiscover / MVSRead / MVSApply.
+// has no discovery credentials; image controls are configured directly on the
+// camera via the MVS GUI. Discovery runs in the native ai-edge-ingest-manager
+// process (one owner of the camera handle) — see IngestManager.MVSDiscover.
 type GigEDevice struct {
 	Model        string `json:"model"`
 	DeviceIP     string `json:"device_ip"`
 	SerialNumber string `json:"serial_number"`
 	NICIP        string `json:"nic_ip"`
-}
-
-// gigeApplyResult / gigeReadResult are the native runtime's replies, decoded
-// from the mvs_result NDJSON line's "data" object.
-type gigeApplyResult struct {
-	Applied  []string `json:"applied"`
-	Warnings []string `json:"warnings"`
-}
-
-type gigeReadResult struct {
-	GigECameraConfig
-	TriggerModeValue            uint64 `json:"trigger_mode_value"`
-	TriggerSourceValue          uint64 `json:"trigger_source_value"`
-	AcquisitionFrameRateEnabled bool   `json:"acquisition_frame_rate_enabled"`
-	// WidthMax/HeightMax are the sensor's full resolution, for the preview crop
-	// tool's pixel readout. Camera facts, not persisted config.
-	WidthMax  int      `json:"width_max"`
-	HeightMax int      `json:"height_max"`
-	Warnings  []string `json:"warnings"`
 }
 
 // GigECameraConfig is deliberately local to the Edge. It identifies a
@@ -117,9 +97,10 @@ func validateCameraConfigs(cameras []CameraConfig) error {
 type CameraStatus struct {
 	CameraKey   string     `json:"camera_key"`
 	RtspURL     string     `json:"-"`      // local secret/config; never sent in heartbeat
-	Status      string     `json:"status"` // connected | no_signal
+	Status      string     `json:"status"` // connected | no_signal | streaming | stalled | reconnecting
 	LatencyMS   float64    `json:"latency_ms,omitempty"`
 	LastFrameAt *time.Time `json:"last_frame_at,omitempty"`
+	LastError   string     `json:"last_error,omitempty"`
 }
 
 // CheckCameras pings each camera's host:port via TCP.
@@ -164,7 +145,46 @@ func CheckCameras(cameras []CameraConfig) []CameraStatus {
 		}(index, cam)
 	}
 	wg.Wait()
-	return out
+	return overlayIngestStatus(out)
+}
+
+// overlayIngestStatus replaces the crude TCP-reachability check above with the
+// real per-camera pipeline health from the native single-ingest v2 process,
+// when it is running. dialRTSP only proves the RTSP port accepts a
+// connection — it stayed "connected" for three days straight on a camera
+// whose actual GStreamer pipeline was wedged and delivering zero frames,
+// which is exactly the gap this closes: the backend gets streaming/stalled/
+// reconnecting instead of a TCP check that can't see past the handshake.
+func overlayIngestStatus(cameras []CameraStatus) []CameraStatus {
+	if gIngestManager == nil {
+		return cameras
+	}
+	ingestCameras, _, _ := gIngestManager.Snapshot()
+	byKey := make(map[string]IngestCameraStatus, len(ingestCameras))
+	for _, ic := range ingestCameras {
+		byKey[ic.CameraKey] = ic
+	}
+	for i := range cameras {
+		ic, ok := byKey[cameras[i].CameraKey]
+		if !ok {
+			continue
+		}
+		cameras[i].Status = ingestStateToHeartbeatStatus(ic.State)
+		cameras[i].LastError = ic.LastError
+		if ic.LastFrameAt != nil {
+			cameras[i].LastFrameAt = ic.LastFrameAt
+		}
+	}
+	return cameras
+}
+
+func ingestStateToHeartbeatStatus(state string) string {
+	switch state {
+	case "streaming", "stalled", "reconnecting", "connecting":
+		return state
+	default: // unbound|down|""
+		return "no_signal"
+	}
 }
 
 // dialRTSP attempts a TCP connection to the host:port extracted from the URL.

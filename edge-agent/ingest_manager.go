@@ -241,15 +241,12 @@ type ingestControlOp struct {
 	SDP          string               `json:"sdp,omitempty"`
 	Candidate    string               `json:"candidate,omitempty"`
 	MLine        int                  `json:"mline,omitempty"`
-	// GigE/MVS config ops (mvs_discover|mvs_read|mvs_apply). The embedded
-	// pointer flattens the camera identity + desired image controls to the top
-	// level of the op object, matching what ingest_manager.cpp's handle_mvs
-	// reads; nil for every non-MVS op.
+	// GigE/MVS discovery (mvs_discover) and start_preview's camera identity.
+	// The embedded pointer flattens the camera identity to the top level of
+	// the op object, matching what ingest_manager.cpp's handle_mvs reads;
+	// nil for every op that doesn't need it.
 	RequestID string `json:"request_id,omitempty"`
 	*GigECameraConfig
-	Reset      bool `json:"reset,omitempty"`
-	FullFrame  bool `json:"full_frame,omitempty"`
-	AutoConfig bool `json:"auto_config,omitempty"`
 	// SourceKind == "mvs" on a start_preview op tells the runtime this camera
 	// is a directly-attached GigE device, not an ingest-topology source.
 	SourceKind string `json:"source_kind,omitempty"`
@@ -564,6 +561,16 @@ type IngestManager struct {
 	controls   chan ingestControlOp
 	restarts   int
 	up         bool
+
+	// procCancel cancels the currently-running native process's context,
+	// which exec.CommandContext turns into a kill. Set at the start of each
+	// runOnce, used by the stall watchdog to force a fresh process when a
+	// camera's own in-process reconnect logic gets wedged (see forceRestart).
+	procCancel context.CancelFunc
+	// lastForcedRestart debounces the watchdog: a freshly-launched process
+	// needs real time to reconnect before its cameras look healthy again, so
+	// the watchdog must not immediately re-trigger on the same stall.
+	lastForcedRestart time.Time
 }
 
 // RegisterEventSink attaches a deployment's envelope identity and Python logic
@@ -649,11 +656,6 @@ func (m *IngestManager) StartPreviewMode(ctx context.Context, sessionID, cameraK
 	return ch, nil
 }
 
-// StartMVSPreview opens a WebRTC preview leg for a directly-attached GigE
-// camera. Unlike StartPreviewMode there is no ingest source to wait on — the
-// native side owns the camera itself — so this returns as soon as the
-// start_preview op is queued. The returned channel carries preview_offer /
-// preview_ice / preview_state lines for this session.
 func mvsCameraKey(cfg *Config, cam GigECameraConfig) string {
 	cameraKey := "mvs:" + cam.SerialNumber
 	if cfg == nil {
@@ -666,10 +668,6 @@ func mvsCameraKey(cfg *Config, cam GigECameraConfig) string {
 		}
 	}
 	return cameraKey
-}
-
-func (m *IngestManager) StartMVSPreview(ctx context.Context, sessionID string, cam GigECameraConfig) (<-chan ingestStatusLine, error) {
-	return m.StartMVSPreviewMode(ctx, sessionID, cam, "raw", "")
 }
 
 func (m *IngestManager) StartMVSPreviewMode(ctx context.Context, sessionID string, cam GigECameraConfig, mode, deploymentID string) (<-chan ingestStatusLine, error) {
@@ -866,54 +864,6 @@ func (m *IngestManager) MVSDiscover(ctx context.Context) ([]GigEDevice, error) {
 	return out.Devices, nil
 }
 
-func (m *IngestManager) MVSRead(ctx context.Context, cam GigECameraConfig) (gigeReadResult, error) {
-	var res gigeReadResult
-	data, err := m.mvsCall(ctx, ingestControlOp{Op: "mvs_read", GigECameraConfig: &cam})
-	if err != nil {
-		return res, err
-	}
-	if err := json.Unmarshal(data, &res); err != nil {
-		return res, fmt.Errorf("decode MVS read result: %w", err)
-	}
-	return res, nil
-}
-
-func (m *IngestManager) MVSApply(ctx context.Context, cam GigECameraConfig, reset, fullFrame bool) (gigeApplyResult, error) {
-	var res gigeApplyResult
-	data, err := m.mvsCall(ctx, ingestControlOp{Op: "mvs_apply", GigECameraConfig: &cam, Reset: reset, FullFrame: fullFrame})
-	if err != nil {
-		return res, err
-	}
-	if err := json.Unmarshal(data, &res); err != nil {
-		return res, fmt.Errorf("decode MVS apply result: %w", err)
-	}
-	return res, nil
-}
-
-func (m *IngestManager) MVSLiveApply(ctx context.Context, cam GigECameraConfig, autoConfig bool) (gigeApplyResult, error) {
-	var res gigeApplyResult
-	data, err := m.mvsCall(ctx, ingestControlOp{Op: "mvs_live_apply", GigECameraConfig: &cam, AutoConfig: autoConfig})
-	if err != nil {
-		return res, err
-	}
-	if err := json.Unmarshal(data, &res); err != nil {
-		return res, fmt.Errorf("decode MVS live apply result: %w", err)
-	}
-	return res, nil
-}
-
-func (m *IngestManager) MVSLiveRead(ctx context.Context, cam GigECameraConfig) (gigeReadResult, error) {
-	var res gigeReadResult
-	data, err := m.mvsCall(ctx, ingestControlOp{Op: "mvs_live_read", GigECameraConfig: &cam})
-	if err != nil {
-		return res, err
-	}
-	if err := json.Unmarshal(data, &res); err != nil {
-		return res, fmt.Errorf("decode MVS live read result: %w", err)
-	}
-	return res, nil
-}
-
 func (m *IngestManager) ExpectedBranchToken(deploymentID string) (string, error) {
 	cfg := m.loadConfig()
 	topology, _, err := m.snapshot()
@@ -1052,6 +1002,79 @@ func (m *IngestManager) Run(ctx context.Context) {
 	}
 }
 
+// stallWatchdogInterval is how often RunStallWatchdog checks camera health.
+const stallWatchdogInterval = 30 * time.Second
+
+// stallWatchdogThreshold is how long a camera that has streamed before may go
+// without a new frame before the watchdog forces a fresh native process.
+// It is well beyond the native side's own reconnect ceiling (backoff caps at
+// 60s there) so this never fights a reconnect already in progress — it only
+// fires once that in-process recovery has demonstrably not worked.
+const stallWatchdogThreshold = 5 * time.Minute
+
+// stallWatchdogCooldown debounces repeated restarts: a freshly-launched
+// native process needs real time to reconnect every camera before the
+// watchdog's next tick would otherwise see the same stale LastFrameAt and
+// force another restart before the new process even had a chance.
+const stallWatchdogCooldown = 3 * time.Minute
+
+// RunStallWatchdog is a safety net Run() cannot provide on its own: Run only
+// notices the native process exiting, but a camera can go silently stuck
+// (state stops advancing, no more frames) while the process itself stays
+// alive — e.g. schedule_reconnect's own retry_timeout_id guard becomes a
+// permanent no-op if a reconnect attempt is ever left scheduled without
+// firing. That leaves state_tick's own stall detection blind (it only checks
+// sources currently in SourceState::Streaming), so the camera can sit dead
+// for days with nothing to make it retry. Forcing the whole native process to
+// restart is the same recovery an operator has always had to do by hand
+// (`systemctl restart edge-agent`) — this makes it automatic.
+func (m *IngestManager) RunStallWatchdog(ctx context.Context) {
+	ticker := time.NewTicker(stallWatchdogInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			m.checkStalledCameras()
+		}
+	}
+}
+
+func (m *IngestManager) checkStalledCameras() {
+	m.mu.Lock()
+	if time.Since(m.lastForcedRestart) < stallWatchdogCooldown {
+		m.mu.Unlock()
+		return
+	}
+	cancel := m.procCancel
+	var stalled []string
+	now := time.Now()
+	for key, status := range m.statuses {
+		// Only cameras that have actually streamed before qualify: a camera
+		// still connecting for the first time, or genuinely unbound from any
+		// Workflow, must never trigger this — there is nothing wedged, it
+		// simply has never had a frame to report yet.
+		if status.LastFrameAt == nil {
+			continue
+		}
+		if now.Sub(*status.LastFrameAt) >= stallWatchdogThreshold {
+			stalled = append(stalled, fmt.Sprintf("%s (no frame for %s, state=%s, last_error=%q)",
+				key, now.Sub(*status.LastFrameAt).Round(time.Second), status.State, status.LastError))
+		}
+	}
+	if len(stalled) > 0 {
+		m.lastForcedRestart = now
+	}
+	m.mu.Unlock()
+
+	if len(stalled) == 0 || cancel == nil {
+		return
+	}
+	log.Printf("[ingest] stall watchdog: forcing native process restart — %s", strings.Join(stalled, "; "))
+	cancel()
+}
+
 func (m *IngestManager) runOnce(ctx context.Context) error {
 	procCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -1064,7 +1087,13 @@ func (m *IngestManager) runOnce(ctx context.Context) error {
 
 	m.mu.Lock()
 	m.up = true
+	m.procCancel = cancel
 	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.procCancel = nil
+		m.mu.Unlock()
+	}()
 
 	readerDone := make(chan struct{})
 	go func() {

@@ -92,6 +92,7 @@ func main() {
 
 	if gIngestManager != nil {
 		go gIngestManager.Run(ctx)
+		go gIngestManager.RunStallWatchdog(ctx)
 	}
 	go StartWebServer(cfg.WebPort)
 	go RunEventDispatcher(client)
