@@ -8,7 +8,9 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-X main.appVersion=${APP_VERSION
 RUN CGO_ENABLED=0 GOOS=linux go build -o migrate ./cmd/migrate
 
 FROM alpine:3.21
-RUN apk add --no-cache ffmpeg
+# python3 runs the sandboxed dry-run of generated Workflow logic
+# (internal/usecase/quicksetup/dryrun.go); it never runs user workloads.
+RUN apk add --no-cache ffmpeg python3
 WORKDIR /app
 COPY --from=builder /app/ai-service .
 COPY --from=builder /app/migrate .

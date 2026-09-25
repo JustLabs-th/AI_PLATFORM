@@ -29,7 +29,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
@@ -842,9 +841,11 @@ type GenerateQuickSetupCodeInput struct {
 	ProjectKey  string `path:"project_key"`
 	WorkflowKey string `path:"workflow_key"`
 	Body        struct {
+		// Ignored: zones come from the saved draft's Camera nodes. Still
+		// accepted so the legacy frontend, which sends it, keeps working.
 		Zones []struct {
 			Name string `json:"name"`
-		} `json:"zones"`
+		} `json:"zones,omitempty"`
 		ExtraLogic string `json:"extra_logic"`
 	}
 }
@@ -861,25 +862,21 @@ type GenerateQuickSetupCodeData struct {
 	Warnings    []string `json:"warnings"`
 }
 
-func (h *WorkflowHandler) generateQuickSetupCode(ctx context.Context, input *GenerateQuickSetupCodeInput) (*GenerateQuickSetupCodeOutput, error) {
-	_, caller, err := h.callerFromCtx(ctx)
-	if err != nil {
-		return nil, err
+// logicPackageContext lists the packages generated logic may import (installed
+// in this draft) and may only recommend (allowed in the registry with files).
+func (h *WorkflowHandler) logicPackageContext(ctx context.Context, draftJSON []byte) (quicksetupuc.PackageContext, error) {
+	installed := parseDraftPackages(draftJSON)
+	packageContext := quicksetupuc.PackageContext{
+		Installed: make([]quicksetupuc.LogicPackage, 0, len(installed)),
+		Available: []quicksetupuc.LogicPackage{},
 	}
-	_, workflow, err := h.resolveWorkflow(ctx, input.ProjectKey, input.WorkflowKey, caller)
-	if err != nil {
-		return nil, err
-	}
-
-	installed := parseDraftPackages(workflow.DraftJSON)
-	packageContext := quicksetupuc.PackageContext{Installed: make([]quicksetupuc.LogicPackage, 0, len(installed))}
 	for _, pkg := range installed {
 		packageContext.Installed = append(packageContext.Installed, quicksetupuc.LogicPackage{Name: pkg.Name, Version: pkg.Version})
 	}
 	registryPackages, listErr := h.packageUC.ListPackages(ctx)
 	packageFiles, filesErr := h.packageUC.ListPackagesWithFiles(ctx)
 	if listErr != nil || filesErr != nil {
-		return nil, huma.Error500InternalServerError("failed to load Python Package Registry capabilities")
+		return quicksetupuc.PackageContext{}, huma.Error500InternalServerError("failed to load Python Package Registry capabilities")
 	}
 	withFiles := make(map[string]bool, len(packageFiles))
 	for _, name := range packageFiles {
@@ -892,8 +889,60 @@ func (h *WorkflowHandler) generateQuickSetupCode(ctx context.Context, input *Gen
 			})
 		}
 	}
+	return packageContext, nil
+}
 
-	generated, err := h.quicksetupUC.GenerateLogicCode(ctx, workflow.DraftJSON, packageContext, input.Body.ExtraLogic)
+type GetLogicContextInput struct {
+	ProjectKey  string `path:"project_key"`
+	WorkflowKey string `path:"workflow_key"`
+}
+
+type GetLogicContextOutput struct {
+	Body struct {
+		Data quicksetupuc.LogicDescription `json:"data"`
+	}
+}
+
+// getLogicContext returns what logic generation will rely on for the saved
+// draft, so the editor can show it (and flag what is missing) before
+// generating, and the AI-coding-guide prompt matches the server's contract.
+func (h *WorkflowHandler) getLogicContext(ctx context.Context, input *GetLogicContextInput) (*GetLogicContextOutput, error) {
+	_, caller, err := h.callerFromCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	project, workflow, err := h.resolveWorkflow(ctx, input.ProjectKey, input.WorkflowKey, caller)
+	if err != nil {
+		return nil, err
+	}
+	packageContext, err := h.logicPackageContext(ctx, workflow.DraftJSON)
+	if err != nil {
+		return nil, err
+	}
+	description, err := h.quicksetupUC.DescribeLogic(ctx, project.ID, workflow.DraftJSON, packageContext)
+	if err != nil {
+		return nil, huma.Error422UnprocessableEntity("workflow draft is not a valid definition")
+	}
+	out := &GetLogicContextOutput{}
+	out.Body.Data = description
+	return out, nil
+}
+
+func (h *WorkflowHandler) generateQuickSetupCode(ctx context.Context, input *GenerateQuickSetupCodeInput) (*GenerateQuickSetupCodeOutput, error) {
+	_, caller, err := h.callerFromCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	project, workflow, err := h.resolveWorkflow(ctx, input.ProjectKey, input.WorkflowKey, caller)
+	if err != nil {
+		return nil, err
+	}
+	packageContext, err := h.logicPackageContext(ctx, workflow.DraftJSON)
+	if err != nil {
+		return nil, err
+	}
+
+	generated, err := h.quicksetupUC.GenerateLogicCode(ctx, project.ID, workflow.DraftJSON, packageContext, input.Body.ExtraLogic)
 	if err != nil {
 		if errors.Is(err, quicksetupuc.ErrNotConfigured) {
 			return nil, huma.Error503ServiceUnavailable("logic code generation is not configured")
@@ -1231,6 +1280,15 @@ func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.
 		Tags:        []string{"Workflows"},
 		Middlewares: huma.Middlewares{requireAuth},
 	}, h.generateQuickSetupCode)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "get-workflow-logic-context",
+		Method:      http.MethodGet,
+		Path:        "/v1/projects/{project_key}/workflows/{workflow_key}/logic-context",
+		Summary:     "Describe what main(event) logic generation relies on for the saved draft",
+		Tags:        []string{"Workflows"},
+		Middlewares: huma.Middlewares{requireAuth},
+	}, h.getLogicContext)
 
 	// ── Versions ─────────────────────────────────────────────────────────────
 	huma.Register(api, huma.Operation{
@@ -2153,45 +2211,26 @@ func (h *WorkflowHandler) edgeGetDeploymentModel(w http.ResponseWriter, r *http.
 		return
 	}
 
-	var mv *domain.ModelVersion
-	if modelKey == "" {
-		versions, err := h.modelUC.ListModelVersions(r.Context(), dep.ProjectID)
-		if err != nil || len(versions) == 0 {
-			jsonError(w, "no trained model versions in this project", http.StatusNotFound)
-			return
-		}
-		for i := range versions {
-			artifactTask := versions[i].TaskType
-			if artifactTask == "" {
-				artifactTask = "detect"
-			}
-			if artifactTask == nodeTask {
-				mv = &versions[i]
-				break
-			}
-		}
-		if mv == nil {
-			jsonError(w, "no model version matches node task "+nodeTask, http.StatusNotFound)
-			return
-		}
-	} else if _, uuidErr := uuid.Parse(modelKey); uuidErr != nil {
-		// Not a project model reference at all — an author-typed fixed
-		// value like an Ultralytics built-in name ("yolov8n.pt"). Nothing
-		// for this service to resolve or download; 404 tells the caller
-		// (edge-agent) to leave the node's config untouched so
-		// tools.py's own built-in-name fallback can use it as-is.
+	mv, err := h.modelUC.ResolveWorkflowModel(r.Context(), dep.ProjectID, nodeTask, modelKey)
+	switch {
+	case errors.Is(err, modeluc.ErrBuiltinModelKey):
+		// An author-typed fixed value like an Ultralytics built-in name
+		// ("yolov8n.pt"). 404 tells edge-agent to leave the node's config
+		// untouched so tools.py's own built-in-name fallback can use it as-is.
 		jsonError(w, "model_key is not a project model reference", http.StatusNotFound)
 		return
-	} else {
-		m, err := h.modelUC.GetModelVersion(r.Context(), modelKey)
-		if err != nil || m == nil || m.ProjectID != dep.ProjectID {
-			// Same 404 whether the model doesn't exist or belongs to
-			// another project — never confirm existence of a UUID the
-			// caller isn't authorized to see.
-			jsonError(w, "model not available", http.StatusNotFound)
-			return
-		}
-		mv = m
+	case errors.Is(err, modeluc.ErrNoCompatibleModel):
+		jsonError(w, "no model version matches node task "+nodeTask, http.StatusNotFound)
+		return
+	case err != nil && modelKey == "":
+		jsonError(w, "no trained model versions in this project", http.StatusNotFound)
+		return
+	case err != nil:
+		// Same 404 whether the model doesn't exist or belongs to another
+		// project — never confirm existence of a UUID the caller isn't
+		// authorized to see.
+		jsonError(w, "model not available", http.StatusNotFound)
+		return
 	}
 	if mv.StorageKey == nil {
 		jsonError(w, "model not available", http.StatusNotFound)
@@ -3209,7 +3248,6 @@ func (h *WorkflowHandler) validateDeploymentModels(ctx context.Context, projectI
 	if err := json.Unmarshal(definition, &graph); err != nil {
 		return errors.New("workflow definition is invalid")
 	}
-	var projectModels []domain.ModelVersion
 	for _, node := range graph.Nodes {
 		if graphNodeType(node.Type, node.Data.ToolType) != "model" {
 			continue
@@ -3219,44 +3257,23 @@ func (h *WorkflowHandler) validateDeploymentModels(ctx context.Context, projectI
 			task = "detect"
 		}
 		modelKey, _ := node.Data.Config["model_key"].(string)
-		if modelKey != "" {
-			if _, err := uuid.Parse(modelKey); err != nil {
-				// Built-in model names are resolved by the Edge runtime.
-				continue
-			}
-			modelVersion, err := h.modelUC.GetModelVersion(ctx, modelKey)
-			if err != nil || modelVersion == nil || modelVersion.ProjectID != projectID {
-				return fmt.Errorf("model node %q references an unavailable project model", node.Data.ToolKey)
-			}
-			if err := validateModelOutputMetadata(task, modelVersion.OutputMetadata, false); err != nil {
-				return fmt.Errorf("model node %q: %w", node.Data.ToolKey, err)
-			}
+		modelVersion, err := h.modelUC.ResolveWorkflowModel(ctx, projectID, task, modelKey)
+		switch {
+		case errors.Is(err, modeluc.ErrBuiltinModelKey):
+			// Built-in model names are resolved by the Edge runtime.
 			continue
+		case errors.Is(err, modeluc.ErrNoProjectModels), errors.Is(err, modeluc.ErrNoCompatibleModel):
+			return fmt.Errorf("model node %q has no compatible project model", node.Data.ToolKey)
+		case err != nil && modelKey == "":
+			return errors.New("failed to resolve project models")
+		case err != nil:
+			return fmt.Errorf("model node %q references an unavailable project model", node.Data.ToolKey)
 		}
-		if projectModels == nil {
-			models, err := h.modelUC.ListModelVersions(ctx, projectID)
-			if err != nil {
-				return errors.New("failed to resolve project models")
-			}
-			projectModels = models
-		}
-		found := false
-		for i := range projectModels {
-			modelTask := projectModels[i].TaskType
-			if modelTask == "" {
-				modelTask = "detect"
-			}
-			if modelTask != task {
-				continue
-			}
-			found = true
-			if err := validateModelOutputMetadata(task, projectModels[i].OutputMetadata, false); err != nil {
+		if err := validateModelOutputMetadata(task, modelVersion.OutputMetadata, false); err != nil {
+			if modelKey == "" {
 				return fmt.Errorf("model node %q: latest model metadata is invalid: %w", node.Data.ToolKey, err)
 			}
-			break
-		}
-		if !found {
-			return fmt.Errorf("model node %q has no compatible project model", node.Data.ToolKey)
+			return fmt.Errorf("model node %q: %w", node.Data.ToolKey, err)
 		}
 	}
 	return nil

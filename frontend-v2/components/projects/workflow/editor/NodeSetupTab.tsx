@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Plus, Save, Trash2 } from "lucide-react";
 import { GenericConfig } from "./GenericConfig";
 import { CameraConfig } from "./CameraConfig";
 import { EventConfig } from "./EventConfig";
@@ -18,6 +18,29 @@ interface NodeSetupTabProps {
   onAddNode: (tool: ToolManifest) => void;
   onUpdateConfig: (nodeId: string, config: Record<string, unknown>) => void;
   onRemoveNode: (nodeId: string) => void;
+  /** Nodes whose config differs from the saved draft. */
+  unsavedNodeIds: Set<string>;
+  /** Backend validation messages for the saved draft, per node id. */
+  nodeErrors: Record<string, string[]>;
+  /** Whether nodeErrors reflects a completed validation of the saved draft. */
+  validated: boolean;
+  savingNodeId: string | null;
+  onSaveNode: (nodeId: string) => Promise<boolean>;
+}
+
+type NodeStatus = "unsaved" | "invalid" | "ok" | "unknown";
+
+function NodeStatusIcon({ status, errors }: { status: NodeStatus; errors: string[] }) {
+  switch (status) {
+    case "unsaved":
+      return <span className="h-2 w-2 shrink-0 rounded-full bg-warning" title="Unsaved changes" />;
+    case "invalid":
+      return <AlertCircle size={13} className="shrink-0 text-error" aria-label={errors.join("; ")} />;
+    case "ok":
+      return <CheckCircle2 size={13} className="shrink-0 text-success" aria-label="Saved and valid" />;
+    default:
+      return null;
+  }
 }
 
 export function NodeSetupTab({
@@ -28,6 +51,11 @@ export function NodeSetupTab({
   onAddNode,
   onUpdateConfig,
   onRemoveNode,
+  unsavedNodeIds,
+  nodeErrors,
+  validated,
+  savingNodeId,
+  onSaveNode,
 }: NodeSetupTabProps) {
   const toolNodes = nodes.filter((n) => n.data.kind === "tool");
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -73,9 +101,17 @@ export function NodeSetupTab({
           {toolNodes.map((node) => {
             const open = expandedId === node.id;
             const config = (node.data.config as Record<string, unknown>) ?? {};
-            const touched = Object.keys(config).length > 0;
-            const complete = node.data.configComplete !== false;
             const tool = tools.find((t) => t.type === node.data.toolType);
+            const unsaved = unsavedNodeIds.has(node.id);
+            const errors = nodeErrors[node.id] ?? [];
+            const status: NodeStatus = unsaved
+              ? "unsaved"
+              : errors.length > 0
+                ? "invalid"
+                : validated
+                  ? "ok"
+                  : "unknown";
+            const savingThis = savingNodeId === node.id;
             return (
               <li key={node.id} className="rounded-box border border-base-300 bg-base-100">
                 <div
@@ -84,7 +120,7 @@ export function NodeSetupTab({
                 >
                   {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                   <span className="text-base-content/60">{toolIcon(node.data.toolType)}</span>
-                  {touched && complete && <CheckCircle2 size={13} className="text-success" />}
+                  <NodeStatusIcon status={status} errors={errors} />
                   <span className="min-w-0 flex-1 truncate text-sm font-medium">
                     {String(node.data.label)}
                   </span>
@@ -136,6 +172,36 @@ export function NodeSetupTab({
                         registry request in the header error.
                       </p>
                     )}
+                    {!unsaved && errors.length > 0 && (
+                      <div role="alert" className="alert alert-error mt-3 items-start py-2 text-xs">
+                        <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                        <ul className="flex flex-col gap-0.5">
+                          {errors.map((message) => (
+                            <li key={message}>{message}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    <div className="mt-3 flex items-center justify-end gap-2 border-t border-base-300 pt-3">
+                      <span className="text-xs text-base-content/50">
+                        {unsaved
+                          ? "Unsaved changes in this node."
+                          : errors.length > 0
+                            ? "Saved, but it will not pass Deploy yet."
+                            : validated
+                              ? "Saved and valid."
+                              : "Saved."}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void onSaveNode(node.id)}
+                        disabled={!unsaved || savingNodeId !== null}
+                        className="btn btn-primary btn-sm"
+                      >
+                        {savingThis ? <span className="loading loading-spinner loading-xs" /> : <Save size={14} />}
+                        Save node
+                      </button>
+                    </div>
                   </div>
                 )}
               </li>

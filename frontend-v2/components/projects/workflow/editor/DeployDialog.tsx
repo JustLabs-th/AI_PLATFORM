@@ -23,7 +23,8 @@ interface DeployDialogProps {
   codeSource: string;
   dirty: boolean;
   serialize: () => unknown;
-  onSaveDraft: () => Promise<void>;
+  /** Saves the draft; resolves false when saving failed. */
+  onSaveDraft: () => Promise<boolean>;
   onPublished: (updatedAt: string) => void;
 }
 
@@ -107,7 +108,10 @@ export function DeployDialog({
         return;
       }
 
-      if (dirty) await onSaveDraft();
+      if (dirty && !(await onSaveDraft())) {
+        setError("Could not save the draft, so nothing was published. Fix the save error and try again.");
+        return;
+      }
 
       let versionList = await listWorkflowVersions(projectKey, workflowKey);
       const latestPublished = [...versionList].sort((a, b) => b.version_num - a.version_num)[0];

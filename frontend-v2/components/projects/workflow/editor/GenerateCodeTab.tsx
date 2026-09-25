@@ -2,10 +2,11 @@
 
 import { useState } from "react";
 import Editor from "@monaco-editor/react";
-import { Copy, HelpCircle, Sparkles } from "lucide-react";
+import { Copy, HelpCircle, Save, Sparkles } from "lucide-react";
 import { generateQuickSetupCode } from "@/lib/workflowApi";
 import { useTheme } from "@/hooks/useTheme";
-import type { FlowData, FlowNode } from "@/lib/workflowEditor/types";
+import { useLogicContext } from "@/hooks/useLogicContext";
+import { LogicContextPanel } from "@/components/projects/workflow/editor/LogicContextPanel";
 
 const MAIN_TEMPLATE = `"""Business logic for metadata produced by DeepStream.
 
@@ -14,9 +15,7 @@ Do not decode video or run the model here; DeepStream already did that work.
 """
 
 def main(event):
-    if event.class_name != "motortruck":
-        return None
-    if event.transition != "entered":
+    if event.get("transition") != "entered":
         return None
 
     return EventLog(
@@ -33,63 +32,62 @@ def main(event):
 interface GenerateCodeTabProps {
   projectKey: string;
   workflowKey: string;
-  nodes: FlowNode<FlowData>[];
   code: string;
   onCodeChange: (code: string) => void;
   extraLogic: string;
   onExtraLogicChange: (text: string) => void;
+  dirty: boolean;
+  saving: boolean;
+  /** Saves the draft; resolves false when saving failed. */
+  onSave: () => Promise<boolean>;
 }
 
 export function GenerateCodeTab({
   projectKey,
   workflowKey,
-  nodes,
   code,
   onCodeChange,
   extraLogic,
   onExtraLogicChange,
+  dirty,
+  saving,
+  onSave,
 }: GenerateCodeTabProps) {
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
   const [genNote, setGenNote] = useState<string | null>(null);
+  const [genWarnings, setGenWarnings] = useState<string[]>([]);
   const [guideOpen, setGuideOpen] = useState(false);
   const { mode } = useTheme();
+  const logic = useLogicContext(projectKey, workflowKey);
 
-  const modelKeys = nodes
-    .filter((n) => n.data.toolType === "model")
-    .map((n) => String(n.data.nodeKey || n.data.tool_key || n.id));
+  const guidePrompt = logic.description
+    ? `${logic.description.guide_prompt}\n## Requirement\n${extraLogic || "Describe what should produce an Event."}`
+    : "";
 
-  const aiPrompt = `Write production-safe Python business logic for an Edge Vision workflow.
+  const saveDraft = async () => {
+    const saved = await onSave();
+    if (saved) void logic.refresh();
+    return saved;
+  };
 
-RUNTIME CONTRACT
-- DeepStream already performs camera decode, TensorRT inference, tracking and zone detection.
-- Implement exactly: def main(event):
-- event is EventMetadata with typed attribute access; never open a camera or run a model.
-- Return None to ignore an event.
-- Return EventLog(payload={...}, evidence=Evidence(...)) to record one Event with optional evidence.
-- No infinite loops, threads, subprocesses, network servers, eval or exec. Keep state bounded.
-- The source must be a complete Python file with no Markdown fences.
-
-EVENT FIELDS
-event.camera_key: str, event.track_id: int, event.class_id: int, event.class_name: str,
-event.confidence: float, event.bbox: list[float], event.zone_id: str, event.zone_name: str,
-event.inside: bool, event.transition: str, event.occurred_at: str
-
-CORRELATED MODEL RESULTS
-${modelKeys.length ? modelKeys.map((k) => `event.models["${k}"].objects: list of { track_id, class_id, class_name, confidence, bbox }`).join("\n") : "No Model nodes are configured."}
-
-USER REQUIREMENT
-${extraLogic || "Describe what should produce an Event."}`;
-
+  // The generator reads the saved draft's Node Setup, so unsaved changes are
+  // saved first — otherwise it would write code for the previous setup.
   const generate = async () => {
     if (!extraLogic.trim() || generating) return;
     setGenerating(true);
     setGenError(null);
     setGenNote(null);
+    setGenWarnings([]);
     try {
+      if (dirty && !(await saveDraft())) {
+        setGenError("Could not save the draft, so nothing was generated. Fix the save error and try again.");
+        return;
+      }
       const res = await generateQuickSetupCode(projectKey, workflowKey, { extraLogic });
       if (res.code) onCodeChange(res.code);
-      setGenNote(res.explanation || (res.warnings?.length ? res.warnings.join(" · ") : "Generated."));
+      setGenNote(res.explanation || "Generated.");
+      setGenWarnings(res.warnings ?? []);
     } catch (err) {
       setGenError(err instanceof Error ? err.message : "Code generation failed.");
     } finally {
@@ -99,13 +97,40 @@ ${extraLogic || "Describe what should produce an Event."}`;
 
   return (
     <div className="flex w-full max-w-6xl flex-col gap-4">
-      <div>
-        <p className="text-sm font-semibold">Python business logic</p>
-        <p className="text-xs text-base-content/55">
-          One Python file receives metadata from DeepStream. Frames and model inference stay in the
-          native pipeline. It&apos;s saved and published with this workflow.
-        </p>
+      <div className="flex flex-wrap items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-semibold">Python business logic</p>
+          <p className="text-xs text-base-content/55">
+            One Python file receives metadata from DeepStream. Frames and model inference stay in the
+            native pipeline. It&apos;s saved and published with this workflow.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void saveDraft()}
+          disabled={!dirty || saving}
+          className="btn btn-outline btn-sm"
+        >
+          {saving ? <span className="loading loading-spinner loading-xs" /> : <Save size={14} />}
+          {dirty ? "Save draft" : "Saved"}
+        </button>
       </div>
+
+      {dirty && (
+        <div role="alert" className="alert alert-warning py-2 text-xs">
+          <span>
+            Unsaved changes. The generator reads the saved Node Setup, so Generate logic saves the draft
+            first.
+          </span>
+        </div>
+      )}
+
+      <LogicContextPanel
+        context={logic.description?.context ?? null}
+        loading={logic.loading}
+        error={logic.error}
+        onRefresh={() => void logic.refresh()}
+      />
 
       <div className="rounded-box border border-base-300 bg-base-100 p-3">
         <label className="flex flex-col gap-1">
@@ -115,47 +140,46 @@ ${extraLogic || "Describe what should produce an Event."}`;
             maxLength={2000}
             value={extraLogic}
             onChange={(e) => onExtraLogicChange(e.target.value)}
-            placeholder="e.g. Record an NG Event when a chemical spill is detected inside the configured ROI, with snapshot + object crop evidence."
+            placeholder="e.g. Read the size mark text left to right and record an Event when it has at least 6 characters."
             className="textarea w-full text-sm"
           />
           <span className="text-[0.7rem] text-base-content/40">
-            {extraLogic.length}/2000 · the generator only uses this workflow&apos;s existing metadata.
+            {extraLogic.length}/2000 · the generator only uses this workflow&apos;s saved Node Setup.
           </span>
         </label>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => void generate()}
-            disabled={generating || !extraLogic.trim()}
+            disabled={generating || saving || !extraLogic.trim()}
             className="btn btn-primary btn-sm"
           >
             {generating ? <span className="loading loading-spinner loading-xs" /> : <Sparkles size={14} />}
             Generate logic
           </button>
-          <button
-            type="button"
-            onClick={() => onCodeChange(MAIN_TEMPLATE)}
-            className="btn btn-ghost btn-sm"
-          >
+          <button type="button" onClick={() => onCodeChange(MAIN_TEMPLATE)} className="btn btn-ghost btn-sm">
             Insert template
           </button>
-          <button
-            type="button"
-            onClick={() => setGuideOpen(true)}
-            className="btn btn-ghost btn-sm"
-          >
+          <button type="button" onClick={() => setGuideOpen(true)} className="btn btn-ghost btn-sm">
             <HelpCircle size={14} /> AI coding guide
           </button>
         </div>
         {genError && (
           <div role="alert" className="alert alert-error mt-2 py-2 text-sm">
-            <span>{genError}</span>
+            <span className="break-words">{genError}</span>
           </div>
         )}
         {genNote && (
           <div role="alert" className="alert alert-success mt-2 py-2 text-sm">
             <span>{genNote}</span>
           </div>
+        )}
+        {genWarnings.length > 0 && (
+          <ul className="mt-2 flex list-disc flex-col gap-0.5 pl-5 text-xs text-base-content/70">
+            {genWarnings.map((warning) => (
+              <li key={warning}>{warning}</li>
+            ))}
+          </ul>
         )}
       </div>
 
@@ -203,16 +227,23 @@ ${extraLogic || "Describe what should produce an Event."}`;
         <div className="modal-box max-w-2xl">
           <h3 className="text-base font-semibold">Generate compatible Python with any AI</h3>
           <p className="mt-1 text-sm text-base-content/60">
-            Paste this prompt into GPT / Claude / Gemini, then paste the returned Python into
-            main.py. The server validator rejects unsupported imports and a wrong `main` signature.
+            Paste this prompt into GPT / Claude / Gemini, then paste the returned Python into main.py. It
+            carries this workflow&apos;s saved Node Setup — the same contract the built-in generator uses.
           </p>
-          <pre className="mt-3 max-h-96 overflow-auto rounded-field bg-base-200/60 p-3 font-mono text-[0.7rem] whitespace-pre-wrap">
-            {aiPrompt}
-          </pre>
+          {guidePrompt ? (
+            <pre className="mt-3 max-h-96 overflow-auto rounded-field bg-base-200/60 p-3 font-mono text-[0.7rem] whitespace-pre-wrap">
+              {guidePrompt}
+            </pre>
+          ) : (
+            <p className="mt-3 text-sm text-base-content/60">
+              {logic.error ?? "Loading the workflow's Node Setup…"}
+            </p>
+          )}
           <div className="modal-action">
             <button
               type="button"
-              onClick={() => void navigator.clipboard?.writeText(aiPrompt)}
+              onClick={() => void navigator.clipboard?.writeText(guidePrompt)}
+              disabled={!guidePrompt}
               className="btn btn-primary btn-sm"
             >
               <Copy size={14} /> Copy prompt

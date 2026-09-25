@@ -1,8 +1,10 @@
 "use client";
 
-import { Camera, Eraser, Plus, RefreshCw, Trash2, Undo2 } from "lucide-react";
-import type { CameraLivePreviewState } from "@/hooks/useCameraLivePreview";
+import { Camera, Eraser, Plus, RefreshCw, Square, Trash2, Undo2, Video } from "lucide-react";
+import type { useCameraFrame } from "@/hooks/useCameraFrame";
 import { randomId } from "@/lib/uuid";
+
+type CameraFrame = ReturnType<typeof useCameraFrame>;
 
 export interface CameraZone {
   id: string;
@@ -30,33 +32,30 @@ const round3 = (n: number) => Math.round(Math.max(0, Math.min(1, n)) * 1000) / 1
 
 interface ZoneEditorProps {
   cameraLabel: string;
-  mediaStream: MediaStream | null;
-  previewState: CameraLivePreviewState;
-  previewError: string;
+  frame: CameraFrame;
   hasLiveCamera: boolean;
   directRtsp: boolean;
-  onRetry: () => void;
   zones: CameraZone[];
   onChange: (zones: CameraZone[]) => void;
 }
 
 /**
- * Multi-zone ROI editor — one interactive canvas per zone, drawn over the
- * camera's live WebRTC frame (falls back to a dot grid when no frame).
- * Matches `frontend`'s CameraToolProperties: per-zone dwell + trigger mode,
- * default box polygon, numbered vertices, normalized 0–1 points.
+ * Multi-zone ROI editor — one interactive canvas per zone, drawn over a still
+ * frame of the camera (a short-lived live view on demand; a dot grid when
+ * there is no frame). Matches `frontend`'s CameraToolProperties: per-zone
+ * dwell + trigger mode, default box polygon, numbered vertices, normalized
+ * 0–1 points.
  */
 export function ZoneEditor({
   cameraLabel,
-  mediaStream,
-  previewState,
-  previewError,
+  frame,
   hasLiveCamera,
   directRtsp,
-  onRetry,
   zones,
   onChange,
 }: ZoneEditorProps) {
+  const mediaStream = frame.liveStream;
+  const hasBackground = Boolean(mediaStream || frame.frameUrl);
   const patch = (idx: number, next: Partial<CameraZone>) =>
     onChange(zones.map((z, i) => (i === idx ? { ...z, ...next } : z)));
 
@@ -99,16 +98,53 @@ export function ZoneEditor({
         </div>
       ) : !hasLiveCamera ? (
         <div role="alert" className="alert alert-warning py-2 text-xs">
-          <span>Select an Edge and camera above to load a live frame for drawing zones.</span>
+          <span>Select an Edge and camera above to load a frame for drawing zones.</span>
         </div>
-      ) : previewState === "error" ? (
-        <div role="alert" className="alert alert-warning py-2 text-xs">
-          <span>{previewError || "Live preview unavailable."} Zones can still be drawn on the grid.</span>
-          <button type="button" onClick={onRetry} className="btn btn-ghost btn-xs">
-            <RefreshCw size={12} /> Retry
-          </button>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {frame.mode === "live" ? (
+            <button type="button" onClick={() => void frame.stopLiveView()} className="btn btn-outline btn-xs">
+              <Square size={12} /> Stop live
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={frame.capture}
+                disabled={frame.mode !== "idle"}
+                className="btn btn-outline btn-xs"
+              >
+                {frame.mode === "grabbing" ? (
+                  <span className="loading loading-spinner loading-xs" />
+                ) : (
+                  <RefreshCw size={12} />
+                )}
+                {frame.frameUrl ? "Refresh frame" : "Capture frame"}
+              </button>
+              <button
+                type="button"
+                onClick={frame.startLiveView}
+                disabled={frame.mode !== "idle"}
+                className="btn btn-ghost btn-xs"
+              >
+                <Video size={12} /> Live view
+              </button>
+            </>
+          )}
+          <span className="text-base-content/50">
+            {frame.mode === "live"
+              ? `Streaming — stops by itself after ${frame.liveLimitSeconds}s and keeps the last frame.`
+              : frame.mode === "grabbing"
+                ? "Grabbing one frame…"
+                : "Drawing on a still frame; the camera stream is closed."}
+          </span>
+          {frame.error && (
+            <span role="alert" className="text-error">
+              {frame.error} Zones can still be drawn on the grid.
+            </span>
+          )}
         </div>
-      ) : null}
+      )}
 
       {zones.length === 0 ? (
         <div className="rounded-box border border-dashed border-base-300 p-6 text-center text-xs text-base-content/50">
@@ -209,7 +245,7 @@ export function ZoneEditor({
                 <div
                   onClick={(e) => addPoint(idx, e)}
                   className="relative w-full cursor-crosshair overflow-hidden rounded-field border-2 select-none"
-                  style={{ borderColor: color, aspectRatio: mediaStream ? undefined : "16 / 9" }}
+                  style={{ borderColor: color, aspectRatio: hasBackground ? undefined : "16 / 9" }}
                 >
                   {mediaStream ? (
                     <video
@@ -221,6 +257,9 @@ export function ZoneEditor({
                       muted
                       className="block w-full"
                     />
+                  ) : frame.frameUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element -- a local data: URL, nothing for next/image to optimize
+                    <img src={frame.frameUrl} alt={`${cameraLabel} frame`} draggable={false} className="block w-full" />
                   ) : (
                     <div
                       className="absolute inset-0 opacity-60"
@@ -230,7 +269,7 @@ export function ZoneEditor({
                       }}
                     />
                   )}
-                  {!mediaStream && !directRtsp && hasLiveCamera && previewState !== "error" && (
+                  {!hasBackground && frame.mode !== "idle" && (
                     <div className="absolute inset-0 flex items-center justify-center">
                       <span className="loading loading-spinner loading-sm text-primary-content" />
                     </div>

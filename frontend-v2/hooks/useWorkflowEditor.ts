@@ -1,7 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getWorkflow, listWorkflowTools, saveWorkflowDraft } from "@/lib/workflowApi";
+import {
+  getWorkflow,
+  listWorkflowTools,
+  saveWorkflowDraft,
+  validateWorkflowDefinition,
+} from "@/lib/workflowApi";
 import {
   keyFromName,
   newWorkflowDefinition,
@@ -14,9 +19,36 @@ import type {
   ToolManifest,
   WorkflowDefinition,
 } from "@/lib/workflowEditor/types";
+import { withConfigDefaults } from "@/lib/workflowEditor/configDefaults";
 import { randomId } from "@/lib/uuid";
 
 const SEED_TYPES = ["camera", "model", "event"] as const;
+
+type DefinitionRest = Pick<WorkflowDefinition, "schema_version" | "edges" | "runtime">;
+
+/** The serialized draft (`toApiWorkflowDefinition`) with the parts this hook reads typed. */
+interface ApiDefinition {
+  nodes: Array<{ id: string } & Record<string, unknown>>;
+  edges: Array<{ id: string; source: string; target: string } & Record<string, unknown>>;
+  [key: string]: unknown;
+}
+
+function buildDefinition(
+  rest: DefinitionRest,
+  blockId: string,
+  nodes: FlowNode<FlowData>[],
+  code: string,
+  extraLogic: string
+): ApiDefinition {
+  return toApiWorkflowDefinition({
+    schema_version: rest.schema_version,
+    nodes,
+    edges: rest.edges,
+    runtime: rest.runtime,
+    code_blocks: [{ id: blockId, name: "main.py", code }],
+    quickSetup: { extraLogic },
+  } as WorkflowDefinition) as unknown as ApiDefinition;
+}
 
 function isConfigComplete(config: Record<string, unknown> | undefined, tool?: ToolManifest): boolean {
   const required = tool?.config_schema?.required ?? [];
@@ -27,6 +59,19 @@ function isConfigComplete(config: Record<string, unknown> | undefined, tool?: To
   });
 }
 
+/** Backend validation messages grouped by the node they belong to. */
+function errorsByNode(errors: unknown[] | undefined): Record<string, string[]> {
+  const byNode: Record<string, string[]> = {};
+  for (const item of errors ?? []) {
+    if (!item || typeof item !== "object") continue;
+    const issue = item as { node_id?: string | null; field?: string; message?: string };
+    if (!issue.node_id) continue;
+    const text = [issue.field?.replace(/^data\.config\./, ""), issue.message].filter(Boolean).join(": ");
+    (byNode[issue.node_id] ??= []).push(text);
+  }
+  return byNode;
+}
+
 /**
  * State for the Workflow editor. The upstream UX (since the July 2026
  * "replace canvas with Quick Setup" change) is a **linear node list + one
@@ -34,6 +79,11 @@ function isConfigComplete(config: Record<string, unknown> | undefined, tool?: To
  * Event seeded if absent), each node's config, the single `main.py`
  * source, and Save (`PUT .../draft`, optimistic lock). Packages / edges in
  * `draft_json` round-trip untouched.
+ *
+ * `dirty` and per-node unsaved state are derived by comparing the current
+ * definition with the last saved one, so a node can be saved on its own
+ * (`saveNode`) without saving other nodes' edits. The saved draft is checked
+ * with the same backend validator Deploy uses, per node.
  */
 export function useWorkflowEditor(projectKey: string, workflowKey: string) {
   const [tools, setTools] = useState<ToolManifest[]>([]);
@@ -43,20 +93,24 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
   const [extraLogic, setExtraLogic] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [savingNodeId, setSavingNodeId] = useState<string | null>(null);
+  const [savedDefinition, setSavedDefinition] = useState<ApiDefinition | null>(null);
+  const [nodeErrors, setNodeErrors] = useState<Record<string, string[]>>({});
+  const [validated, setValidated] = useState(false);
 
   // Packages UI was removed (2026-09-15, "packages เอาออก เราไม่ได้ใช้แล้ว") —
   // `runtime` (including its `packages` mirror) round-trips through
   // draft_json untouched, so it stays in the same ref as schema_version/edges
   // rather than real state now that nothing mutates it from the UI.
-  const restRef = useRef<Pick<WorkflowDefinition, "schema_version" | "edges" | "runtime">>({
+  const [rest, setRest] = useState<DefinitionRest>(() => ({
     schema_version: 2,
     edges: [],
     runtime: newWorkflowDefinition().runtime,
-  });
-  const blockIdRef = useRef<string>(newWorkflowDefinition().code_blocks[0].id);
+  }));
+  const [blockId, setBlockId] = useState(() => newWorkflowDefinition().code_blocks[0].id);
   const updatedAtRef = useRef<string | undefined>(undefined);
+  const validationRequest = useRef(0);
   const toolByType = useMemo(() => new Map(tools.map((t) => [t.type, t])), [tools]);
 
   const withCompleteness = useCallback(
@@ -74,6 +128,23 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
           }
         : n,
     []
+  );
+
+  // Checks a saved draft with the backend validator; a failed request just
+  // leaves nodes unchecked rather than reporting them valid.
+  const validateSaved = useCallback(
+    async (definition: ApiDefinition) => {
+      const id = ++validationRequest.current;
+      try {
+        const result = await validateWorkflowDefinition(projectKey, workflowKey, definition);
+        if (id !== validationRequest.current) return;
+        setNodeErrors(errorsByNode(result.errors));
+        setValidated(true);
+      } catch {
+        if (id === validationRequest.current) setValidated(false);
+      }
+    },
+    [projectKey, workflowKey]
   );
 
   useEffect(() => {
@@ -136,25 +207,49 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
                 label: tool.display_name || tool.name || type,
                 toolType: type,
                 nodeKey,
-                config: { ...(tool.default_config as Record<string, unknown> | undefined) },
+                config: {},
               },
             },
           ];
         }
 
-        restRef.current = {
+        // Store the defaults each config panel displays, including on nodes
+        // saved before this existed, so what is shown is what gets published.
+        // Any node changed here shows as unsaved against the loaded draft.
+        seeded = seeded.map((n) => {
+          if (n.data.kind === "main" || !n.data.toolType) return n;
+          const { config, changed } = withConfigDefaults(
+            n.data.config as Record<string, unknown> | undefined,
+            byType.get(n.data.toolType)
+          );
+          return changed ? { ...n, data: { ...n.data, config } } : n;
+        });
+
+        const loadedRest: DefinitionRest = {
           schema_version: def.schema_version,
           edges: def.edges,
           runtime: def.runtime,
         };
-        blockIdRef.current = def.code_blocks[0]?.id ?? blockIdRef.current;
+        const loadedBlockId = def.code_blocks[0]?.id ?? newWorkflowDefinition().code_blocks[0].id;
         updatedAtRef.current = wf.updated_at;
+        const loadedCode = def.code_blocks[0]?.code ?? "";
+        const loadedLogic = def.quickSetup?.extraLogic ?? "";
+        const saved = buildDefinition(
+          loadedRest,
+          loadedBlockId,
+          def.nodes.map((n) => withCompleteness(n, byType)),
+          loadedCode,
+          loadedLogic
+        );
+        setRest(loadedRest);
+        setBlockId(loadedBlockId);
         setName(wf.name || workflowKey);
         setTools(toolList);
         setNodes(seeded.map((n) => withCompleteness(n, byType)));
-        setCodeSourceState(def.code_blocks[0]?.code ?? "");
-        setExtraLogic(def.quickSetup?.extraLogic ?? "");
-        setDirty(false);
+        setCodeSourceState(loadedCode);
+        setExtraLogic(loadedLogic);
+        setSavedDefinition(saved);
+        void validateSaved(saved);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load workflow.");
       } finally {
@@ -164,7 +259,7 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
     return () => {
       cancelled = true;
     };
-  }, [projectKey, workflowKey, withCompleteness]);
+  }, [projectKey, workflowKey, withCompleteness, validateSaved]);
 
   const addNode = useCallback((tool: ToolManifest) => {
     setNodes((nds) => {
@@ -172,6 +267,7 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
       const used = new Set(nds.map((n) => String(n.data?.nodeKey || "")));
       let seq = 1;
       while (used.has(`${prefix}-${seq}`)) seq += 1;
+      const { config } = withConfigDefaults(undefined, tool);
       return [
         ...nds,
         {
@@ -182,16 +278,12 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
             label: tool.display_name || tool.name || tool.type,
             toolType: tool.type,
             nodeKey: `${prefix}-${seq}`,
-            config: { ...(tool.default_config as Record<string, unknown> | undefined) },
-            configComplete: isConfigComplete(
-              tool.default_config as Record<string, unknown> | undefined,
-              tool
-            ),
+            config,
+            configComplete: isConfigComplete(config, tool),
           },
         },
       ];
     });
-    setDirty(true);
   }, []);
 
   const updateNodeConfig = useCallback(
@@ -210,38 +302,42 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
             : n
         )
       );
-      setDirty(true);
     },
     [toolByType]
   );
 
   const removeNode = useCallback((nodeId: string) => {
     setNodes((nds) => nds.filter((n) => n.id !== nodeId));
-    setDirty(true);
   }, []);
 
   const setCodeSource = useCallback((code: string) => {
     setCodeSourceState(code);
-    setDirty(true);
   }, []);
 
   const setExtraLogicText = useCallback((text: string) => {
     setExtraLogic(text);
-    setDirty(true);
   }, []);
 
   const serialize = useCallback(
-    () =>
-      toApiWorkflowDefinition({
-        schema_version: restRef.current.schema_version,
-        nodes,
-        edges: restRef.current.edges,
-        runtime: restRef.current.runtime,
-        code_blocks: [{ id: blockIdRef.current, name: "main.py", code: codeSource }],
-        quickSetup: { extraLogic },
-      } as WorkflowDefinition),
-    [nodes, codeSource, extraLogic]
+    () => buildDefinition(rest, blockId, nodes, codeSource, extraLogic),
+    [rest, blockId, nodes, codeSource, extraLogic]
   );
+
+  const current = useMemo(() => serialize(), [serialize]);
+  const dirty = useMemo(
+    () => savedDefinition !== null && JSON.stringify(current) !== JSON.stringify(savedDefinition),
+    [current, savedDefinition]
+  );
+  // Nodes whose current definition differs from (or is missing in) the saved draft.
+  const unsavedNodeIds = useMemo(() => {
+    const unsaved = new Set<string>();
+    if (!savedDefinition) return unsaved;
+    const savedById = new Map(savedDefinition.nodes.map((n) => [n.id, JSON.stringify(n)]));
+    for (const node of current.nodes) {
+      if (savedById.get(node.id) !== JSON.stringify(node)) unsaved.add(node.id);
+    }
+    return unsaved;
+  }, [current, savedDefinition]);
 
   // Publishing a version bumps the workflow row's own `updated_at` on the
   // backend (ai-service's PublishVersion -> UpdateWorkflowStatus always sets
@@ -255,23 +351,69 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
     updatedAtRef.current = updatedAt;
   }, []);
 
-  const save = useCallback(async () => {
+  const persist = useCallback(
+    async (draft: ApiDefinition): Promise<boolean> => {
+      setError(null);
+      try {
+        const res = await saveWorkflowDraft(projectKey, workflowKey, {
+          draft_json: draft,
+          updated_at: updatedAtRef.current,
+        });
+        updatedAtRef.current = res.updated_at;
+        setSavedDefinition(draft);
+        void validateSaved(draft);
+        return true;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to save draft.");
+        return false;
+      }
+    },
+    [projectKey, workflowKey, validateSaved]
+  );
+
+  // Resolves true once the draft is saved, false when saving failed (the
+  // error is already in `error`), so callers that depend on the saved draft —
+  // logic generation reads it server-side — can stop instead of using stale
+  // Node Setup.
+  const save = useCallback(async (): Promise<boolean> => {
     setSaving(true);
-    setError(null);
     try {
-      const draft = serialize();
-      const res = await saveWorkflowDraft(projectKey, workflowKey, {
-        draft_json: draft,
-        updated_at: updatedAtRef.current,
-      });
-      updatedAtRef.current = res.updated_at;
-      setDirty(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save draft.");
+      return await persist(serialize());
     } finally {
       setSaving(false);
     }
-  }, [projectKey, workflowKey, serialize]);
+  }, [persist, serialize]);
+
+  // Saves one node's current config onto the last saved draft, leaving every
+  // other unsaved edit (other nodes, main.py, removals) unsaved.
+  const saveNode = useCallback(
+    async (nodeId: string): Promise<boolean> => {
+      if (!savedDefinition) return false;
+      const node = current.nodes.find((n) => n.id === nodeId);
+      if (!node) return false;
+      const exists = savedDefinition.nodes.some((n) => n.id === nodeId);
+      const savedEdgeIds = new Set(savedDefinition.edges.map((e) => e.id));
+      const draft: ApiDefinition = {
+        ...savedDefinition,
+        nodes: exists
+          ? savedDefinition.nodes.map((n) => (n.id === nodeId ? node : n))
+          : [...savedDefinition.nodes, node],
+        edges: [
+          ...savedDefinition.edges,
+          ...current.edges.filter(
+            (e) => (e.source === nodeId || e.target === nodeId) && !savedEdgeIds.has(e.id)
+          ),
+        ],
+      };
+      setSavingNodeId(nodeId);
+      try {
+        return await persist(draft);
+      } finally {
+        setSavingNodeId(null);
+      }
+    },
+    [current, persist, savedDefinition]
+  );
 
   return {
     tools,
@@ -283,12 +425,17 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
     error,
     dirty,
     saving,
+    savingNodeId,
+    unsavedNodeIds,
+    nodeErrors,
+    validated,
     addNode,
     updateNodeConfig,
     removeNode,
     setCodeSource,
     setExtraLogic: setExtraLogicText,
     save,
+    saveNode,
     serialize,
     syncUpdatedAt,
   };
