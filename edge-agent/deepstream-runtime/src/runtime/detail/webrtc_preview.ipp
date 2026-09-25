@@ -23,6 +23,7 @@ struct PreviewSession {
   GstElement* scale{};
   GstElement* scaps{};
   GstElement* enc{};
+  guint stats_timer{0};  // periodic WebRTC stats log (see start_preview_stats)
 };
 
 // Signal handlers run on webrtcbin's own threads, where the PreviewSession may
@@ -32,6 +33,9 @@ struct PreviewSession {
 struct PreviewSignalCtx {
   std::string session_id;
   GstElement* webrtc{};    // strong ref
+  // Only the on-negotiation-needed context uses this: a preview is one fixed
+  // send-only stream, so exactly one offer is ever valid per session.
+  std::atomic<bool> offered{false};
 };
 
 void preview_ctx_free(gpointer data, GClosure*) {
@@ -125,6 +129,15 @@ void preview_on_offer_created(GstPromise* promise, gpointer user_data) {
 
 void preview_on_negotiation_needed(GstElement* webrtc, gpointer user_data) {
   auto* ctx = static_cast<PreviewSignalCtx*>(user_data);
+  // webrtcbin can raise negotiation-needed again after the first offer (e.g.
+  // once media caps settle). A second offer reaches a browser that has already
+  // answered and fails there with "order of m-lines in subsequent offer doesn't
+  // match", which tore the session down (seen 2026-09-25). The media never
+  // changes within a session, so keep the first negotiation.
+  if (ctx->offered.exchange(true)) {
+    log_line("", "preview session " + ctx->session_id + " ignoring repeated negotiation-needed");
+    return;
+  }
   GstPromise* promise = gst_promise_new_with_change_func(
       preview_on_offer_created, ctx, nullptr);
   g_signal_emit_by_name(webrtc, "create-offer", nullptr, promise);
@@ -156,6 +169,77 @@ void preview_on_ice_state(GstElement* webrtc, GParamSpec*, gpointer user_data) {
     default:
       break;
   }
+}
+
+// --- per-viewer WebRTC stats log ----------------------------------------------
+//
+// Every 5 s, log what this Edge sent and what the browser reported back in RTCP
+// (loss, RTT, jitter, keyframe/NACK requests). A browser that stops receiving —
+// the "ICE failed" and black-flicker reports on /live — shows up here as rising
+// loss or as receiver reports that stop changing, which the Edge otherwise never
+// notices because its own ICE state stays "connected".
+
+std::string stats_number(const GstStructure* s, const char* field) {
+  const GValue* v = gst_structure_get_value(s, field);
+  if (!v) return "-";
+  if (G_VALUE_HOLDS_UINT64(v)) return std::to_string(g_value_get_uint64(v));
+  if (G_VALUE_HOLDS_INT64(v)) return std::to_string(g_value_get_int64(v));
+  if (G_VALUE_HOLDS_UINT(v)) return std::to_string(g_value_get_uint(v));
+  if (G_VALUE_HOLDS_INT(v)) return std::to_string(g_value_get_int(v));
+  if (G_VALUE_HOLDS_DOUBLE(v)) {
+    char buf[32];
+    g_snprintf(buf, sizeof(buf), "%.4f", g_value_get_double(v));
+    return buf;
+  }
+  return "?";
+}
+
+void preview_on_stats(GstPromise* promise, gpointer user_data) {
+  std::unique_ptr<std::string> session_id(static_cast<std::string*>(user_data));
+  if (gst_promise_wait(promise) != GST_PROMISE_RESULT_REPLIED) {
+    gst_promise_unref(promise);
+    return;
+  }
+  const GstStructure* reply = gst_promise_get_reply(promise);
+  std::string sent = "outbound=none", remote = "browser_report=none";
+  const gint n = reply ? gst_structure_n_fields(reply) : 0;
+  for (gint i = 0; i < n; ++i) {
+    const GValue* value = gst_structure_get_value(reply, gst_structure_nth_field_name(reply, i));
+    if (!value || !GST_VALUE_HOLDS_STRUCTURE(value)) continue;
+    const GstStructure* stat = gst_value_get_structure(value);
+    const std::string kind = gst_structure_get_name(stat);
+    if (kind == "outbound-rtp") {
+      sent = "sent_packets=" + stats_number(stat, "packets-sent") + " sent_bytes=" +
+             stats_number(stat, "bytes-sent") + " pli=" + stats_number(stat, "pli-count") +
+             " nack=" + stats_number(stat, "nack-count");
+    } else if (kind == "remote-inbound-rtp") {
+      remote = "browser_lost=" + stats_number(stat, "packets-lost") + " browser_fraction_lost=" +
+               stats_number(stat, "fraction-lost") + " rtt=" + stats_number(stat, "round-trip-time") +
+               " jitter=" + stats_number(stat, "jitter");
+    }
+  }
+  log_line("", "preview session " + *session_id + " stats " + sent + " " + remote);
+  gst_promise_unref(promise);
+}
+
+gboolean preview_stats_tick(gpointer user_data) {
+  auto* ctx = static_cast<PreviewSignalCtx*>(user_data);
+  GstPromise* promise = gst_promise_new_with_change_func(
+      preview_on_stats, new std::string(ctx->session_id), nullptr);
+  g_signal_emit_by_name(ctx->webrtc, "get-stats", nullptr, promise);
+  return G_SOURCE_CONTINUE;
+}
+
+void start_preview_stats(PreviewSession& session) {
+  if (!session.webrtc) return;
+  session.stats_timer = g_timeout_add_seconds_full(
+      G_PRIORITY_DEFAULT, 5, preview_stats_tick, preview_ctx_new(session.session_id, session.webrtc),
+      [](gpointer data) { preview_ctx_free(data, nullptr); });
+}
+
+void stop_preview_stats(PreviewSession& session) {
+  if (session.stats_timer) g_source_remove(session.stats_timer);
+  session.stats_timer = 0;
 }
 
 void teardown_preview(Manager& manager, PreviewSession& session);
@@ -235,6 +319,11 @@ bool ensure_preview_transcode(Manager& manager, CameraSource& source) {
   // decoder needs back.
   g_object_set(queue, "leaky", 2, "max-size-buffers", kNvmmLegQueueBuffers,
                "max-size-bytes", 0, "max-size-time", static_cast<guint64>(0), nullptr);
+  // A GigE feed is uploaded into NVMM on the GPU, and those surfaces are only
+  // reliably readable on the GPU (see branch_needs_gpu_scaling). Converting
+  // here on the default VIC engine made preview frames black while the
+  // camera's own frames were clean (verified 2026-09-25 on edge-8gb-tl5).
+  if (source.mvs_nv_convert) use_gpu_for_upload(convert);
 
   // Orin Nano has no NVENC. In that case nvvideoconvert downloads the NVMM
   // surface to host memory, then ordinary videoconvert/videoscale negotiate
@@ -520,11 +609,13 @@ bool build_preview_session(Manager& manager, CameraSource& source, PreviewSessio
                         preview_ctx_new(session.session_id, webrtc),
                         preview_ctx_free, static_cast<GConnectFlags>(0));
   preview_on_negotiation_needed(webrtc, negotiation_ctx);
+  start_preview_stats(session);
   log_line(session.camera_key, "preview session " + session.session_id + " attached");
   return true;
 }
 
 void teardown_preview(Manager& manager, PreviewSession& session) {
+  stop_preview_stats(session);
   if (session.is_mvs) {
     // Stop the grab feed first so the worker cannot push into an appsrc that
     // is about to be freed (stop_preview_feed blocks until it has released the

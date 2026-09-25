@@ -120,8 +120,12 @@ func (f *fakeHub) UnsubscribeEdge(string, chan struct{})  {}
 func (f *fakeHub) PushSignal(id, target string, signal domain.LiveSignal) (domain.LiveSignal, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, ok := f.sessions[id]; !ok {
+	s, ok := f.sessions[id]
+	if !ok {
 		return domain.LiveSignal{}, errors.New("not found")
+	}
+	if domain.LiveSessionStatusIsTerminal(s.Status) {
+		return domain.LiveSignal{}, errors.New("terminal")
 	}
 	if f.signals[id] == nil {
 		f.signals[id] = map[string][]domain.LiveSignal{}
@@ -405,5 +409,25 @@ func TestEdgeCanRelayBoundedOverlayMetadata(t *testing.T) {
 	signals, _, err := uc.PollBrowserSignals(context.Background(), session.ID, "project-1", 0)
 	if err != nil || len(signals) != 1 || string(signals[0].Metadata) != string(metadata) {
 		t.Fatalf("unexpected overlay relay: %v err=%v", signals, err)
+	}
+}
+
+func TestPushEdgeSignal_EndedSessionIsGoneNotServerError(t *testing.T) {
+	uc := newTestUseCase(newFakeHub(), time.Now())
+	s, err := uc.Create(context.Background(), testCamera, "project-1", "user-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ice := domain.LiveSignal{Kind: domain.LiveSignalICE, Candidate: "candidate:1 1 UDP 1 10.0.0.1 5000 typ host"}
+	if err := uc.PushEdgeSignal(context.Background(), s.ID, testCamera.EdgeID, ice); err != nil {
+		t.Fatalf("live session: %v", err)
+	}
+	// The browser closes the session while the Edge is still trickling ICE.
+	if err := uc.Stop(context.Background(), s.ID, "project-1"); err != nil {
+		t.Fatal(err)
+	}
+	err = uc.PushEdgeSignal(context.Background(), s.ID, testCamera.EdgeID, ice)
+	if !errors.Is(err, ErrSessionEnded) {
+		t.Fatalf("expected ErrSessionEnded, got %v", err)
 	}
 }

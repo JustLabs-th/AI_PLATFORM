@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os/exec"
 	"strconv"
 	"time"
@@ -178,10 +180,21 @@ func runWebRTCLiveSession(ctx context.Context, client *Client, cfg *Config, sess
 		reportLiveFailure(client, cfg, session.ID, "camera_unreachable", err.Error())
 		return
 	}
+	// Every way out of this relay records why, so a session that ends
+	// unexpectedly (browser "ICE failed", stuck streams) can be traced.
+	started := time.Now()
+	exitReason := "unknown"
+	log.Printf("[live-preview] session %s: relay started camera=%s mode=%s", session.ID, session.CameraKey, session.Mode)
 	defer func() {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		gIngestManager.StopPreview(stopCtx, session.ID)
+		stopErr := gIngestManager.StopPreview(stopCtx, session.ID)
+		stopResult := "stop_preview sent"
+		if stopErr != nil {
+			stopResult = "stop_preview NOT delivered: " + stopErr.Error()
+		}
+		log.Printf("[live-preview] session %s: relay ended after %s — reason: %s; %s",
+			session.ID, time.Since(started).Round(time.Second), exitReason, stopResult)
 	}()
 
 	polls := make(chan liveSignalPollResult, 1)
@@ -191,6 +204,9 @@ func runWebRTCLiveSession(ctx context.Context, client *Client, cfg *Config, sess
 			signals, status, err := client.PollLiveSignals(ctx, cfg, session.ID, after)
 			if len(signals) > 0 {
 				after = signals[len(signals)-1].Sequence
+			}
+			if status != "" && status != "pending" && status != "active" {
+				log.Printf("[live-preview] session %s: backend status %s", session.ID, status)
 			}
 			select {
 			case polls <- liveSignalPollResult{signals: signals, status: status, err: err}:
@@ -211,11 +227,14 @@ func runWebRTCLiveSession(ctx context.Context, client *Client, cfg *Config, sess
 	for {
 		select {
 		case <-ctx.Done():
+			exitReason = "context ended: " + ctx.Err().Error()
 			return
 		case result := <-polls:
 			if result.err != nil {
 				consecutivePollFailures++
+				log.Printf("[live-preview] session %s: signal poll error %d/5: %v", session.ID, consecutivePollFailures, result.err)
 				if consecutivePollFailures >= 5 {
+					exitReason = "5 consecutive signal poll errors"
 					reportLiveFailure(client, cfg, session.ID, "webrtc_failed", "signaling relay is unavailable")
 					return
 				}
@@ -223,23 +242,27 @@ func runWebRTCLiveSession(ctx context.Context, client *Client, cfg *Config, sess
 			}
 			consecutivePollFailures = 0
 			if result.status == "failed" || result.status == "stopped" || result.status == "expired" {
+				exitReason = "backend session status " + result.status
 				return
 			}
 			for _, signal := range result.signals {
 				switch signal.Kind {
 				case "answer":
 					if err := gIngestManager.SendPreviewAnswer(ctx, session.ID, signal.SDP); err != nil {
+						exitReason = "could not forward browser answer: " + err.Error()
 						reportLiveFailure(client, cfg, session.ID, "webrtc_failed", "could not apply browser answer")
 						return
 					}
 				case "ice":
 					if err := gIngestManager.SendPreviewICE(ctx, session.ID, signal.Candidate, signal.MLine); err != nil {
+						exitReason = "could not forward browser ICE candidate: " + err.Error()
 						return
 					}
 				}
 			}
 		case signal, ok := <-nativeSignals:
 			if !ok {
+				exitReason = "native signal channel closed"
 				reportLiveFailure(client, cfg, session.ID, "webrtc_failed", "shared ingest preview ended unexpectedly")
 				return
 			}
@@ -251,6 +274,7 @@ func runWebRTCLiveSession(ctx context.Context, client *Client, cfg *Config, sess
 			case "preview_overlay":
 				err = postLiveSignalWithRetry(ctx, client, cfg, session.ID, LiveSignalDTO{Kind: "overlay", Metadata: signal.Metadata})
 			case "preview_state":
+				log.Printf("[live-preview] session %s: native state %s %s", session.ID, signal.State, signal.Reason)
 				switch signal.State {
 				case "streaming":
 					if !reportedActive {
@@ -258,13 +282,21 @@ func runWebRTCLiveSession(ctx context.Context, client *Client, cfg *Config, sess
 						reportedActive = err == nil
 					}
 				case "failed":
+					exitReason = "native reported failed: " + signal.Reason
 					reportLiveFailure(client, cfg, session.ID, "webrtc_failed", signal.Reason)
 					return
 				case "closed":
+					exitReason = "native reported closed: " + signal.Reason
 					return
 				}
 			}
 			if err != nil {
+				if liveSessionGone(err) {
+					// The browser already closed the session; nothing failed here.
+					exitReason = "session already closed by the browser (" + err.Error() + ")"
+					return
+				}
+				exitReason = "could not relay native " + signal.Type + ": " + err.Error()
 				reportLiveFailure(client, cfg, session.ID, "webrtc_failed", "could not relay native signaling message")
 				return
 			}
@@ -275,14 +307,22 @@ func runWebRTCLiveSession(ctx context.Context, client *Client, cfg *Config, sess
 func postLiveSignalWithRetry(ctx context.Context, client *Client, cfg *Config, sessionID string, signal LiveSignalDTO) error {
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
-		if err = client.PostLiveSignal(cfg, sessionID, signal); err == nil {
-			return nil
+		if err = client.PostLiveSignal(cfg, sessionID, signal); err == nil || liveSessionGone(err) {
+			return err
 		}
 		if attempt < 2 && !sleepCtx(ctx, time.Duration(attempt+1)*250*time.Millisecond) {
 			return ctx.Err()
 		}
 	}
 	return err
+}
+
+// liveSessionGone reports the backend answering that the session no longer
+// exists or has already ended (404/410): retrying cannot succeed.
+func liveSessionGone(err error) bool {
+	var httpErr *HTTPError
+	return errors.As(err, &httpErr) &&
+		(httpErr.StatusCode == http.StatusNotFound || httpErr.StatusCode == http.StatusGone)
 }
 
 // pushLatestFrame sends data on ch, dropping any previously-buffered unsent

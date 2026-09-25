@@ -23,6 +23,7 @@ var (
 	ErrFrameTooLarge  = errors.New("frame exceeds max allowed size")
 	ErrBadContentType = errors.New("frame must be image/jpeg")
 	ErrBadSignal      = errors.New("invalid WebRTC signaling message")
+	ErrSessionEnded   = errors.New("live session already ended")
 )
 
 // hub is the minimal interface this usecase depends on (satisfied by
@@ -66,7 +67,7 @@ func (uc *UseCase) PushBrowserSignal(ctx context.Context, id, projectID string, 
 	if err := validateSignal(signal, domain.LiveSignalAnswer); err != nil {
 		return err
 	}
-	if _, err := uc.hub.PushSignal(id, domain.LiveSignalTargetEdge, signal); err != nil {
+	if err := uc.pushSignal(id, domain.LiveSignalTargetEdge, signal); err != nil {
 		return err
 	}
 	uc.hub.TouchIdle(id, uc.now().Add(uc.cfg.IdleTimeout))
@@ -84,7 +85,24 @@ func (uc *UseCase) PushEdgeSignal(ctx context.Context, id, edgeID string, signal
 	} else if err := validateSignal(signal, domain.LiveSignalOffer); err != nil {
 		return err
 	}
-	_, err := uc.hub.PushSignal(id, domain.LiveSignalTargetBrowser, signal)
+	return uc.pushSignal(id, domain.LiveSignalTargetBrowser, signal)
+}
+
+// pushSignal classifies a failed push: the other side routinely keeps
+// trickling ICE for a moment after its peer closed the session, and that is
+// "gone", not a server fault.
+func (uc *UseCase) pushSignal(id, target string, signal domain.LiveSignal) error {
+	_, err := uc.hub.PushSignal(id, target, signal)
+	if err == nil {
+		return nil
+	}
+	session, ok := uc.hub.GetSession(id)
+	if !ok {
+		return ErrNotFound
+	}
+	if domain.LiveSessionStatusIsTerminal(session.Status) {
+		return ErrSessionEnded
+	}
 	return err
 }
 

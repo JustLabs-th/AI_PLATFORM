@@ -189,7 +189,11 @@ export function useCameraLivePreview(projectKey: string) {
             try {
               await peer.setRemoteDescription({ type: "offer", sdp: signal.sdp });
               remoteDescriptionReady = true;
-              for (const candidate of pendingICE.splice(0)) await peer.addIceCandidate(candidate);
+              for (const candidate of pendingICE.splice(0)) {
+                await peer.addIceCandidate(candidate).catch((cause: unknown) => {
+                  console.warn("[live-preview] ignored remote ICE candidate", candidate, cause);
+                });
+              }
               const answer = await peer.createAnswer();
               await peer.setLocalDescription(answer);
               await cameraCaptureApi.postLiveSignal(projectKey, sessionId, {
@@ -214,8 +218,17 @@ export function useCameraLivePreview(projectKey: string) {
             const candidate: RTCIceCandidateInit | null = signal.candidate
               ? { candidate: signal.candidate, sdpMLineIndex: signal.mline ?? 0 }
               : null;
-            if (remoteDescriptionReady) await peer.addIceCandidate(candidate);
-            else pendingICE.push(candidate);
+            if (!remoteDescriptionReady) {
+              pendingICE.push(candidate);
+              continue;
+            }
+            // One unusable remote candidate (e.g. an interface the browser
+            // cannot parse) must not end the session: the remaining
+            // candidates can still form a pair, and ICE itself reports a
+            // real failure through onconnectionstatechange.
+            await peer.addIceCandidate(candidate).catch((cause: unknown) => {
+              console.warn("[live-preview] ignored remote ICE candidate", candidate, cause);
+            });
           } else if (signal.kind === "overlay" && signal.metadata) {
             setOverlay(signal.metadata);
           }

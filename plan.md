@@ -1,6 +1,6 @@
 # TIANYAN Industrial Vision & Edge AI Platform — Plan & Status
 
-**Last updated:** 2026-09-23 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
+**Last updated:** 2026-09-25 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
 > **How to use this file**
 > - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
@@ -22,7 +22,7 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 | 1 | Identity & Authorization | 🟡 | JWT + refresh, admin guards, project membership. Left: owner/editor/viewer roles, authz tests, audit events. |
 | 2 | Dataset & Labeling | 🟡 | Labeling loop, AI-assist, job-linked annotations. Left: dataset snapshots, review states, quality reports. |
 | 3 | Model Training & Testing | 🟡 | Train/test/metrics/versions live. Left: reproducibility metadata, version compare, promotion/rollback. |
-| 4 | Workflow Builder | 🟡 | Editor, blocks, publish, optimistic lock. Left: hook extraction, migrations, undo/redo, autosave. |
+| 4 | Workflow Builder | 🟡 | Editor, blocks, publish, optimistic lock. **2026-09-24: logic generation now reads the real Node Setup (model classes, tracking, zones, tools) and every result passes a contract check + sandboxed dry-run — deployed; live generation on the real Workflow not yet checked.** Left: hook extraction, migrations, undo/redo, autosave. |
 | 5 | Workflow Tool Nodes | 🟡 | Registry + typed editors + Python adapters authored. **2026-07-30: fixed a critical bug where no tool node authored through the real UI could ever publish or bind at runtime (`tool_key`/`toolType` shape mismatch) — live-verified for Event; shipped per-node Model version selection (published-with-workflow, no separate deploy-time step); fixed camera bindings crashing every deployment (`config_overrides` shape mismatch); Model tool: dropped the broken "Execution Device" control, added IoU/max-detections tunables, YOLO object tracking with persistent `track_id`, and track-based stability filtering/confidence smoothing; removed the standalone "Zone / ROI" tool node (duplicated Camera's own zone/ROI system, which is the real one).** Left: live-verify remaining tool types, custom-tool admin. |
 | 6 | Python Runtime & Packages | 🟡 | Admin registry, locks, isolated venvs. **2026-07-30: fixed `ResolveRuntime` never resolving any tool's packages for a real UI-authored workflow, and a malformed pip requirement line for range-constraint packages — both live-verified; shipped an internal PEP 503 package index (admin-uploaded wheels) so local-network-only Edges can install without public PyPI; admin can now fetch a package's wheel(s) directly from PyPI by name instead of downloading/uploading by hand.** Left: full air-gapped wheel bundles (distinct from the local-network case just delivered), install task contract, arch artifacts, scanning. |
 | 7 | Edge Deploy & Execution | ✅ | **Completed on the Jetson 16 GB target.** Edge-owned Single-ingest/DeepStream, persisted desired topology, multi-camera/multi-Workflow isolation, multi-model cascades, TensorRT cache, Python metadata logic, evidence, shared WebRTC preview, recovery, rollback, and outbound control plane are live-verified. `pland.md` + `multimodel.md` contain the detailed proof. |
@@ -257,7 +257,13 @@ immutable published versions; React Flow canvas (Python Main + Tool nodes); stab
 per instance; Colab-style ordered code blocks; connected-function snippet insertion; Tool property
 modal; Packages modal + resolution; Deployment dialog; Camera node (Direct RTSP + Edge Camera);
 heartbeat-backed Edge/Camera lists; initial split into types/definition/renderers/camera/deploy.
-**Next:** extract editor orchestration into hooks; extract Notebook + Packages UI; Tool component
+**2026-09-24: Generate logic is grounded in the saved Node Setup** (`ai-service`
+`usecase/quicksetup`: `LogicContext` → prompt, contract check, sandboxed dry-run; `frontend-v2`
+save-before-generate + "What the generator sees" panel). See §10 2026-09-24. Deployed 2026-09-24
+(`ai-service:1.10.16-logic-grounding`, `ai-frontend-v2:1.0.3-logic-grounding`).
+**Next:** generate once against the real `sizemark ocr tl5` Workflow on production; close the
+contract-check gap for class names copied into local variables / substring tests; extract editor
+orchestration into hooks; extract Notebook + Packages UI; Tool component
 registry; remove tool-type conditionals from main editor; definition schema migrations; undo/redo +
 shortcuts; autosave with conflict recovery; copy/paste + multi-select; validation-to-node
 navigation; duplicate/archive/delete when backend supports it; editor + definition tests.
@@ -4384,3 +4390,268 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
   `admin_portal`.
 - **Version bump:** `platform_version` 0.1.14→0.1.15, `edge_agent` 1.9.18→1.9.19, `ai_service`
   0.1.1→0.1.2 (patch — `last_error` field addition, not yet deployed).
+
+### 2026-09-24 (logic generation grounded in Node Setup; edge-agent Edge Key field)
+
+- **Problem (reported on `Size Mark Detection` → `sizemark ocr tl5`):** Generate logic returned code
+  comparing `class_name == 'character'` and reading `obj.zone_id/zone_name/inside/transition`, while
+  Model `model-1` (`ocr-sizemark` v1) has 36 single-character classes A–Z, 1–9, 0, tracking off and no
+  zones. Root causes: (1) class names live in the model version's `output_metadata`, never in
+  `draft_json`, and the prompt builder read only the draft; (2) the prompt did not state the object
+  fields, the two event shapes, or which fields exist without zones/tracking; (3) validation only
+  checked safety, never the Node Setup; (4) the old fixed-pipeline `GenerateQuickSetupCode`
+  (Ollama, hardcoded `camera-1`/`model-1`/`event-output-1`) was dead code no handler called, which
+  made the real path easy to misread.
+- **Runtime contract, from source:** the Edge sends `main(event)` two shapes
+  (`deepstream-runtime/.../inference_pose.ipp`): *frame* events (`camera_key, frame_num,
+  frame_pts_ns, occurred_at, models{<key>: {task, objects[{track_id, class_id, class_name,
+  confidence, bbox}]}}`, ~5/s, **no snapshot/object_crop evidence** because no exact frame travels
+  with them) and *zone_transition* events (top-level class/zone/transition fields, **no `models`**).
+  Pose frames add `people[{confidence, bbox, keypoints[{index,x,y,confidence}]}]`.
+- **ai-service `usecase/quicksetup`:** `LogicContext` (context.go) built from the draft + resolved
+  model versions (class names, keypoint count, tracking, zones, event node, callable tools; never
+  RTSP URLs, base URLs, headers or credentials) is the single source for the prompt (prompt.go —
+  exact class list, OCR assembly guidance only for all-single-character models, per-kind fields and
+  evidence limits, tracking-conditional rules), the contract check (contract.go + pytokens.go — a
+  Python tokenizer and type walker from `event` → `models[...]` → `objects` → loop variables;
+  rejects unknown model keys/fields, class/zone/transition literals outside the setup, `confidence
+  >= 1`, wrong tool node keys; reports all violations so one retry fixes them), and a sandboxed
+  **dry-run** (dryrun.go + dryrun_harness.py — replays synthetic events of every kind this Workflow
+  produces through `main(event)` with the Edge's own `metadataPrelude` classes and `tools` call
+  surface; restricted builtins/imports, nonce-signed verdict; on Linux runs as `nobody` in its own
+  process group with CPU 5 s / AS 512 MiB / FSIZE 0 limits). Failures from every stage feed the
+  existing retry. New `GET /v1/projects/{p}/workflows/{w}/logic-context`. Model version resolution
+  (pinned UUID vs newest-of-task) moved into `model.UseCase.ResolveWorkflowModel`, now shared by the
+  Edge model download, deployment validation and generation (messages unchanged). Dead
+  `GenerateQuickSetupCode` + its tests removed. Dockerfile adds `python3` (dry-run only);
+  `LOGIC_DRYRUN_PYTHON` (default `python3`, empty disables).
+- **frontend-v2:** Generate Code tab gets a Save button; Generate logic saves the draft first when
+  dirty (the generator reads the saved draft) and stops if saving fails; "What the generator sees"
+  panel (`LogicContextPanel` + `useLogicContext`); the AI-coding-guide prompt now comes from the
+  server's contract instead of a client-built copy; `Insert template` no longer reads
+  `event.class_name` unguarded (it crashed on every frame event). `useWorkflowEditor.save()` returns
+  success; DeployDialog no longer publishes after a failed save.
+- **Verification:** ai-service `go build`/`go vet` (Windows + `GOOS=linux`) and full `go test ./...`
+  pass; quicksetup 21 tests + model resolver table test. Regression fixture reconstructs
+  `sizemark ocr tl5` from the editor screenshot (the production DB read was not permitted this
+  session) and asserts the **exact reported code is rejected** with the `character` and `zone_id`
+  violations, with a negative control; disabling the contract check turned
+  `TestGenerateLogicCodeRetriesTheUserReportedCodeIntoCorrectOCR` red, re-enabling it green. Dry-run
+  tests ran real Python 3.12 locally and, as root in `golang:1.24-alpine`, proved the uid drop to
+  65534 (no `/root` access), `MemoryError` on a 900 MB allocation, and the CPU kill.
+  frontend-v2 `tsc`, `eslint` (changed files) and `npm run build` pass. **Not verified:** no browser
+  run (the new endpoint is not deployed yet), no generation against the production LLM.
+- **Known limitations:** frame events cannot carry snapshot/object_crop evidence, which matters for
+  OCR use (runtime gap, not addressed here); the dry-run skips code importing installed third-party
+  packages absent from the ai-service image; the contract check is conservative and leaves untyped
+  values (dynamic keys, values passed through variables) to the dry-run.
+- **Also this session:** `edge-agent` local UI (`:9090`) gained an editable Edge Key field
+  (`handleSaveConfig` accepts `edge_key`, blank keeps the current one; project/device type stay
+  Registry-owned); deployed to `192.168.98.245`, which then connected. Workspace `CLAUDE.md` gateway
+  address updated to `192.168.100.9`.
+- **Version bump:** `platform_version` 0.1.15→0.1.16, `ai_service` 0.1.2→0.1.3, `frontend`
+  0.1.2→0.1.3 (`frontend-v2/package.json` 0.1.0→0.1.1), `edge_agent` 1.9.19→1.9.20.
+- **Deployed (operator ran the rollout; images built locally and shipped with `docker save | ssh
+  docker load`):** `192.168.100.5` `AI_SERVICE_IMAGE=ai-service:1.10.16-logic-grounding` (previous
+  `1.10.15-camera-last-error`, `.env.bak-pre-logic-grounding` kept for rollback); `192.168.100.6`
+  `ai-frontend-v2:1.0.3-logic-grounding` (previous `1.0.2-node-buttons`,
+  `docker-compose.yml.bak-1.0.2`). Checked: `/health` healthy, `python3` 3.12.14 in the container,
+  no errors in logs, gateway `/` 200, `logic-context` route present in OpenAPI and 401 without
+  auth, frontend container healthy.
+- **Found after the deploy request, before rollout:** a second pre-deploy generation used
+  `class_name = obj.class_name` then `'character' in class_name.lower()`. The new contract check
+  rejects its `obj.zone_*`/`inside`/`transition` reads, but a class name copied into a local
+  variable and a substring test are not checked yet (the dry-run passes such code with a "no
+  EventLog" note). Tracked in Phase 4 Next.
+- **Regression found on first live use, fixed:** every Generate logic call returned 422 "validation
+  failed" in ~0.2 ms — huma rejected the body (`expected required property zones to be present`)
+  because frontend-v2 stopped sending the unused `zones` field while the input struct still declared
+  it without `omitempty`. `zones` is now optional (still accepted for the legacy frontend).
+  `TestGenerateQuickSetupCodeBodyAcceptsWithAndWithoutZones` posts both shapes through huma: it
+  failed with the exact production error before the fix and passes after; full `go test ./...`
+  green. `ai-service:1.10.17-optional-zones` rolled out on `192.168.100.5` (operator).
+  Version: `platform_version` 0.1.16→0.1.17, `ai_service` 0.1.3→0.1.4.
+- **Deploy blocked by Event node config, fixed (frontend-v2):** Review & Deploy failed with
+  `schema_version must be a positive integer · output_schema must be a JSON object ·
+  persistence_mode must be none or full_payload`. The backend tool registry publishes defaults only
+  as `config_schema` property `default`s (there is no `default_config`), and `EventConfig` renders
+  those defaults without storing them, so a seeded Event node carried only `event_type`.
+  `lib/workflowEditor/configDefaults.ts` (`withConfigDefaults`) now stores every schema default on
+  add, on seed, and when an existing Workflow is opened (which marks it unsaved so the repair is
+  saved). Backend `TestEventSchemaDefaultsSatisfyEventValidation` proves registry defaults +
+  `event_type` pass `validateEventToolConfig`, and reproduces the three reported errors without
+  them. frontend-v2 `tsc`/`eslint` clean; built `ai-frontend-v2:1.0.4-config-defaults`, loaded on
+  `192.168.100.6`, rolled out (operator). Version: `platform_version` 0.1.17→0.1.18,
+  `frontend` 0.1.3→0.1.4 (`frontend-v2/package.json` 0.1.1→0.1.2). Checked the helper against
+  the Event manifest marshalled exactly as the API serves it: it stores `schema_version` 1,
+  `output_schema`, `persistence_mode` `full_payload`, `retention_days` 30, is idempotent, and keeps
+  author values.
+- **Node Setup: per-node save + saved/valid check; zones drawn on a still frame (frontend-v2,
+  requested "save config by node … ติกถูกสีเขียว" and "ไม่ต้องเปิด stream ตลอด"):**
+  `useWorkflowEditor` now derives `dirty` and per-node unsaved state by comparing the current
+  definition with the last saved draft (instead of a manually set flag), adds `saveNode(id)` which
+  writes only that node's config onto the saved draft (other nodes' edits, `main.py` and removals
+  stay unsaved), and validates every saved draft with the backend validator Deploy uses, mapping
+  errors to nodes. Each node shows an amber dot (unsaved), a red icon plus the messages (saved but
+  would fail Deploy), or a green check (saved and valid) — previously the check meant only "schema
+  `required` fields present", which Camera in edge-camera mode could never satisfy. The zone editor
+  no longer keeps the WebRTC preview open while a Camera node is expanded: `useCameraFrame` opens
+  it only until one frame decodes, stores it as a still (cached per camera for the session) and
+  closes the stream; "Refresh frame" repeats that, and "Live view" streams on demand and stops by
+  itself after 60 s, keeping its last frame. `tsc`, `eslint`, `npm run build` clean. **Not
+  verified in a browser** (no authenticated session here); built `ai-frontend-v2:1.0.5-node-save`
+  (includes 1.0.4) and loaded on `192.168.100.6`, rollout pending (operator). Version:
+  `platform_version` 0.1.18→0.1.19, `frontend` 0.1.4→0.1.5 (`frontend-v2/package.json` 0.1.2→0.1.3).
+  Rolled out (operator).
+- **GigE CUDA crash — root cause found, fix installed on `.245`, production verification pending
+  (Phase 11 "eliminate the CUDA trigger"):** after deploying `sizemark ocr tl5`, inference ran ~55 s
+  (5–9 characters/frame at 0.93–0.98) and then failed with `cudaMemset2DAsync …
+  cudaErrorIllegalAddress` + `nvbufsurftransform_copy … Failed in mem copy`; the poisoned process
+  made the next `/live` Raw session segfault. Reproduced **without a camera** on `.245` by mirroring
+  the production chain (videotestsrc BGR 1600×1120 @45 fps → videoconvert → nvvideoconvert →
+  nvstreammux 1280×720 → nvinfer, production engine + config): with the host→NVMM upload
+  `nvvideoconvert` on its Jetson default (VIC) every run failed — 1:40, 1:09 (no mux scaling), 0:19
+  (standard 1920×1080, so padding is not the cause), 0:39 and 0:39 (mux or nvinfer moved to GPU but
+  upload still on VIC). With only the upload on the GPU (`compute-hw=1`) it ran 6 min clean, then a
+  20-min soak ~38,400 frames with 0 errors; all-GPU also 20 min / ~27,000 frames / 0 errors. Only
+  the GigE/MVS path does a host→NVMM upload (RTSP decodes straight into NVMM), which is why only
+  GigE Edges hit this. Fix: `deepstream-runtime` `compute_hw.ipp` — the MVS ingest `nvvideoconvert`
+  runs on the GPU; mux/nvinfer/preview keep their defaults; `EDGE_COMPUTE_HW=default` reverts
+  without a rebuild. Built on `.245` (warning-free, self-tests pass, SHA-256
+  `6e27d2521d97b1c02dba95d94499ada3eeef128d454d6dee073ef690dffd945d`),
+  `deploy/install-edge-vic-upload-fix.sh` (checksum, self-tests, backup, rollback); installed by
+  the operator at 15:30, 0 mem-copy/illegal-address errors since. **Not yet verified in
+  production:** since 15:30:48 the device reports as Edge `edge-8gb-tl5` and runs no inference
+  branch, so the fix has not yet carried a real deployment. Version: `platform_version`
+  0.1.19→0.1.20, `edge_agent` 1.9.20→1.9.21.
+  **Verified in production (same day):** `sizemark ocr tl5` redeployed to `edge-8gb-tl5` at
+  16:54:20; 27 minutes of continuous inference on the real GigE camera with 0 mem-copy /
+  illegal-address / cudaError and 0 crash restarts (before the fix it crashed within ~55 s every
+  time). Real detections observed (0.85–0.97 per character) when a marked item was in view.
+- **`/live` black flicker — traced, fix installed, awaiting browser confirmation:** the preview
+  alternated a clean frame with solid black. Ruled out by measurement on `.245`: the camera (every
+  frame 77–82 mean, never black, 0 lost GigE packets), the GPU upload (0 black frames on GPU or VIC,
+  with inference running), the NVENC encoder (encode→decode, and FFmpeg strict software decode, 0
+  errors), the viewer leg's leaky queue (0 overruns — it drops no encoded frames), the network to
+  the browser (1,000 video-sized packets, 0% loss, 1.4 ms) and renegotiation (one offer/answer).
+  One real defect found: the MVS feed caps declared a fixed 15 fps while the camera delivers
+  ~52 fps, so NVENC budgeted bits for 15 fps — offline, the same stream came out at ~6.9 Mbps
+  (3.4× the 2 Mbps target) labelled H.264 level 3.1, too low for 720p at 50 fps; declaring 50 fps
+  gave ~3 Mbps (worst-case pattern) at level 3.2. Fix (`mvs_camera.ipp`): the feed declares the
+  camera's own `ResultingFrameRate` (fallback `AcquisitionFrameRate`) and replaces it with the
+  measured delivery rate whenever that is >20% off over a 2 s window — no fixed rate. Installed on
+  `.245` (SHA-256 `86de0b0722cef0845f2b136cde01354bb2b58fbdb6d00420bf03316858de2ccf`, logs
+  "preview feed 1600x1120 at 52.06 fps (camera)"); `deploy/install-edge-vic-upload-fix.sh`
+  updated to this build. **Not yet confirmed that it removes the flicker** — needs a browser check
+  (and `chrome://webrtc-internals` stats if it persists). Temporary diagnostics used for the
+  investigation were removed. Version: `platform_version` 0.1.20→0.1.21, `edge_agent`
+  1.9.21→1.9.22.
+
+### 2026-09-25 (edge-agent — preview diagnostics for the WebRTC ICE failure)
+
+- **Problem:** the browser reported "WebRTC connection failed — … media path (ICE)". Logs for session
+  `6b473b09` showed the Agent's relay goroutine ending silently at 17:34:45, and the native viewer
+  leg kept streaming for 3m46s after the browser deleted the session — cause unknown. The company
+  bandwidth limit is a candidate. Per request, no fix yet: logging added so the scenario can be
+  reproduced and read.
+- **Delivered:** `live_preview.go` logs "relay started", the exit reason on every exit path, whether
+  `stop_preview` was delivered, poll errors, the backend's terminal status and native `preview_state`;
+  `StopPreview` now returns an error. Native runtime logs `stop_preview` (including unknown sessions)
+  and per-viewer WebRTC stats every 5 s (sent packets/bytes, PLI, NACK, browser-reported loss, RTT,
+  jitter). Installed on `edge-8gb-tl5` 2026-09-25 07:44 (backups `/usr/local/bin/*.bak.<ts>`);
+  recorder `/tmp/scenario-rec.sh` writes filtered journal to `/tmp/scenario/edge.log` and NIC
+  counters every 5 s to `/tmp/scenario/net.log`.
+- **Pending:** reproduce, read logs, then decide the fix (including the leaked viewer leg).
+  Version: `platform_version` 0.1.21→0.1.22, `edge_agent` 1.9.22→1.9.23.
+
+### 2026-09-25 (edge-agent — black flicker in GigE live preview fixed)
+
+- **Problem:** /live (RAW and AI overlay) flickered black on the GigE camera of `edge-8gb-tl5`. A
+  frame-by-frame read of a screen recording showed about half the frames fully black (0,0,0 inside
+  the video area). Browser stats showed 0 loss, so the network and bandwidth limit were ruled out.
+  A new camera-side check (`frame-quality`: sampled luma + `nLostPacket`) showed 0 dark frames and
+  0 lost packets, so the black frames were created in the pipeline.
+- **Root cause:** since 2026-09-24 the GigE host→NVMM upload runs on the GPU (`compute_hw.ipp`,
+  VIC-crash fix), and that copy is asynchronous. The preview transcode leg's `nvvideoconvert`
+  (NVMM→NV12 for NVENC) ran on VIC and read surfaces before the upload had landed.
+- **Fix:** `ensure_preview_transcode` runs that convert on the GPU too when the source is an MVS
+  feed (`use_gpu_for_upload(convert)`); RTSP sources are unchanged. Confirmed with the user in
+  AI overlay mode (flicker gone) using a temporary env toggle, then made permanent; toggle and probe
+  removed. `frame-quality` stays, logged every 60 s. Installed on `edge-8gb-tl5` (sha `0053d951…`);
+  `deploy/install-edge-vic-upload-fix.sh` points to this build.
+- **Open:** (1) the inference branch (`nvstreammux`/`nvinfer`) consumes the same GPU-uploaded
+  surfaces on its default engine. It is not verified whether it also sees unfinished surfaces
+  (`yolo-parser` logs `max_conf=0.00000` constantly on this deployment). (2) New relay logging
+  caught session `373c55c6` ending after 1 s on backend `HTTP 500: failed to relay signal`
+  (preview ICE relay). ai-service side not yet investigated. (3) Frontend reuses the old
+  RTCPeerConnection after an Edge restart/mode switch ("order of m-lines … doesn't match"); a page
+  refresh works around it. Version: `platform_version` 0.1.22→0.1.23, `edge_agent` 1.9.23→1.9.24.
+
+### 2026-09-25 (edge-agent — GigE inference went blind after a live preview opened)
+
+- **Problem:** on `edge-8gb-tl5` the detector's `max_conf` fell to exactly `0.00000` (an empty scene
+  still gives ~0.001) whenever the live preview leg attached, and stayed there after live closed
+  until a restart or a later re-attach. It looked tied to AI-overlay mode but was not: the overlay
+  path only reads metadata. The trigger was the preview leg joining the NVMM tee. It happened at
+  random per attach (08:47 did not trigger; 08:27 cleared it).
+- **Evidence:** a temporary luma probe on the nvstreammux sink (NvBufSurfaceMap, CPU) read Y=0 on
+  105/105 samples after an attach (never written; video black is 16) while surface metadata
+  (memType 4, NV12, 1600x1120, pitch 1792) did not change. With a temporary toggle putting
+  nvstreammux + nvinfer scaling on the GPU, the same probe still read 0. But the model kept
+  detecting (0.94–0.98) through 5 AI-mode opens. So after renegotiation, the GPU-uploaded GigE
+  surfaces (`compute_hw.ipp`) are readable only on the GPU, and VIC/CPU reads return zeros. The same
+  mechanism caused this morning's preview flicker (entry above; its "async race" explanation is
+  superseded by this).
+- **Fix:** `branch_needs_gpu_scaling` marks a branch fed by an MVS camera (when the GPU upload is on).
+  Such a branch sets `nvstreammux compute-hw=GPU` and `scaling-compute-hw=1` in the nvinfer config.
+  RTSP-only branches are unchanged; `EDGE_COMPUTE_HW=default` reverts upload and scaling together.
+  Diagnostic probes and toggle removed. Installed on `edge-8gb-tl5` (sha `65f6a4f5…`, self-tests
+  pass), log "branch … scales on the GPU (GigE source)".
+- **Open:** any future VIC/CPU consumer of a GigE NVMM feed must also convert on the GPU. This
+  includes the GigE evidence snapshot leg (`nvjpegenc`), not built yet ("camera not buffered"),
+  and a VIC-based tracker config. Version: `platform_version` 0.1.23→0.1.24, `edge_agent`
+  1.9.24→1.9.25.
+
+### 2026-09-25 (frontend-v2 — live AI overlay boxes stacked; new box style)
+
+- **Problem:** on /live AI overlay for `sizemark ocr tl5`, detections piled up into a solid green
+  band with unreadable labels. The model returned 7–9 characters per frame. Cause: boxes were
+  keyed `${track_id}-${class_id}`, and with tracking off every object has `track_id -1`, so repeated
+  characters had duplicate React keys and stale boxes were never removed. Labels also always showed
+  `#-1`, and the SVG used a 0–1 viewBox with `preserveAspectRatio="none"`, stretching text.
+- **Delivered:** `components/projects/live/DetectionOverlay.tsx` draws in video pixel space
+  (intrinsic `videoWidth/Height`): a faint outline + fill, bold corner brackets, and a white outlined
+  label. Wide boxes get "Class [track] · NN%" right-aligned above; narrow boxes get only the class,
+  centred. Track id is hidden when `track_id < 0`, and boxes are keyed by position.
+  `LiveMonitorView` uses it. `tsc --noEmit` and eslint are clean; the look was checked by rendering
+  the component over a frame from the recording. Deployed 2026-09-25 as `ai-frontend-v2:1.0.6-live-overlay` on 100.6 (backup `docker-compose.yml.bak-1.0.5`).
+  Version: frontend-v2 0.1.3→0.1.4, `platform_version` 0.1.24→0.1.25.
+
+### 2026-09-25 (live preview — first session of an open died; backend 500 "failed to relay signal")
+
+- **Problem:** many /live opens failed within 1–2 s ("Live preview negotiation failed — … order of
+  m-lines in subsequent offer doesn't match", or an ICE error), and the user pressed Start again.
+  Meanwhile the Edge logged `HTTP 500: failed to relay signal` on its ICE trickle. ai-service
+  request logs showed the order: the browser answered, then DELETEd the session, and the Edge's
+  next ICE POSTs hit the ended session → hub `ErrLiveSessionTerminal` → unmapped → 500.
+- **Root cause:** the native runtime created an offer on **every** webrtcbin `on-negotiation-needed`.
+  A repeat after the first offer reached a browser that had already answered, and it failed there.
+  The same cause produced the "m-lines" error reported at 08:18, first taken for RTCPeerConnection
+  reuse; `runWebRTC` builds a new peer per session, so that guess is withdrawn.
+- **Fix:**
+  - **edge-agent native:** `PreviewSignalCtx.offered` (atomic) allows one offer per session;
+    repeats are logged ("ignoring repeated negotiation-needed").
+  - **edge-agent Go:** `liveSessionGone` (404/410) stops retries and ends the relay quietly
+    ("session already closed by the browser"), with no `reportLiveFailure`.
+  - **ai-service:** `livepreview.pushSignal` classifies a failed push as `ErrNotFound`/new
+    `ErrSessionEnded`, and the handler maps `ErrSessionEnded` to 410.
+  - **frontend-v2:** a remote ICE candidate that `addIceCandidate` rejects is logged and skipped
+    instead of ending the session.
+- **Verification:** Go `go vet` + `go test ./...` (edge-agent, incl. new
+  `TestLiveSessionGoneOnlyForMissingOrEndedSessions`); ai-service livepreview/handler/hub tests
+  incl. new `TestPushEdgeSignal_EndedSessionIsGoneNotServerError`; frontend `tsc` + eslint clean;
+  native build clean, self-tests pass. Edge installed 10:03 (runtime sha `628a1822…`, agent
+  `2641849a…`). Images built locally: `ai-frontend-v2:1.0.7-live-ice`,
+  `ai-service:1.10.18-live-gone`. **Rollout to 100.6/100.5 left to the user.**
+- Version: `platform_version` 0.1.25→0.1.26, `edge_agent` 1.9.25→1.9.26, `ai_service` 0.1.4→0.1.5,
+  frontend-v2 0.1.4→0.1.5.

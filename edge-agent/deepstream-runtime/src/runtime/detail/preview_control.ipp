@@ -63,7 +63,11 @@ void handle_remove_camera(Manager& manager, JsonObject* obj) {
 void stop_preview_session(Manager& manager, const std::string& session_id,
                           const std::string& reason) {
   auto it = manager.previews.find(session_id);
-  if (it == manager.previews.end()) return;
+  if (it == manager.previews.end()) {
+    log_line("", "stop_preview for unknown session " + session_id + " (" + reason + ")");
+    return;
+  }
+  log_line(it->second->camera_key, "stop_preview session " + session_id + " (" + reason + ")");
   const std::string camera_key = it->second->camera_key;
   teardown_preview(manager, *it->second);
   manager.previews.erase(it);

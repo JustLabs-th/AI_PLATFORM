@@ -19,6 +19,7 @@ std::string write_infer_config(const WorkflowBranch& branch, BranchModel& model,
       // 1.0 and turning almost every one of its 300 candidates into an object.
       << "net-scale-factor=0.00392156862745098\n"
       << "maintain-aspect-ratio=1\nsymmetric-padding=1\n";
+  if (branch.gpu_scaling) out << "scaling-compute-hw=1\n";  // see compute_hw.ipp
   if (model.task == "pose") {
     // Phase 2 parses the raw pose tensor metadata. process-mode=1 is full
     // frame; this must never crop pose input to the pallet detection.

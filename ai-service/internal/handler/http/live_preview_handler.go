@@ -534,6 +534,8 @@ func livePreviewErrStatus(err error) int {
 	switch {
 	case errors.Is(err, livepreviewuc.ErrNotFound):
 		return http.StatusNotFound
+	case errors.Is(err, livepreviewuc.ErrSessionEnded):
+		return http.StatusGone
 	case errors.Is(err, livepreviewuc.ErrForbidden):
 		return http.StatusForbidden
 	case errors.Is(err, livepreviewuc.ErrFrameTooLarge):

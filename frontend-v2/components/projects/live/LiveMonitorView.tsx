@@ -5,6 +5,7 @@ import { Play, Square } from "lucide-react";
 import { useCameraLivePreview } from "@/hooks/useCameraLivePreview";
 import type { EdgeCameraStatus } from "@/lib/projectEdgesApi";
 import type { WorkflowDeployment } from "@/lib/deploymentsApi";
+import { DetectionOverlay } from "./DetectionOverlay";
 
 type Mode = "raw" | "ai";
 
@@ -23,7 +24,8 @@ export function LiveMonitorView({ projectKey, deployment, cameras }: LiveMonitor
   const videoRef = useRef<HTMLVideoElement>(null);
   const [cameraId, setCameraId] = useState(cameras[0]?.id ?? "");
   const [mode, setMode] = useState<Mode>("ai");
-  const [aspect, setAspect] = useState(16 / 9);
+  const [videoSize, setVideoSize] = useState({ width: 1280, height: 720 });
+  const aspect = videoSize.width / videoSize.height;
 
   const { previewState, previewError, mediaStream, overlay, startLive, stopLive } =
     useCameraLivePreview(projectKey);
@@ -142,52 +144,17 @@ export function LiveMonitorView({ projectKey, deployment, cameras }: LiveMonitor
               playsInline
               onLoadedMetadata={(e) => {
                 const v = e.currentTarget;
-                if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight);
+                if (v.videoWidth && v.videoHeight) setVideoSize({ width: v.videoWidth, height: v.videoHeight });
               }}
               className="absolute inset-0 h-full w-full object-fill"
             />
             {mode === "ai" && (
-              <svg
-                viewBox="0 0 1 1"
-                preserveAspectRatio="none"
-                className="pointer-events-none absolute inset-0 h-full w-full"
-              >
-                {zones.map((zone) => (
-                  <polygon
-                    key={zone.id}
-                    points={zone.polygon.map((p) => `${p.x},${p.y}`).join(" ")}
-                    fill="rgba(109,40,217,0.10)"
-                    stroke="#6d28d9"
-                    strokeWidth="0.003"
-                  />
-                ))}
-                {objects.map((o) => {
-                  const [x, y, w, h] = o.bbox;
-                  return (
-                    <g key={`${o.track_id}-${o.class_id}`}>
-                      <rect
-                        x={x}
-                        y={y}
-                        width={w}
-                        height={h}
-                        fill="none"
-                        stroke="#a3e635"
-                        strokeWidth="0.003"
-                      />
-                      <rect
-                        x={x}
-                        y={Math.max(0, y - 0.035)}
-                        width={Math.min(w, 0.28)}
-                        height="0.035"
-                        fill="rgba(0,0,0,0.75)"
-                      />
-                      <text x={x + 0.004} y={Math.max(0.025, y - 0.009)} fill="#fff" fontSize="0.022">
-                        {o.class_name} {(o.confidence * 100).toFixed(0)}% #{o.track_id}
-                      </text>
-                    </g>
-                  );
-                })}
-              </svg>
+              <DetectionOverlay
+                objects={objects}
+                zones={zones}
+                width={videoSize.width}
+                height={videoSize.height}
+              />
             )}
           </div>
         ) : (
