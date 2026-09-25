@@ -73,11 +73,7 @@ func writeEventKinds(b *strings.Builder, lc LogicContext) {
 			}
 			fmt.Fprintf(b, "Fields: camera_key (str), frame_num (int), frame_pts_ns (int), occurred_at (str), models %s.\n", modelsShape)
 			b.WriteString("Detect this kind with event.get(\"models\"). It has NO class_name, confidence, bbox, track_id, zone or transition fields at the top level: those live on each object inside models.\n")
-			if kind.Name == eventKindFrame {
-				b.WriteString("Evidence on this kind: snapshot and object_crop are NOT captured (no exact-frame image travels with it); only video_before_sec/video_after_sec are recorded.\n")
-			} else {
-				b.WriteString("Evidence on this kind: snapshot, object_crop and video are all available.\n")
-			}
+			b.WriteString("Evidence on this kind: snapshot is captured when the camera keeps exact frames (GigE cameras, or cameras with zones) and skipped without error otherwise. object_crop needs a single top-level bbox, which this kind does not have, so do not request it. video_before_sec/video_after_sec are recorded only where the camera buffers video (RTSP cameras).\n")
 		case eventKindZone:
 			b.WriteString("Fields: camera_key (str), track_id (int), class_id (int), class_name (str), confidence (float), zone_id (str), zone_name (str), inside (bool), transition (\"entered\" or \"exited\"), bbox ([x, y, w, h] normalized), occurred_at (str). It has no models field.\n")
 			b.WriteString("Detect this kind with event.get(\"transition\"). An \"exited\" event for a track that vanished carries class_id -1, confidence 0 and a zero bbox.\n")

@@ -122,7 +122,20 @@ struct CameraSource
   GstElement *snapshot_encoder{};
   GstElement *snapshot_sink{}; // appsink
   GstPad *snapshot_tee_pad{};  // request pad on the NVMM tee
-  std::string snapshot_dir;    // <evidence_dir>/frames
+  std::string snapshot_dir;    // tmpfs, see snapshot_dir_for
+  // GigE cameras: exact frames are kept as the host BGR buffers the MVS
+  // thread pushes (refs, keyed by PTS) and JPEG-encoded on the CPU only when
+  // an event asks. See ensure_host_snapshots.
+  std::atomic<bool> host_snapshots{false};
+  gulong host_frame_probe_id{0};
+  std::mutex host_frames_mutex;
+  std::deque<std::pair<GstClockTime, GstBuffer*>> host_frames;
+  GstCaps* host_frame_caps{};  // guarded by host_frames_mutex
+  std::mutex host_jpeg_mutex;
+  GstElement* host_jpeg_pipeline{};  // appsrc -> jpegenc -> appsink, guarded by host_jpeg_mutex
+  GstElement* host_jpeg_src{};
+  GstElement* host_jpeg_sink{};
+  int host_jpeg_logged{0};
   // Written by the appsink's streaming thread, read by the zone probe's
   // streaming thread — different threads, so this needs a real lock rather
   // than the atomics used for the plain counters elsewhere.

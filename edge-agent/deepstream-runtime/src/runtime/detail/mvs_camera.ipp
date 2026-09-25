@@ -1075,6 +1075,7 @@ bool build_mvs_ingest_source(Manager& manager, CameraSource& source, JsonObject*
 
 void teardown_mvs_ingest_source(Manager& manager, CameraSource& source) {
   if (!source.mvs_appsrc) return;
+  stop_host_snapshots(source);  // holds refs to appsrc buffers and a probe on its pad
   mvs_stop_preview_feed();
   GstElement* cpu_caps = GST_ELEMENT(g_object_get_data(G_OBJECT(source.mvs_appsrc), "mvs-cpu-caps"));
   for (GstElement* element : {source.nvmm_tee, source.mvs_caps, source.mvs_nv_convert,

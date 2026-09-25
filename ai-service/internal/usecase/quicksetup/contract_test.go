@@ -56,7 +56,8 @@ func TestPromptStatesTheSizemarkNodeSetup(t *testing.T) {
 		"sort them left to right by bbox[0]",
 		"No camera zones are configured",
 		`"sizemark.read"`,
-		"snapshot and object_crop are NOT captured",
+		"snapshot is captured when the camera keeps exact frames (GigE cameras",
+		"object_crop needs a single top-level bbox",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt is missing %q:\n%s", want, prompt)
