@@ -4,6 +4,7 @@ import { Pencil, Trash2 } from "lucide-react";
 import type { DashboardWidget } from "@/lib/dashboardsApi";
 import { AnalyticsWidget } from "./AnalyticsWidget";
 import { EventFeedWidget } from "./EventFeedWidget";
+import { EventTableWidget } from "./EventTableWidget";
 
 const SPAN: Record<number, string> = {
   3: "md:col-span-3",
@@ -30,7 +31,6 @@ export function DashboardWidgetCard({
   onEdit,
   onDelete,
 }: DashboardWidgetCardProps) {
-  const isFeed = widget.type === "table" || widget.type === "latest_evidence";
 
   return (
     <div
@@ -56,7 +56,9 @@ export function DashboardWidgetCard({
         )}
       </div>
 
-      {isFeed ? (
+      {widget.type === "table" ? (
+        <EventTableWidget projectKey={projectKey} widget={widget} />
+      ) : widget.type === "latest_evidence" ? (
         <EventFeedWidget projectKey={projectKey} widget={widget} />
       ) : (
         <AnalyticsWidget projectKey={projectKey} widget={widget} timeRange={timeRange} />

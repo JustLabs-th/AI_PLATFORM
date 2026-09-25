@@ -37,6 +37,7 @@ export function AnalyticsWidget({
 }) {
   const [points, setPoints] = useState<AnalyticsPoint[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -45,6 +46,7 @@ export function AnalyticsWidget({
     Promise.resolve().then(() => {
       if (!active) return;
       setLoading(true);
+      setError("");
       const { start, end } = rangeDates(timeRange);
       queryEventAnalytics(projectKey, {
         start,
@@ -61,8 +63,11 @@ export function AnalyticsWidget({
         .then((p) => {
           if (active) setPoints(p);
         })
-        .catch(() => {
-          if (active) setPoints([]);
+        .catch((cause: unknown) => {
+          if (!active) return;
+          // Surface it: a failed query used to render as a KPI of 0.
+          setPoints([]);
+          setError(cause instanceof Error ? cause.message : "Failed to query analytics");
         })
         .finally(() => {
           if (active) setLoading(false);
@@ -78,6 +83,14 @@ export function AnalyticsWidget({
       <div className="flex h-40 items-center justify-center">
         <span className="loading loading-spinner loading-sm text-primary" />
       </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <p role="alert" className="py-6 text-center text-sm text-error">
+        {error}
+      </p>
     );
   }
 

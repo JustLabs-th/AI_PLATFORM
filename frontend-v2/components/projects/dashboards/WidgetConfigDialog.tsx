@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { EventCatalogEntry } from "@/lib/eventsApi";
 import type { DashboardWidget, Measure, WidgetType } from "@/lib/dashboardsApi";
+import { TableWidgetConfig } from "./TableWidgetConfig";
 
 const WIDGET_TYPES: WidgetType[] = ["kpi", "line", "bar", "pie", "table", "latest_evidence"];
 const MEASURES: Measure[] = ["count", "sum", "avg", "min", "max", "distinct_count"];
@@ -104,6 +105,8 @@ export function WidgetConfigDialog({ catalog, widget, onApply, onClose }: Widget
  </select>
  </label>
  </div>
+
+ {form.type === "table" && <TableWidgetConfig fields={fields} widget={form} onChange={patch} />}
 
  {isAnalytic(form.type) && (
  <>
