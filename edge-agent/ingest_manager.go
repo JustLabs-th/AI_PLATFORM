@@ -755,12 +755,16 @@ func (m *IngestManager) SendPreviewICE(ctx context.Context, sessionID, candidate
 	return m.sendControl(ctx, ingestControlOp{Op: "preview_ice", SessionID: sessionID, Candidate: candidate, MLine: mline})
 }
 
-func (m *IngestManager) StopPreview(ctx context.Context, sessionID string) {
+// StopPreview asks the native runtime to tear the viewer leg down. The
+// returned error means the stop never reached it and the leg may still be
+// streaming.
+func (m *IngestManager) StopPreview(ctx context.Context, sessionID string) error {
 	m.mu.Lock()
 	cameraKey := m.previewSessionCamera[sessionID]
 	m.mu.Unlock()
-	_ = m.sendControl(ctx, ingestControlOp{Op: "stop_preview", SessionID: sessionID})
+	err := m.sendControl(ctx, ingestControlOp{Op: "stop_preview", SessionID: sessionID})
 	m.releasePreview(sessionID, cameraKey)
+	return err
 }
 
 func (m *IngestManager) sendControl(ctx context.Context, op ingestControlOp) error {

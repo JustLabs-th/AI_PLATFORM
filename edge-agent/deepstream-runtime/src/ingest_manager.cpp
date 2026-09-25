@@ -43,6 +43,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -118,6 +119,7 @@ constexpr guint kSnapshotMaxFiles = 64;
 #include "runtime/detail/geometry_zone.ipp"
 #include "runtime/detail/manager_types.ipp"
 #include "runtime/detail/logging_stats.ipp"
+#include "runtime/detail/compute_hw.ipp"
 #include "runtime/detail/rtsp_ingest.ipp"
 #include "runtime/detail/evidence_snapshot.ipp"
 #include "runtime/detail/webrtc_preview.ipp"

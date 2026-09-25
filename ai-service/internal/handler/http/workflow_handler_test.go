@@ -1,11 +1,13 @@
 package http
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/humatest"
 )
 
 func TestWorkflowResponseSchemasHaveUniqueNames(t *testing.T) {
@@ -16,6 +18,56 @@ func TestWorkflowResponseSchemasHaveUniqueNames(t *testing.T) {
 	}
 	for _, output := range outputs {
 		registry.Schema(reflect.TypeOf(output), true, "")
+	}
+}
+
+// Regression (2026-09-24): frontend-v2 stopped sending the unused `zones`
+// field and every generate request failed huma's body validation (422
+// "validation failed") before reaching the handler. Both shapes must pass.
+func TestGenerateQuickSetupCodeBodyAcceptsWithAndWithoutZones(t *testing.T) {
+	_, api := humatest.New(t)
+	huma.Register(api, huma.Operation{
+		OperationID: "generate-quick-setup-code",
+		Method:      "POST",
+		Path:        "/v1/projects/{project_key}/workflows/{workflow_key}/quick-setup/generate-code",
+	}, func(_ context.Context, _ *GenerateQuickSetupCodeInput) (*GenerateQuickSetupCodeOutput, error) {
+		return &GenerateQuickSetupCodeOutput{}, nil
+	})
+	for name, body := range map[string]map[string]any{
+		"frontend-v2 (no zones)":  {"extra_logic": "read the size mark"},
+		"legacy frontend (zones)": {"extra_logic": "read the size mark", "zones": []map[string]string{{"name": "Zone 1"}}},
+	} {
+		resp := api.Post("/v1/projects/p/workflows/w/quick-setup/generate-code", body)
+		if resp.Code != 200 {
+			t.Fatalf("%s: status %d, body %s", name, resp.Code, resp.Body.String())
+		}
+	}
+}
+
+// frontend-v2 stores each tool's config_schema defaults on a node
+// (lib/workflowEditor/configDefaults.ts). An Event node built that way plus
+// the one field the author must type — event_type — has to publish.
+func TestEventSchemaDefaultsSatisfyEventValidation(t *testing.T) {
+	var schema struct {
+		Properties map[string]struct {
+			Default any `json:"default"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(toolRegistry["event"].ConfigSchema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	config := map[string]any{"event_type": "sizemark.read"}
+	for key, property := range schema.Properties {
+		if property.Default != nil {
+			config[key] = property.Default
+		}
+	}
+	if errs := validateEventToolConfig("event-node", config); len(errs) != 0 {
+		t.Fatalf("schema defaults do not satisfy the Event validator: %+v", errs)
+	}
+	// Negative control: the reported production failure — defaults never stored.
+	if errs := validateEventToolConfig("event-node", map[string]any{"event_type": "sizemark.read"}); len(errs) != 3 {
+		t.Fatalf("expected the three reported errors without defaults, got %+v", errs)
 	}
 }
 

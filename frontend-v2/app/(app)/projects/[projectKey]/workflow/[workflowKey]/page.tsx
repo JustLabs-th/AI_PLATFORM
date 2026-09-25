@@ -107,16 +107,23 @@ export default function WorkflowEditorPage() {
             onAddNode={editor.addNode}
             onUpdateConfig={editor.updateNodeConfig}
             onRemoveNode={editor.removeNode}
+            unsavedNodeIds={editor.unsavedNodeIds}
+            nodeErrors={editor.nodeErrors}
+            validated={editor.validated}
+            savingNodeId={editor.savingNodeId}
+            onSaveNode={editor.saveNode}
           />
         ) : tab === "code" ? (
           <GenerateCodeTab
             projectKey={projectKey}
             workflowKey={workflowKey}
-            nodes={editor.nodes}
             code={editor.codeSource}
             onCodeChange={editor.setCodeSource}
             extraLogic={editor.extraLogic}
             onExtraLogicChange={editor.setExtraLogic}
+            dirty={editor.dirty}
+            saving={editor.saving}
+            onSave={editor.save}
           />
         ) : (
           <DeployStatusTab projectKey={projectKey} workflowKey={workflowKey} active={tab === "status"} />

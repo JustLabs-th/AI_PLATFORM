@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo } from "react";
-import { useCameraLivePreview } from "@/hooks/useCameraLivePreview";
+import { useMemo } from "react";
+import { useCameraFrame } from "@/hooks/useCameraFrame";
 import { ZoneEditor, type CameraZone } from "./ZoneEditor";
 import type { EdgeWithCameras } from "@/lib/projectEdgesApi";
 
@@ -28,23 +28,8 @@ export function CameraConfig({ projectKey, nodeKey, config, edges, onChange }: C
     return cameras.find((c) => c.camera_key === config.camera_key)?.id ?? "";
   }, [mode, config.camera_key, cameras]);
 
-  const { previewState, previewError, mediaStream, startLive, stopLive } =
-    useCameraLivePreview(projectKey);
-
-  useEffect(() => {
-    // microtask-deferred (startLive setStates synchronously) — house pattern.
-    Promise.resolve().then(() => {
-      if (liveCameraId) void startLive(liveCameraId);
-      else void stopLive("idle");
-    });
-  }, [liveCameraId, startLive, stopLive]);
-
-  useEffect(
-    () => () => {
-      void stopLive("idle");
-    },
-    [stopLive]
-  );
+  // One still frame per camera for drawing; the stream is closed after it.
+  const frame = useCameraFrame(projectKey, liveCameraId);
 
   const cameraLabel =
     (config.camera_key as string) || (config.rtsp_url as string) || nodeKey;
@@ -168,12 +153,9 @@ export function CameraConfig({ projectKey, nodeKey, config, edges, onChange }: C
       <div className="rounded-box border border-base-300 p-3">
         <ZoneEditor
           cameraLabel={cameraLabel}
-          mediaStream={mediaStream}
-          previewState={previewState}
-          previewError={previewError}
+          frame={frame}
           hasLiveCamera={Boolean(liveCameraId)}
           directRtsp={mode === "direct_rtsp"}
-          onRetry={() => liveCameraId && void startLive(liveCameraId)}
           zones={zones}
           onChange={(next) => set("zones", next)}
         />

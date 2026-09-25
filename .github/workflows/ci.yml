@@ -112,7 +112,7 @@ jobs:
       - run: go build ./...
       - name: Build Linux ARM64 artifact
         run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o edge-agent-linux-arm64 .
-      - uses: actions/upload-artifact@v3
+      - uses: actions/upload-artifact@v4
         with:
           name: edge-agent-linux-arm64
           path: edge-agent/edge-agent-linux-arm64
@@ -184,6 +184,11 @@ jobs:
   secret-scan:
     name: Secret scan
     runs-on: ubuntu-latest
+    # gitleaks-action lists the PR's commits through the API on pull_request
+    # events; without this the token gets 403 and nothing is scanned.
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:

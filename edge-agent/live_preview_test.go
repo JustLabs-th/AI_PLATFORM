@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
 	"testing"
 	"time"
 )
@@ -236,5 +238,24 @@ func TestLookupCameraURL_AndCameraKeyKnown(t *testing.T) {
 	}
 	if got := lookupCameraURL(cfg, "cam1"); got != "rtsp://cam1.local/stream" {
 		t.Fatalf("unexpected URL: %q", got)
+	}
+}
+
+func TestLiveSessionGoneOnlyForMissingOrEndedSessions(t *testing.T) {
+	cases := []struct {
+		err  error
+		gone bool
+	}{
+		{&HTTPError{StatusCode: http.StatusNotFound}, true},
+		{&HTTPError{StatusCode: http.StatusGone}, true},
+		{fmt.Errorf("relay: %w", &HTTPError{StatusCode: http.StatusGone}), true},
+		{&HTTPError{StatusCode: http.StatusInternalServerError}, false},
+		{&HTTPError{StatusCode: http.StatusForbidden}, false},
+		{errors.New("connection refused"), false},
+	}
+	for _, c := range cases {
+		if got := liveSessionGone(c.err); got != c.gone {
+			t.Errorf("liveSessionGone(%v) = %v, want %v", c.err, got, c.gone)
+		}
 	}
 }

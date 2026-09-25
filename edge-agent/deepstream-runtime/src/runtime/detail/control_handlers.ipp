@@ -309,6 +309,7 @@ void handle_add_branch(Manager& manager, JsonObject* obj) {
 
   JsonArray* cameras = json_object_get_array_member(obj, "cameras");
   const int camera_count = static_cast<int>(json_array_get_length(cameras));
+  branch.gpu_scaling = branch_needs_gpu_scaling(manager, cameras);
 
   // The chain must exist before any leg, because a leg links into the mux.
   // Batch size is fixed at build time from the camera count, so a Workflow

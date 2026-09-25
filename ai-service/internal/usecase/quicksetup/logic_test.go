@@ -3,7 +3,7 @@ package quicksetup
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,74 +11,117 @@ import (
 	"time"
 )
 
-func TestGenerateLogicCodeOpenAICompatible(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// fakeLLM answers each chat completion with the next code in order and keeps
+// every request so tests can inspect the prompts.
+type fakeLLM struct {
+	t        *testing.T
+	codes    []string
+	requests []chatRequest
+}
+
+func (f *fakeLLM) server() *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
-			t.Fatalf("unexpected path %s", r.URL.Path)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer secret" {
-			t.Fatalf("unexpected authorization %q", got)
+			f.t.Fatalf("unexpected path %s", r.URL.Path)
 		}
 		var request chatRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Fatal(err)
+			f.t.Fatal(err)
 		}
-		if request.ResponseFormat.Type != "json_object" || len(request.Messages) != 2 {
-			t.Fatalf("unexpected request: %+v", request)
-		}
+		f.requests = append(f.requests, request)
+		code := f.codes[min(len(f.requests), len(f.codes))-1]
+		content, _ := json.Marshal(map[string]any{"code": code, "explanation": "generated", "warnings": []string{}})
 		w.Header().Set("Content-Type", "application/json")
-		response := chatResponse{Choices: []struct {
-			Message chatMessage `json:"message"`
-		}{
-			{Message: chatMessage{Role: "assistant", Content: `{"code":"def main(event):\n    if event.transition != \"entered\":\n        return None\n    return EventLog(payload=event.to_dict(), evidence=Evidence(snapshot=True))","explanation":"entry event","warnings":[]}`}},
-		}}
-		_ = json.NewEncoder(w).Encode(response)
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{
+			"message": map[string]any{"role": "assistant", "content": string(content)},
+		}}})
 	}))
+}
+
+func TestGenerateLogicCodeRetriesTheUserReportedCodeIntoCorrectOCR(t *testing.T) {
+	llm := &fakeLLM{t: t, codes: []string{userReportedCode, correctOCRCode}}
+	server := llm.server()
 	defer server.Close()
 
-	draft := json.RawMessage(`{"nodes":[{"id":"camera","type":"tool","data":{"toolType":"camera","nodeKey":"camera-1","config":{"camera_key":"cam1","rtsp_url":"rtsp://must-not-leak","zones":[{"id":"z1","name":"Zone 1","polygon":[[0,0],[1,0],[1,1]]}]}}}]}`)
-	uc := New(server.URL+"/v1", "qwen3.8-27b", 5*time.Second, "secret")
-	generated, err := uc.GenerateLogicCode(context.Background(), draft, PackageContext{}, "emit on entry")
+	uc := New(server.URL+"/v1", "qwen3.8-27b", 5*time.Second, WithAPIKey("secret"), WithModelResolver(sizemarkResolver(t)))
+	generated, err := uc.GenerateLogicCode(context.Background(), "project-1", json.RawMessage(sizemarkDraft), PackageContext{}, "อ่าน size mark แล้วบันทึกข้อความ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if generated.Code == "" || generated.Explanation != "entry event" {
-		t.Fatalf("unexpected generation: %+v", generated)
+	if generated.Code != correctOCRCode || len(llm.requests) != 2 {
+		t.Fatalf("expected the retry to return the corrected code, got %d requests: %q", len(llm.requests), generated.Code)
+	}
+	system := llm.requests[0].Messages[0].Content
+	if !strings.Contains(system, `"A","B","C"`) || !strings.Contains(system, "Tracking is OFF") {
+		t.Fatalf("system prompt does not carry the Node Setup:\n%s", system)
+	}
+	feedback := llm.requests[1].Messages[3].Content
+	if !strings.Contains(feedback, `"character" is not a valid class_name`) || !strings.Contains(feedback, `no field "zone_id"`) {
+		t.Fatalf("retry did not feed the contract violations back: %s", feedback)
 	}
 }
 
-func TestGenerateLogicCodeRetriesAfterValidationFailure(t *testing.T) {
-	attempts := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		attempts++
-		var request chatRequest
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Fatal(err)
-		}
-		if attempts == 2 {
-			if len(request.Messages) != 4 || !strings.Contains(request.Messages[3].Content, "unsupported operation: while") {
-				t.Fatalf("retry did not include validator feedback: %+v", request.Messages)
-			}
-		}
-		code := "def main(event):\n    while True:\n        pass"
-		if attempts == 2 {
-			code = "def main(event):\n    if event.class_name != \"chemical\":\n        return None\n    return EventLog(payload=event.to_dict())"
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{
-			"message": map[string]any{"role": "assistant", "content": fmt.Sprintf(`{"code":%q,"warnings":[]}`, code)},
-		}}})
-	}))
+func TestGenerateLogicCodeRunsTheDryRun(t *testing.T) {
+	python := testPython(t)
+	// Contract-valid (class_name exists on zone events and "forklift" is a real
+	// class) but it reads class_name unguarded, which crashes on frame events.
+	crashing := `def main(event):
+    if event.class_name == "forklift":
+        return EventLog(payload={"count": 1})
+    return None`
+	guarded := `def main(event):
+    if event.get("transition") != "entered":
+        return None
+    if event.class_name == "forklift":
+        return EventLog(payload={"count": 1}, evidence=Evidence(snapshot=True))
+    return None`
+	if reason := contractValidationError(crashing, buildContext(t, zoneDraft, zoneResolver(t))); reason != "" {
+		t.Fatalf("test premise broken, the contract check already rejects it: %s", reason)
+	}
+	llm := &fakeLLM{t: t, codes: []string{crashing, guarded}}
+	server := llm.server()
 	defer server.Close()
 
-	draft := json.RawMessage(`{"nodes":[{"id":"camera","type":"tool","data":{"toolType":"camera","nodeKey":"camera-1","config":{"camera_key":"cam1"}}}]}`)
-	uc := New(server.URL+"/v1", "qwen3.8-27b", 5*time.Second, "")
-	generated, err := uc.GenerateLogicCode(context.Background(), draft, PackageContext{}, "detect chemicals in ROI")
+	uc := New(server.URL+"/v1", "m", 5*time.Second, WithModelResolver(zoneResolver(t)), WithDryRunPython(python))
+	generated, err := uc.GenerateLogicCode(context.Background(), "project-1", json.RawMessage(zoneDraft), PackageContext{}, "record forklifts entering the bay")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if attempts != 2 || strings.Contains(generated.Code, "while") {
-		t.Fatalf("unexpected retry result attempts=%d code=%q", attempts, generated.Code)
+	if !strings.Contains(llm.requests[1].Messages[3].Content, "AttributeError: class_name") {
+		t.Fatalf("dry-run failure was not fed back: %s", llm.requests[1].Messages[3].Content)
+	}
+	if !strings.Contains(strings.Join(generated.Warnings, " "), "ran cleanly") {
+		t.Fatalf("expected the dry-run note in warnings, got %v", generated.Warnings)
+	}
+}
+
+func TestGenerateLogicCodeFailsAfterRepeatedViolations(t *testing.T) {
+	llm := &fakeLLM{t: t, codes: []string{userReportedCode}}
+	server := llm.server()
+	defer server.Close()
+
+	uc := New(server.URL+"/v1", "m", 5*time.Second, WithModelResolver(sizemarkResolver(t)))
+	_, err := uc.GenerateLogicCode(context.Background(), "project-1", json.RawMessage(sizemarkDraft), PackageContext{}, "read the size mark")
+	if !errors.Is(err, ErrInvalidGeneration) || !strings.Contains(err.Error(), "character") {
+		t.Fatalf("expected ErrInvalidGeneration naming the violation, got %v", err)
+	}
+}
+
+func TestGenerateLogicCodeNotConfigured(t *testing.T) {
+	_, err := New("", "m", time.Second).GenerateLogicCode(context.Background(), "p", json.RawMessage(sizemarkDraft), PackageContext{}, "x")
+	if !errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("expected ErrNotConfigured, got %v", err)
+	}
+}
+
+func TestDescribeLogicNeedsNoGenerator(t *testing.T) {
+	description, err := New("", "m", time.Second, WithModelResolver(sizemarkResolver(t))).
+		DescribeLogic(context.Background(), "project-1", json.RawMessage(sizemarkDraft), PackageContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(description.Context.Models) != 1 || !strings.Contains(description.GuidePrompt, "Return only one complete Python file") {
+		t.Fatalf("unexpected description: %+v", description)
 	}
 }
 
@@ -124,7 +167,6 @@ func TestMetadataLogicImportsFollowRuntimeLock(t *testing.T) {
 	if reason := metadataLogicValidationError(standard, allowedImportRoots(nil)); reason != "" {
 		t.Fatalf("standard library import rejected: %s", reason)
 	}
-
 	thirdParty := "import cv2\n\ndef main(event):\n    return None"
 	if reason := metadataLogicValidationError(thirdParty, allowedImportRoots(nil)); reason == "" {
 		t.Fatal("uninstalled third-party import was accepted")
@@ -135,33 +177,24 @@ func TestMetadataLogicImportsFollowRuntimeLock(t *testing.T) {
 	}
 }
 
-func TestLogicRequirementValidationRejectsConfidenceForClassCounts(t *testing.T) {
-	prompt := "จับ object ภายใน ROI: chemical >= 1 ส่ง 1 ไปยัง API และถ้าไม่มี case ให้ส่ง 0"
-	capabilities := []capabilityNode{
-		{NodeKey: "variables-1", ToolType: "variables"},
-		{NodeKey: "http-1", ToolType: "http"},
-	}
-	wrong := `def main(event):
-    if event.class_name == "chemical" and event.confidence >= 1.0:
-        return EventLog(payload={"value": 1})
-    return EventLog(payload={"value": 0})`
-	if reason := logicRequirementValidationError(prompt, wrong, capabilities); !strings.Contains(reason, "distinct objects") {
-		t.Fatalf("expected class-count semantic rejection, got %q", reason)
-	}
-
-	correctShape := `def main(event):
-    state_name = "tracks:" + event.camera_key
-    tracks = tools.variables.get("variables-1", state_name, {})
-    track_id = str(event.track_id)
-    if event.transition == "entered":
-        tracks[track_id] = event.class_name
-    elif event.transition == "exited":
-        tracks.pop(track_id, None)
-    tools.variables.set("variables-1", state_name, tracks)
-    value = 1 if len(tracks) >= 1 else 0
-    tools.http.post("http-1", "/", json={"value": value})
+func TestLogicRequirementValidation(t *testing.T) {
+	zone := buildContext(t, zoneDraft, zoneResolver(t))
+	prompt := "จับ object ภายใน zone: forklift >= 1 ส่ง 1 ไปยัง API และถ้าไม่มี case ให้ส่ง 0"
+	stateless := `def main(event):
+    if event.get("class_name") == "forklift":
+        tools.http.post("http-1", "/", json={"value": 1})
     return None`
-	if reason := logicRequirementValidationError(prompt, correctShape, capabilities); reason != "" {
-		t.Fatalf("valid count/state shape rejected: %s", reason)
+	if reason := logicRequirementValidationError(prompt, stateless, zone); !strings.Contains(reason, "Variables") {
+		t.Fatalf("expected the tracked-count rule, got %q", reason)
+	}
+	noAPI := `def main(event):
+    return None`
+	if reason := logicRequirementValidationError("send the count to the API", noAPI, zone); !strings.Contains(reason, "HTTP") {
+		t.Fatalf("expected the HTTP rule, got %q", reason)
+	}
+	// Without tracking a per-object count is impossible, so it is not demanded.
+	untracked := buildContext(t, strings.Replace(zoneDraft, `"track": true`, `"track": false`, 1), zoneResolver(t))
+	if reason := logicRequirementValidationError(prompt, stateless, untracked); reason != "" {
+		t.Fatalf("tracked-count rule applied without tracking: %q", reason)
 	}
 }

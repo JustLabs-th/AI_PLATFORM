@@ -60,7 +60,7 @@ These hold across the whole platform:
 ## System Boundaries
 
 - The AI backend is reached through the configured gateway. The current environment uses
-  `192.168.89.15`; do not remove or replace this address unless explicitly requested.
+  `192.168.100.9`; do not remove or replace this address unless explicitly requested.
 - Browser requests to the AI backend use the shared authenticated client (`frontend/lib/aiAuth.ts`).
   Do not add Next.js internal API routes for AI-service operations.
 - Edge credentials and service tokens must never reach browser code.

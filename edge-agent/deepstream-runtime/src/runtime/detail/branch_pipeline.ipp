@@ -53,6 +53,10 @@ bool build_inference_chain(Manager& manager, WorkflowBranch& branch, int batch_s
                "live-source", TRUE,
                "batched-push-timeout", branch.batched_push_timeout_us,
                nullptr);
+  if (branch.gpu_scaling) {
+    g_object_set(branch.mux, "compute-hw", kComputeHwGpu, nullptr);  // see compute_hw.ipp
+    log_line("", "branch " + branch.deployment_id + " scales on the GPU (GigE source)");
+  }
 
   for (auto& model : branch.models) {
     std::string config = model.inference.config_path;

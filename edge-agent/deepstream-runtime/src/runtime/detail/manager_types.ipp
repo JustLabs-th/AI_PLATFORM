@@ -14,6 +14,9 @@ struct WorkflowBranch {
   int mux_width{1280};
   int mux_height{720};
   int batched_push_timeout_us{66000};
+  // Scale on the GPU in nvstreammux and nvinfer: set for a branch fed by a
+  // GigE camera whose frames are uploaded on the GPU (compute_hw.ipp).
+  bool gpu_scaling{false};
 
   // Zone evaluation, per branch. source_id -> that camera's zones, so a
   // detection is matched against only the zones drawn for the camera it came

@@ -581,6 +581,63 @@ class Worker {
   }
 
  private:
+  // The rate the camera is actually delivering, as it reports it. Encoders
+  // budget bits per frame from the caps framerate, so declaring a nominal rate
+  // (it used to be a fixed 15) made a 50 fps camera's preview stream ~3x its
+  // configured bitrate and labelled it with an H.264 level too low for its
+  // real frame rate.
+  static double camera_frame_rate(void* h) {
+    double fps = get_float(h, "ResultingFrameRate");
+    if (fps <= 0.0) fps = get_float(h, "AcquisitionFrameRate");
+    return fps;
+  }
+
+  // Declares `fps` on the feed caps; appsrc do-timestamp still stamps each
+  // frame with its real arrival time. Caller holds feed_mtx_.
+  void set_feed_caps(double fps, const char* origin) {
+    gint num = 0, den = 1;
+    if (fps > 0.0) gst_util_double_to_fraction(std::round(fps * 100.0) / 100.0, &num, &den);
+    if (num <= 0) {
+      // x264enc refuses 0/1; this only applies until the measured rate below
+      // replaces it.
+      num = 15;
+      den = 1;
+    }
+    GstCaps* caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "BGR", "width",
+                                        G_TYPE_INT, feed_w_, "height", G_TYPE_INT, feed_h_,
+                                        "framerate", GST_TYPE_FRACTION, num, den,
+                                        "pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1, nullptr);
+    gst_app_src_set_caps(GST_APP_SRC(feed_appsrc_), caps);
+    gst_caps_unref(caps);
+    feed_fps_ = static_cast<double>(num) / den;
+    rate_window_start_us_ = 0;
+    rate_window_frames_ = 0;
+    log_line("mvs", "preview feed " + std::to_string(feed_w_) + "x" + std::to_string(feed_h_) +
+                        " at " + std::to_string(feed_fps_) + " fps (" + origin + ")");
+  }
+
+  // Keeps the declared rate honest: the camera's reported rate can read 0 or
+  // its configured maximum right after acquisition starts, and bandwidth or
+  // exposure can change what it actually delivers. Over each 2 s window, a
+  // measured rate more than 20% off the declared one replaces it. Caller holds
+  // feed_mtx_.
+  void correct_feed_rate(gint64 now_us) {
+    if (rate_window_start_us_ == 0) {
+      rate_window_start_us_ = now_us;
+      rate_window_frames_ = 0;
+      return;
+    }
+    ++rate_window_frames_;
+    const gint64 elapsed = now_us - rate_window_start_us_;
+    if (elapsed < 2000000) return;
+    const double measured = rate_window_frames_ * 1e6 / static_cast<double>(elapsed);
+    rate_window_start_us_ = now_us;
+    rate_window_frames_ = 0;
+    if (measured > 0.0 && std::abs(measured - feed_fps_) > 0.2 * feed_fps_) {
+      set_feed_caps(measured, "measured");
+    }
+  }
+
   bool preview_running() {
     std::lock_guard<std::mutex> lk(m_);
     return preview_run_;
@@ -630,6 +687,43 @@ class Worker {
     MV_CC_DestroyHandle(h);
   }
 
+  // Samples ~4k pixels of the converted frame so a black preview can be traced
+  // to the camera (dark exposure, lost GigE packets) or to the pipeline after
+  // it. Logs counts only, never pixel data.
+  void record_frame_quality(void* h, const std::vector<unsigned char>& bgr,
+                            unsigned int lost_packets, gint64 now) {
+    const size_t pixels = bgr.size() / 3;
+    const size_t step = std::max<size_t>(1, pixels / 4096);
+    double sum = 0.0;
+    size_t n = 0;
+    for (size_t p = 0; p < pixels; p += step, ++n)
+      sum += 0.114 * bgr[p * 3] + 0.587 * bgr[p * 3 + 1] + 0.299 * bgr[p * 3 + 2];
+    const double luma = n ? sum / n : 0.0;
+    if (!quality_since_) quality_since_ = now;
+    ++quality_frames_;
+    if (luma < 8.0) ++quality_dark_;
+    if (lost_packets) {
+      ++quality_lost_frames_;
+      quality_lost_packets_ += lost_packets;
+    }
+    quality_min_luma_ = std::min(quality_min_luma_, luma);
+    quality_max_luma_ = std::max(quality_max_luma_, luma);
+    if (now - quality_since_ < 60000000) return;
+    log_line("mvs", "frame-quality frames=" + std::to_string(quality_frames_) +
+                        " dark=" + std::to_string(quality_dark_) +
+                        " lost_frames=" + std::to_string(quality_lost_frames_) +
+                        " lost_packets=" + std::to_string(quality_lost_packets_) +
+                        " luma_min=" + std::to_string(static_cast<int>(quality_min_luma_)) +
+                        " luma_max=" + std::to_string(static_cast<int>(quality_max_luma_)) +
+                        " exposure_us=" + std::to_string(static_cast<int>(get_float(h, "ExposureTime"))) +
+                        " gain_db=" + std::to_string(get_float(h, "Gain")) +
+                        " fps=" + std::to_string(feed_fps_));
+    quality_since_ = now;
+    quality_frames_ = quality_dark_ = quality_lost_frames_ = quality_lost_packets_ = 0;
+    quality_min_luma_ = 255.0;
+    quality_max_luma_ = 0.0;
+  }
+
   // Grabs one frame, converts to BGR, and pushes it into the appsrc. Return the
   // SDK status so the owner can distinguish a normal frame from a disconnected
   // or stale handle. Some MVS errors return immediately instead of honoring the
@@ -660,10 +754,12 @@ class Worker {
     cvt.nDstBufferSize = static_cast<unsigned int>(bgr.size());
     const int rc = MV_CC_ConvertPixelType(h, &cvt);
     const gint64 converted = g_get_monotonic_time();
+    const unsigned int lost_packets = frame.stFrameInfo.nLostPacket;
     MV_CC_FreeImageBuffer(h, &frame);
     // Reject a short/oversized conversion before padding reads every row or
     // gst_buffer_fill copies the SDK-reported length from our host allocation.
     if (rc != MV_OK || cvt.nDstLen != bgr.size()) return rc != MV_OK ? rc : -1;
+    record_frame_quality(h, bgr, lost_packets, grabbed);
 
     // DeepStream's NvBufSurfTransform — used by nvstreammux to scale into the
     // batch and by nvinfer to scale into the network input — rejects a surface
@@ -695,16 +791,11 @@ class Worker {
     std::lock_guard<std::mutex> lk(feed_mtx_);
     if (!feed_appsrc_) return MV_OK;
     if (pw != feed_w_ || ph != feed_h_) {
-      // x264enc refuses framerate 0/1, so declare a nominal rate; real timing
-      // comes from appsrc do-timestamp regardless of the actual grab cadence.
-      GstCaps* caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "BGR", "width",
-                                          G_TYPE_INT, pw, "height", G_TYPE_INT, ph, "framerate",
-                                          GST_TYPE_FRACTION, 15, 1, "pixel-aspect-ratio",
-                                          GST_TYPE_FRACTION, 1, 1, nullptr);
-      gst_app_src_set_caps(GST_APP_SRC(feed_appsrc_), caps);
-      gst_caps_unref(caps);
       feed_w_ = pw;
       feed_h_ = ph;
+      set_feed_caps(camera_frame_rate(h), "camera");
+    } else {
+      correct_feed_rate(grabbed);
     }
     GstBuffer* buf = gst_buffer_new_allocate(nullptr, push_len, nullptr);
     gst_buffer_fill(buf, 0, push_data, push_len);
@@ -855,9 +946,16 @@ class Worker {
   std::string feed_session_;
   int feed_w_{0};
   int feed_h_{0};
+  double feed_fps_{0.0};
+  gint64 rate_window_start_us_{0};
+  int rate_window_frames_{0};
   bool feed_logged_push_{false};
   // Owned exclusively by the MVS worker thread; diagnostics contain no media.
   gint64 measure_since_{}, measure_frames_{}, measure_grab_us_{}, measure_convert_us_{}, measure_push_us_{};
+  // Camera-side frame quality (brightness + GigE packet loss), logged every 60 s.
+  gint64 quality_since_{}, quality_frames_{}, quality_dark_{}, quality_lost_frames_{},
+      quality_lost_packets_{};
+  double quality_min_luma_{255.0}, quality_max_luma_{0.0};
 
  public:
   // Reject check used from handle_mvs (main loop) — apply/read must not run
@@ -918,6 +1016,7 @@ bool build_mvs_ingest_source(Manager& manager, CameraSource& source, JsonObject*
   g_object_set(queue, "leaky", 2, "max-size-buffers", 2,
                "max-size-bytes", 0, "max-size-time", static_cast<guint64>(0), nullptr);
   g_object_set(tee, "allow-not-linked", TRUE, nullptr);
+  use_gpu_for_upload(nv_convert);  // see compute_hw.ipp
 
   GstCaps* host = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "BGRx", nullptr);
   g_object_set(cpu_caps, "caps", host, nullptr);
@@ -1134,6 +1233,7 @@ bool build_mvs_preview_session(Manager& manager, JsonObject* obj, PreviewSession
   session.started_us = g_get_monotonic_time();
 
   mvs::g_worker.start_preview_feed(appsrc, id, session.session_id);
+  start_preview_stats(session);
   log_line(session.camera_key, "MVS preview session " + session.session_id + " attached");
   return true;
 #endif

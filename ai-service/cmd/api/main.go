@@ -90,7 +90,10 @@ func main() {
 		getEnv("LOGIC_GENERATOR_BASE_URL", getEnv("OLLAMA_BASE_URL", "")),
 		getEnv("LOGIC_GENERATOR_MODEL", getEnv("OLLAMA_MODEL", "qwen3.8-27b")),
 		getEnvDuration("LOGIC_GENERATOR_TIMEOUT_SECONDS", 45*time.Second),
-		getEnv("LOGIC_GENERATOR_API_KEY", ""),
+		quicksetupuc.WithAPIKey(getEnv("LOGIC_GENERATOR_API_KEY", "")),
+		quicksetupuc.WithModelResolver(modelUC),
+		// Empty disables the sandboxed dry-run of generated logic.
+		quicksetupuc.WithDryRunPython(getEnv("LOGIC_DRYRUN_PYTHON", "python3")),
 	)
 	eventUC := eventuc.New(eventRepo, workflowRepo)
 	go eventUC.RunRetentionSweeper(context.Background(), getEnvDuration("EVENT_RETENTION_SWEEP_SECONDS", 1*time.Hour))

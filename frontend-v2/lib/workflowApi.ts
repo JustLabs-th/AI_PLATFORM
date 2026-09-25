@@ -172,22 +172,74 @@ export async function createDeployment(
 
 /**
  * `POST .../workflows/{workflow_key}/quick-setup/generate-code` — the
- * internal LLM writes `main(event)` from the "describe your logic" text.
- * Output is validated server-side before it's returned; on any failure the
- * backend falls back to a deterministic template.
+ * internal LLM writes `main(event)` from the "describe your logic" text,
+ * grounded in the **saved** draft's Node Setup. The server returns code only
+ * after it passes the safety check, the Node Setup contract check and a
+ * sandboxed dry-run; otherwise it answers 422 with the reasons.
  */
 export async function generateQuickSetupCode(
   projectKey: string,
   workflowKey: string,
-  input: { extraLogic: string; zones?: Array<{ name: string }> }
+  input: { extraLogic: string }
 ): Promise<{ code: string; explanation?: string; warnings?: string[] }> {
   const res = await aiFetch(
     `/projects/${encodeURIComponent(projectKey)}/workflows/${encodeURIComponent(workflowKey)}/quick-setup/generate-code`,
-    { method: "POST", body: { extra_logic: input.extraLogic, zones: input.zones ?? [] } }
+    { method: "POST", body: { extra_logic: input.extraLogic } }
   );
   const body = await res.json().catch(() => null);
   if (!res.ok) throw new Error(body?.detail || body?.title || "Code generation failed");
   return (body.data ?? body) as { code: string; explanation?: string; warnings?: string[] };
+}
+
+/** ai-service `quicksetup.LogicContext` — what `main(event)` can rely on. */
+export interface LogicContext {
+  event_kinds: Array<{ name: string; description: string; fields: string[] }>;
+  cameras: Array<{
+    node_key: string;
+    camera_key?: string;
+    zones: Array<{ id: string; name: string; trigger_mode: string; min_dwell_sec: number }>;
+  }>;
+  models: Array<{
+    node_key: string;
+    stage: string;
+    task: string;
+    tracking: boolean;
+    trigger_model?: string;
+    trigger_classes?: string[];
+    model_name?: string;
+    model_version?: number;
+    pinned: boolean;
+    resolved: boolean;
+    class_names: string[];
+    keypoint_count?: number;
+  }>;
+  events: Array<{
+    node_key: string;
+    event_type: string;
+    payload_fields: Array<{ name: string; type?: string; required: boolean }>;
+  }>;
+  tools: Array<{ node_key: string; tool_type: string; functions: string[] }>;
+  warnings: string[];
+}
+
+export interface LogicDescription {
+  context: LogicContext;
+  /** Prompt for any external LLM — the same contract the generator uses. */
+  guide_prompt: string;
+}
+
+/**
+ * `GET .../workflows/{workflow_key}/logic-context` — what logic generation
+ * relies on for the saved draft (resolved model classes, zones, tracking,
+ * connected tools) plus the matching external-LLM prompt.
+ */
+export async function getLogicContext(projectKey: string, workflowKey: string): Promise<LogicDescription> {
+  const res = await aiFetch(
+    `/projects/${encodeURIComponent(projectKey)}/workflows/${encodeURIComponent(workflowKey)}/logic-context`
+  );
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(body?.detail || body?.title || "Failed to load the logic context");
+  return (body?.data ?? body) as LogicDescription;
 }
 
 export async function listWorkflows(projectKey: string): Promise<Workflow[]> {
