@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -122,6 +123,10 @@ type DeploymentSupervisor struct {
 
 	desiredMu sync.Mutex
 	desired   []DeploymentDTO // last snapshot from PollDeployments — read by the local backoff ticker
+
+	// exiting is set when the Agent process itself is shutting down, as
+	// opposed to the backend asking for a deployment to stop.
+	exiting atomic.Bool
 }
 
 // RunDeploymentSupervisor long-polls ai-service for this Edge's desired
@@ -215,6 +220,7 @@ func (s *DeploymentSupervisor) Snapshot() []DeploymentStatus {
 }
 
 func (s *DeploymentSupervisor) shutdown() {
+	s.exiting.Store(true)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, p := range s.procs {
@@ -699,7 +705,7 @@ func (s *DeploymentSupervisor) launchAndSupervise(procCtx context.Context, clien
 		s.mu.Lock()
 		delete(s.procs, d.ID)
 		s.mu.Unlock()
-		_ = client.PostDeploymentStatus(cfg, d.ID, "stopped", "", "", nil)
+		s.reportIntentionalStop(client, cfg, d.ID)
 		return
 	}
 	if waitErr != nil {
@@ -840,7 +846,7 @@ func (s *DeploymentSupervisor) launchDeepStreamAndSupervise(procCtx context.Cont
 		s.mu.Lock()
 		delete(s.procs, d.ID)
 		s.mu.Unlock()
-		_ = client.PostDeploymentStatus(cfg, d.ID, "stopped", "", "", nil)
+		s.reportIntentionalStop(client, cfg, d.ID)
 		return
 	}
 	if waitErr != nil {
@@ -946,8 +952,22 @@ func (s *DeploymentSupervisor) launchSingleIngestAndSupervise(procCtx context.Co
 		s.mu.Lock()
 		delete(s.procs, d.ID)
 		s.mu.Unlock()
-		_ = client.PostDeploymentStatus(cfg, d.ID, "stopped", "", "", nil)
+		s.reportIntentionalStop(client, cfg, d.ID)
 	}
+}
+
+// reportIntentionalStop tells the backend a stop it asked for has happened.
+// Not when the Agent is only exiting (restart, upgrade, reboot): the status
+// field is both the desired and the observed state, so "stopped" would make
+// the next Agent process read the deployment as stopped and never start it
+// again (seen 2026-09-25 after a plain systemctl restart). Leaving it as-is
+// lets the restarted Agent resume the deployment.
+func (s *DeploymentSupervisor) reportIntentionalStop(client *Client, cfg *Config, deploymentID string) {
+	if s.exiting.Load() {
+		log.Printf("[deployment] %s: agent shutting down; leaving the deployment's status for the next start", deploymentID)
+		return
+	}
+	_ = client.PostDeploymentStatus(cfg, deploymentID, "stopped", "", "", nil)
 }
 
 // pythonPathFor resolves the interpreter path for a workflow version's
