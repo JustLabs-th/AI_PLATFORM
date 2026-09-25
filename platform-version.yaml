@@ -1,12 +1,12 @@
 schema_version: 1
-platform_version: 0.1.26
+platform_version: 0.1.31
 released: false
 
 components:
-  frontend: 0.1.2
-  ai_service: 0.1.5
+  frontend: 0.1.3
+  ai_service: 0.1.8
   ai_worker: 1.10.17-yolo26n-bundled
-  edge_agent: 1.9.26
+  edge_agent: 1.9.28
 
 contracts:
   browser_api: v1

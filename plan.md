@@ -4655,3 +4655,144 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
   `ai-service:1.10.18-live-gone`. **Rollout to 100.6/100.5 left to the user.**
 - Version: `platform_version` 0.1.25→0.1.26, `edge_agent` 1.9.25→1.9.26, `ai_service` 0.1.4→0.1.5,
   frontend-v2 0.1.4→0.1.5.
+
+### 2026-09-25 (edge-agent — exact-frame snapshots for GigE cameras; restart no longer stops deployments)
+
+- **Problem:** GigE (MVS) cameras never produced snapshot/object_crop evidence. The JPEG ring was
+  built only for cameras with zones and only when the Agent sent an `evidence_dir`, which it never
+  does for GigE. Frame (`detect`) events never carried a snapshot at all, so OCR-style Workflows
+  without zones had no stills.
+- **Delivered (native):**
+  - The ring is built for a GigE camera feeding an inference branch; zones are not required.
+  - Frames pass through `nvvideoconvert` (compute-hw=GPU, **`disable-passthrough`**) before
+    `nvjpegenc`. With passthrough (same caps in/out) the encoder got the original GPU-uploaded
+    surface and every snapshot was black (0,0). Seen on the first install, fixed and re-verified.
+  - `emit_primary_metadata` attaches `snapshot_path` wherever the camera has a ring.
+  - Snapshots live on tmpfs (`/dev/shm/ai-edge-snapshots/camera-<id>`, override
+    `EDGE_SNAPSHOT_DIR`, bounded by `kSnapshotMaxFiles`), so the per-event JPEGs do not wear the
+    flash. The Agent copies only claimed frames into `evidence/claims` on disk.
+  - RTSP cameras without zones are unchanged.
+- **Delivered (Agent):** `DeploymentSupervisor.exiting` + `reportIntentionalStop`. An Agent that is
+  only exiting no longer posts `stopped`. The status field is both desired and observed, so the post
+  left the deployment stopped after a plain `systemctl restart` (seen 10:40; it had survived earlier
+  restarts only by racing process exit). Test `TestReportIntentionalStopSkipsStatusWhileAgentExits`.
+- **ai-service:** the logic prompt's evidence note for frame/pose events now says stills are
+  captured when the camera keeps exact frames (GigE, or zones) and skipped otherwise, replacing the
+  flat "NOT captured".
+- **Verified on edge-8gb-tl5:** log "exact-frame snapshots ready (/dev/shm/…/camera-0, GPU copy)".
+  Snapshots are uploaded (`kind=snapshot`, ~196 in the first minute). A claimed frame is
+  1600×1120, luma 7–243, readable OCR text. A restart at 10:55 resumed the deployment by itself.
+  Native self-tests and edge-agent `go vet` / `go test ./...` pass; ai-service quicksetup tests pass.
+- **Open:**
+  - Snapshots uploaded 10:52–10:55 (before the passthrough fix) are black.
+  - The deployed logic requests a snapshot on almost every frame event (~5/s ≈ 1 MB/s of evidence).
+    Worth reviewing in the Workflow.
+  - GigE video clips are still not buffered ("camera not buffered").
+  - ai-service/gateway clocks run ~4 min behind the Edges and browsers ("4m ago" right after
+    Start).
+  - Old deployments v1–v4 sit in `remove_pending`.
+  - Version: `platform_version` 0.1.26→0.1.27, `edge_agent` 1.9.26→1.9.27 (the ai-service prompt
+    change was reverted with the rollback).
+- **ROLLED BACK 11:05 (same day) — the GigE snapshot leg crashes CUDA.** With the real GPU copy
+  (`disable-passthrough`), nvinfer hit `cudaErrorIllegalAddress` ("Preprocessor transform input
+  data failed", TRT enqueue error 700) 10 s–2 min after every start. The runtime restart-looped and
+  the redeployed branch timed out ("timed out waiting for single-ingest branch"). Tally: 0 fatal
+  CUDA errors in 1.5 h without the leg (09:16–10:40), 6 in 4 min with it (10:55–10:59). The native
+  runtime is back on `628a1822` (the master build): branch attached, 0 fatal CUDA in the first
+  2 min, detection normal. The bad binary is kept on the Edge as `ai-edge-ingest-manager.bad-snapshot-4bc2b1d4`.
+  The Agent restart fix (`reportIntentionalStop`) stays deployed; it is unrelated.
+  **GigE snapshots are therefore NOT available.** The snapshot-leg source changes remain on branch
+  `feat/gige-evidence-snapshot`, undeployed. Next: find a copy path that does not race the GPU
+  upload. For example, encode from the host BGR frame the MVS thread already holds (CPU JPEG at event
+  rate only), instead of a third GPU consumer on the NVMM tee.
+- **Redone the same day (12:27) — GigE snapshots from host memory, no GPU.**
+  - **Capture:** a probe on the MVS appsrc src pad keeps refs to the last 12 host BGR buffers,
+    keyed by the PTS appsrc stamps. That is the `buf_pts` nvinfer reports, so the match is exact
+    (0 "neighbouring frame" lines).
+  - **Encode:** `write_snapshot_for_pts` encodes the chosen frame on the CPU through a private
+    `appsrc → jpegenc(q90) → appsink` pipeline, separate from ingest and rebuilt on failure.
+    Nothing new consumes the NVMM tee.
+  - **Where it applies:** GigE cameras feeding inference (with or without zones). RTSP keeps the
+    NVMM ring for zone cameras, now on tmpfs. Frame events carry `snapshot_path` wherever a camera
+    has either ring. Teardown releases the probe, refs, caps and encoder
+    (`stop_host_snapshots`, also called from `teardown_mvs_ingest_source`).
+  - **Measured on edge-8gb-tl5:**
+    - encode 39–46 ms per 1600×1120 frame, ~850 KiB;
+    - inference unchanged at 52.1 fps (yolo-parser calls/s before vs after);
+    - 10-min soak: 0 fatal CUDA, 0 branch restarts, 0 encode failures, 41 snapshot uploads with
+      the user's throttled logic;
+    - tmpfs 56 KiB; ingest RSS 585 MB / CPU 150% (was 601 MB / 170%);
+    - a claimed snapshot is the real frame (luma 0–255).
+  - **Build:** sha `0931d20a…`, self-tests pass.
+  - **ai-service prompt:** frame/pose evidence note re-applied — snapshot when the camera keeps
+    exact frames; object_crop not for frame events (they have no single top-level bbox); video
+    only on RTSP.
+  - **Open:** GigE video clips; the prompt change needs an ai-service rollout. Version:
+    `platform_version` 0.1.27→0.1.28, `edge_agent` 1.9.27→1.9.28, `ai_service` 0.1.5→0.1.6.
+
+### 2026-09-25 (dashboards — KPI widget never counted)
+
+- **Problem:** a KPI widget on the Size Mark Detection dashboard always showed 0. Every
+  `POST /v1/projects/{key}/events/analytics` returned 422. With no dimension and no time bucket
+  the SQL was `SELECT 'Total' … GROUP BY 'Total' ORDER BY 'Total'`, which PostgreSQL rejects
+  ("non-integer constant in ORDER BY/GROUP BY", reproduced on postgres:16). The handler maps
+  every repository error to 422, and `AnalyticsWidget` swallowed the error and rendered
+  `points[0]?.value ?? 0`.
+- **Fix:**
+  - **ai-service:** SQL built by `buildEventAnalyticsSQL`. A total is a plain aggregate with no
+    GROUP BY/ORDER BY/LIMIT, one row that is 0 when nothing matches. Tests
+    `TestBuildEventAnalyticsSQLTotalHasNoConstantGroupBy` and
+    `TestBuildEventAnalyticsSQLGroupsByDimensionAndBucket`. The generated KPI and dimension SQL
+    also ran against a postgres:16 migrated from `migrations/`.
+  - **frontend-v2:** the widget shows the query error instead of a silent 0.
+- **Note:** count works for every persistence mode (rows are always stored). Breakdowns/measures
+  on `payload.*` need `full_payload`.
+- **Verification:** ai-service repository, usecase/event and http tests pass; frontend `tsc` +
+  eslint clean. **Not deployed.** Version: `platform_version` 0.1.28→0.1.29, `ai_service`
+  0.1.6→0.1.7, frontend-v2 0.1.5→0.1.6.
+
+### 2026-09-25 (frontend-v2 dashboards — table widget: payload columns and evidence)
+
+- **Problem:** the table widget was a fixed list (event type, edge, camera, time). It could not show
+  payload values (e.g. the OCR `text`) or evidence.
+- **Delivered:**
+  - **Settings:** `DashboardWidget` gains `columns` (built-in `edge`/`camera_key` or `payload.*`
+    paths, in pick order), `evidence` (`snapshot`/`object_crop`/`video`) and `rows` (5–50).
+    `TableWidgetConfig` in the widget dialog picks columns from the Event catalog fields. A custom
+    payload path can be typed (validated `a.b` form) for types whose schema declares none.
+  - **Widget:** `EventTableWidget` renders on the shared `DataTable`: Time + chosen columns
+    (nested payload lookup, objects shown as truncated JSON) + evidence columns. Evidence is
+    fetched per Event only when an evidence column is selected. `EvidenceCell` shows a thumbnail
+    or a Play button that opens full size in the shared `Dialog` (`<img>` / `<video controls>`).
+  - **Errors** are shown instead of an empty table. `EventFeedWidget` now only renders
+    `latest_evidence`. Old table widgets default to the previous Edge/Camera columns.
+  - No backend change: `validateDashboardDefinition` accepts free-form widgets.
+- **Limits:**
+  - Payload columns need the Event node's `full_payload` persistence (with `none` the payload is
+    not stored and the cells show "—").
+  - Presigned evidence URLs expire; a reload refreshes them.
+  - Video exists only for RTSP cameras for now.
+- **Verification:** `tsc --noEmit` and eslint clean; production image builds
+  (`ai-frontend-v2:1.0.9-table-widget`). Not yet exercised in a browser. Version: frontend-v2
+  0.1.6→0.1.7, `platform_version` 0.1.29→0.1.30.
+
+### 2026-09-25 (members — "Failed to create user")
+
+- **Problem:** creating a member from frontend-v2 `/manage-member` failed (`POST /v1/users` → 422).
+  The UI allowed a password of 6+ characters, but ai-service requires 12+ (`minLength:"12"` and
+  `validatePassword`, which trims). The UI showed only the generic message. The legacy
+  `frontend/` manage-member page had the same 6-character rule.
+- **Fix:**
+  - **frontend-v2:** `MIN_PASSWORD_LENGTH`/`isPasswordLongEnough` in `lib/usersApi.ts` (trimmed,
+    12), used by `MemberDialog` and `ResetPasswordDialog` (hint "At least 12 characters").
+    `readErrorMessage` appends huma's per-field validation messages.
+  - **frontend (legacy):** the same 12-character rule and texts on `/index/manage-member`.
+  - **ai-service:** `createUser` maps `ErrPasswordTooShort`→422 and a duplicate employee ID
+    (`ErrEmployeeIDTaken`, unique violation)→409 instead of 500. `employee_id`/`name` get
+    `minLength:"1"`. `resetPassword` maps a short password to 422 instead of "user not found"
+    (404). Test `TestIsUniqueViolation`.
+- **Verification:** ai-service auth + http tests pass; frontend-v2 and frontend `tsc` clean,
+  frontend-v2 eslint clean. Images built: `ai-service:1.10.21-user-errors`,
+  `ai-frontend-v2:1.0.10-users-table` (also carries the table widget); legacy frontend not built.
+  Version: `platform_version` 0.1.30→0.1.31, `ai_service` 0.1.7→0.1.8, `frontend` 0.1.2→0.1.3,
+  frontend-v2 0.1.7→0.1.8.
