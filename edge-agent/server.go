@@ -107,13 +107,23 @@ func handleSaveConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	// Identity and project assignment are owned by the central Edge Registry.
-	// Local settings may update the heartbeat interval and camera bindings, but
-	// must not rewrite the provisioned Edge identity or the platform gateway.
+	// Project assignment is owned by the central Edge Registry and never
+	// settable here. The platform gateway is fixed. Edge key/name identify
+	// this device to the Registry — the Registry entry must be created with
+	// the same key before heartbeats sent under it will authenticate.
 	current := gConfig.Load().FileConfig
 	fc.ProjectKey = current.ProjectKey
-	fc.EdgeKey = current.EdgeKey
-	fc.EdgeName = current.EdgeName
+	fc.EdgeKey = strings.TrimSpace(fc.EdgeKey)
+	if fc.EdgeKey == "" {
+		fc.EdgeKey = current.EdgeKey
+	}
+	fc.EdgeName = strings.TrimSpace(fc.EdgeName)
+	if fc.EdgeName == "" {
+		fc.EdgeName = current.EdgeName
+	}
+	if fc.EdgeName == "" {
+		fc.EdgeName = fc.EdgeKey
+	}
 	fc.DeviceType = current.DeviceType
 	fc.ServerURL = fixedServerURL
 	if fc.EdgeKey == "" {
@@ -351,6 +361,11 @@ input:focus,select:focus{border-color:#1A1A1A}
             <input id="cfgServer" type="text" readonly disabled>
             <span class="field-hint">Fixed platform gateway — not editable here.</span>
           </div>
+          <div class="form-group span-2">
+            <label for="cfgEdgeKey">Edge Key</label>
+            <input id="cfgEdgeKey" type="text" placeholder="Must match the key set for this device in the Edge Registry" autocomplete="off" spellcheck="false">
+            <span class="field-hint">Identifies this device to the Registry. Create the Edge with this same key there first.</span>
+          </div>
           <div class="form-group">
             <label for="cfgInterval">Heartbeat Interval (seconds)</label>
             <input id="cfgInterval" type="number" min="5" max="300" placeholder="30">
@@ -456,6 +471,7 @@ function renderStatus(s) {
 function loadConfig() {
   api('GET', '/api/config', null).then(function(c) {
     document.getElementById('cfgServer').value   = c.server_url || '';
+    document.getElementById('cfgEdgeKey').value  = c.edge_key || '';
     document.getElementById('cfgInterval').value = c.heartbeat_interval_sec || 30;
     document.getElementById('hdrEdgeKey').textContent = c.edge_key || '';
     // The token itself is never sent to the browser. Stars only communicate
@@ -585,6 +601,7 @@ function saveSettings() {
 function currentSettingsBody() {
   return {
     server_url:             document.getElementById('cfgServer').value.trim(),
+    edge_key:               document.getElementById('cfgEdgeKey').value.trim(),
     heartbeat_interval_sec: parseInt(document.getElementById('cfgInterval').value) || 30,
     web_port:               '9090',
     cameras:                cfgCameras
