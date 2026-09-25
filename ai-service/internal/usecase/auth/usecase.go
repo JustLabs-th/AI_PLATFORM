@@ -20,6 +20,7 @@ var (
 	ErrUserInactive       = errors.New("account is inactive")
 	ErrSetupDone          = errors.New("setup already completed")
 	ErrPasswordTooShort   = errors.New("password must be at least 12 characters")
+	ErrEmployeeIDTaken    = errors.New("employee ID already exists")
 )
 
 var ErrDeptNotFound = errors.New("department not found")
@@ -220,9 +221,19 @@ func (uc *UseCase) createUser(ctx context.Context, employeeID, name, password st
 		IsAdmin:      isAdmin,
 	}
 	if err := uc.repo.CreateUser(ctx, u); err != nil {
+		if isUniqueViolation(err) {
+			return nil, ErrEmployeeIDTaken
+		}
 		return nil, err
 	}
 	return u, nil
+}
+
+// isUniqueViolation matches the driver's message for a unique constraint
+// (users.employee_id), the same check dashboards use for names.
+func isUniqueViolation(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unique") || strings.Contains(msg, "duplicate key")
 }
 
 func validatePassword(password string) error {

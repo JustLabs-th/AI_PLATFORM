@@ -1,9 +1,23 @@
 import { aiFetch } from "@/lib/aiAuth";
 import type { AiUser } from "@/lib/aiAuth";
 
+/** Must match ai-service validatePassword: at least 12 characters, ignoring surrounding spaces. */
+export const MIN_PASSWORD_LENGTH = 12;
+export const isPasswordLongEnough = (password: string) => [...password.trim()].length >= MIN_PASSWORD_LENGTH;
+
 async function readErrorMessage(res: Response, fallback: string): Promise<string> {
   const body = await res.json().catch(() => null);
-  return body?.detail || body?.title || fallback;
+  // huma validation errors carry the reason per field ("expected length >= 12"),
+  // which the bare detail ("validation failed") hides.
+  const details = Array.isArray(body?.errors)
+    ? body.errors
+        .map((e: { location?: string; message?: string }) =>
+          [e.location?.replace(/^body\./, ""), e.message].filter(Boolean).join(": ")
+        )
+        .filter(Boolean)
+        .join("; ")
+    : "";
+  return [body?.detail || body?.title || fallback, details].filter(Boolean).join(" — ");
 }
 
 /** GET /v1/users — a single page of 200 is enough for the current scale (same assumption as listAllUserNames in projectsApi). */

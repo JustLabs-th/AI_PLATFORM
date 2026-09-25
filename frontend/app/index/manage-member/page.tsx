@@ -180,8 +180,8 @@ const ManageMember: React.FC = () => {
 
   const handleSave = async () => {
     if (!formEmployeeId.trim() || !formName.trim()) return;
-    if (!editingUser && formPassword.length < 6) {
-      await showAlert("Password must be at least 6 characters.");
+    if (!editingUser && formPassword.trim().length < 12) {
+      await showAlert("Password must be at least 12 characters.");
       return;
     }
     setSaving(true);
@@ -238,8 +238,8 @@ const ManageMember: React.FC = () => {
 
   const handleResetPassword = async () => {
     if (!resettingUser) return;
-    if (resetPassword.length < 6) {
-      await showAlert("Password must be at least 6 characters.");
+    if (resetPassword.trim().length < 12) {
+      await showAlert("Password must be at least 12 characters.");
       return;
     }
     try {
@@ -727,7 +727,7 @@ const ManageMember: React.FC = () => {
                   type={showPassword ? "text" : "password"}
                   value={formPassword}
                   onChange={(e) => setFormPassword(e.target.value)}
-                  helperText="At least 6 characters"
+                  helperText="At least 12 characters"
                   InputProps={{
                     endAdornment: (
                       <InputAdornment position="end">
@@ -809,7 +809,7 @@ const ManageMember: React.FC = () => {
             type={showResetPassword ? "text" : "password"}
             value={resetPassword}
             onChange={(e) => setResetPassword(e.target.value)}
-            helperText="At least 6 characters"
+            helperText="At least 12 characters"
             sx={{ mt: 1 }}
             InputProps={{
               endAdornment: (
@@ -831,7 +831,7 @@ const ManageMember: React.FC = () => {
             variant="contained"
             disableElevation
             size="small"
-            disabled={resetPassword.length < 6}
+            disabled={resetPassword.trim().length < 12}
             sx={{ minWidth: 100, borderRadius: "8px", textTransform: "none", fontWeight: 700, bgcolor: ACCENT, "&:hover": { bgcolor: "#005bb8" } }}
           >
             Reset
