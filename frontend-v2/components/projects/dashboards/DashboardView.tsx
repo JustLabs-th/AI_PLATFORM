@@ -12,6 +12,8 @@ import {
 } from "@/lib/dashboardsApi";
 import { DashboardWidgetCard } from "./DashboardWidgetCard";
 import { WidgetConfigDialog } from "./WidgetConfigDialog";
+import { EdgeDisplaySettings } from "./EdgeDisplaySettings";
+import { useProjectEdges } from "@/hooks/useProjectEdges";
 import { randomId } from "@/lib/uuid";
 
 interface DashboardViewProps {
@@ -41,6 +43,8 @@ export function DashboardView({
  const [dirty, setDirty] = useState(false);
  const [saving, setSaving] = useState(false);
  const [configWidget, setConfigWidget] = useState<DashboardWidget | null>(null);
+ const { edges } = useProjectEdges(projectKey);
+ const cameraKeys = Array.from(new Set(edges.flatMap((e) => (e.cameras ?? []).map((c) => c.camera_key)))).sort();
 
  const touch = () => setDirty(true);
 
@@ -108,6 +112,14 @@ export function DashboardView({
  </option>
  ))}
  </select>
+ <EdgeDisplaySettings
+ value={draft.edge_display}
+ edges={edges}
+ onChange={(edge_display) => {
+ setDraft((d) => ({ ...d, edge_display }));
+ touch();
+ }}
+ />
  <button type="button"onClick={addWidget} className="btn btn-outline btn-sm">
  <Plus size={14} /> Widget
  </button>
@@ -153,6 +165,7 @@ export function DashboardView({
 
  <WidgetConfigDialog
  catalog={catalog}
+ cameraKeys={cameraKeys}
  widget={configWidget}
  onApply={upsertWidget}
  onClose={() => setConfigWidget(null)}

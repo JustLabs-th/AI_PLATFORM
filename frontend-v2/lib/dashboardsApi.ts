@@ -2,7 +2,7 @@
 
 import { aiFetch } from "@/lib/aiAuth";
 
-export type WidgetType = "kpi" | "line" | "bar" | "pie" | "table" | "latest_evidence";
+export type WidgetType = "kpi" | "line" | "bar" | "pie" | "table" | "latest_evidence" | "live";
 export type Measure = "count" | "sum" | "avg" | "min" | "max" | "distinct_count";
 
 export type EvidenceKind = "snapshot" | "object_crop" | "video";
@@ -39,13 +39,24 @@ export interface DashboardWidget {
   evidence?: EvidenceKind[];
   /** table: how many recent Events to list. */
   rows?: number;
+  /** live: the camera to play, and whether to draw AI boxes. Plays only on the Edge display. */
+  camera_key?: string;
+  live_mode?: "raw" | "ai";
   width: 3 | 4 | 6 | 8 | 12;
+}
+
+/** "Show on Edge": the Edge renders this dashboard from its own last 3 h of Events. */
+export interface EdgeDisplaySettings {
+  enabled: boolean;
+  /** empty = every Edge of the project */
+  edge_ids?: string[];
 }
 
 export interface DashboardDefinition {
   schema_version: 1;
   global_filters: { time_range: string };
   widgets: DashboardWidget[];
+  edge_display?: EdgeDisplaySettings;
 }
 
 export interface ProjectDashboard {

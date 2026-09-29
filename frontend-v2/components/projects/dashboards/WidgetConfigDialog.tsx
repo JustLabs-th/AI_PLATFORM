@@ -5,20 +5,22 @@ import type { EventCatalogEntry } from "@/lib/eventsApi";
 import type { DashboardWidget, Measure, WidgetType } from "@/lib/dashboardsApi";
 import { TableWidgetConfig } from "./TableWidgetConfig";
 
-const WIDGET_TYPES: WidgetType[] = ["kpi", "line", "bar", "pie", "table", "latest_evidence"];
+const WIDGET_TYPES: WidgetType[] = ["kpi", "line", "bar", "pie", "table", "latest_evidence", "live"];
 const MEASURES: Measure[] = ["count", "sum", "avg", "min", "max", "distinct_count"];
 const WIDTHS = [3, 4, 6, 8, 12] as const;
-const isAnalytic = (t: WidgetType) => t !== "table"&& t !== "latest_evidence";
+const isAnalytic = (t: WidgetType) => t !== "table" && t !== "latest_evidence" && t !== "live";
 
 interface WidgetConfigDialogProps {
  catalog: EventCatalogEntry[];
+ /** Camera keys across the project's Edges, for live widgets. */
+ cameraKeys: string[];
  /** null → not open; a widget → editing/adding it */
  widget: DashboardWidget | null;
  onApply: (widget: DashboardWidget) => void;
  onClose: () => void;
 }
 
-export function WidgetConfigDialog({ catalog, widget, onApply, onClose }: WidgetConfigDialogProps) {
+export function WidgetConfigDialog({ catalog, cameraKeys, widget, onApply, onClose }: WidgetConfigDialogProps) {
  const dialogRef = useRef<HTMLDialogElement>(null);
  const [form, setForm] = useState<DashboardWidget | null>(widget);
 
@@ -107,6 +109,40 @@ export function WidgetConfigDialog({ catalog, widget, onApply, onClose }: Widget
  </div>
 
  {form.type === "table" && <TableWidgetConfig fields={fields} widget={form} onChange={patch} />}
+
+ {form.type === "live" && (
+ <div className="grid grid-cols-2 gap-3">
+ <label className="flex flex-col gap-1">
+ <span className="text-xs text-base-content/60">Camera</span>
+ <select
+ className="select select-sm"
+ value={form.camera_key ?? ""}
+ onChange={(e) => patch({ camera_key: e.target.value || undefined })}
+ >
+ <option value="">Select camera</option>
+ {cameraKeys.map((key) => (
+ <option key={key} value={key}>
+ {key}
+ </option>
+ ))}
+ </select>
+ </label>
+ <label className="flex flex-col gap-1">
+ <span className="text-xs text-base-content/60">View</span>
+ <select
+ className="select select-sm"
+ value={form.live_mode ?? "ai"}
+ onChange={(e) => patch({ live_mode: e.target.value as "raw" | "ai" })}
+ >
+ <option value="ai">AI overlay</option>
+ <option value="raw">Raw</option>
+ </select>
+ </label>
+ <p className="col-span-2 text-xs text-base-content/55">
+ Plays only on the Edge display (:9090/display); the dashboard here shows a placeholder.
+ </p>
+ </div>
+ )}
 
  {isAnalytic(form.type) && (
  <>
@@ -246,7 +282,7 @@ export function WidgetConfigDialog({ catalog, widget, onApply, onClose }: Widget
  </button>
  <button
  type="button"
- disabled={!form.title.trim()}
+ disabled={!form.title.trim() || (form.type === "live" && !form.camera_key)}
  onClick={() => {
  onApply({ ...form, title: form.title.trim() });
  dialogRef.current?.close();
