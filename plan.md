@@ -1,6 +1,6 @@
 # TIANYAN Industrial Vision & Edge AI Platform — Plan & Status
 
-**Last updated:** 2026-09-25 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
+**Last updated:** 2026-09-29 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
 > **How to use this file**
 > - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
@@ -4796,3 +4796,90 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
   `ai-frontend-v2:1.0.10-users-table` (also carries the table widget); legacy frontend not built.
   Version: `platform_version` 0.1.30→0.1.31, `ai_service` 0.1.7→0.1.8, `frontend` 0.1.2→0.1.3,
   frontend-v2 0.1.7→0.1.8.
+
+### 2026-09-29 (edge-agent — Edge-local live view over WebRTC) — In Progress
+
+- **Direction (user, 2026-09-29):** the dashboard in the frontend stays layout/analytics only (no
+  live stream there). Operators get a smooth live view on the Edge itself at `:9090/live`.
+  Later steps planned: an Edge display that pulls a dashboard layout from the backend and renders
+  it from a local event store kept 3 h (events still delivered to the backend as before).
+- **Delivered (step 1):**
+  - **Page:** `GET /live` (`web/live.html`, embedded) with camera, Raw / AI overlay, deployment
+    (from running branches), Start/Stop. Corner-bracket boxes drawn in video pixel space, the same
+    style as the frontend. Linked from the settings page header.
+  - **Signalling:** over this server, not the backend. `GET /api/live/stream` is an SSE stream
+    that owns one session: it starts the native preview (RTSP or MVS, raw/ai) and relays
+    `offer`/`ice`/`overlay`/`state`. The session stops when the request ends (tab closed, reload,
+    network drop). Start-up errors arrive as a `failure` event, because EventSource cannot read
+    error bodies and would otherwise auto-reconnect into a new session.
+  - **Browser → Edge:** `POST /api/live/sessions/{id}/signals` (answer / ice). Chromium mDNS host
+    candidates are rewritten to the client's LAN address; loopback, i.e. a tunnelled page, is left
+    alone.
+  - **Media:** runtime → browser directly (WebRTC), unchanged native path, one offer per session.
+  - **Access (user decision, same day):** the monitor needs no login; only configuration does.
+    `isPublicMonitorPath` exempts only clean `/live` and `/api/live/*` paths. The monitor exposes
+    video and camera/deployment keys, never credentials, and cannot change the device. At most 2
+    views at once. An encoded traversal (`/api/live/%2e%2e/config`) passed a plain prefix check
+    and reached `GET /` (settings shell) in a test. Now exempt paths must have no `RawPath` and be
+    already clean. `TestWebAuthExemptsOnlyTheLiveMonitor` covers public vs protected routes and
+    both traversal forms. Checked on the Edge: `/live` and `/api/live/cameras` → 200;
+    `/`, `/api/config`, `/api/status` and the traversal → 401.
+- **Verification:** `go vet`, `go test ./...` pass. New tests
+  `TestReplaceMDNSCandidateUsesClientAddress`, `TestLocalLiveRegistryLimitsConcurrentViews`,
+  `TestLocalLiveStreamReportsStartupFailureAsEvent` (mutation-checked: returning a JSON error
+  turns it red) and `TestLocalLiveSignalRejectsUnknownSession`. Installed on edge-8gb-tl5 (agent
+  `25c965b6…`); the deployment resumed after restart. **Not yet verified in a browser** (needs
+  the local UI password).
+- **Browser check (user, same day):** smooth stream, AI boxes active. The video sat below a
+  leftover "Select a camera" placeholder, because `.empty{display:grid}` overrode the `hidden`
+  attribute. Fixed with `[hidden]{display:none !important}`. Confirmed by rendering the page with
+  and without the rule (headless Chrome).
+- Version: `platform_version` 0.1.31→0.1.33, `edge_agent` 1.9.28→1.9.30 (agent `44e857e4…`).
+
+### 2026-09-29 (Edge display — dashboards rendered on the Edge from a 3 h local store) — In Progress
+
+- **Direction (user, 2026-09-29):** the frontend dashboard is designed as usual, and a
+  dashboard can be shown on the Edge. The Edge renders it from its own events, kept **3 hours**
+  and then deleted. Events are still delivered to the backend unchanged. Defaults taken: a normal
+  dashboard with a "Show on Edge" option; snapshots kept on the Edge as thumbnails.
+- **Plan:**
+  1. Edge local event store — every spool record the dispatcher reads (DeepStream and Python,
+     also while offline); 3 h retention on disk + memory; query API (count/sum/avg/min/max/
+     distinct, group by field or minute buckets, latest N); thumbnails of claimed snapshots.
+     `persistence_mode=none` events keep no payload locally either (counts only), matching the
+     backend.
+  2. ai-service: `definition.edge_display` (enabled + edge ids) and `GET /v1/edge/dashboards` for
+     the authenticated Edge's project. frontend-v2: a "Show on Edge" toggle and a `live` widget
+     type (placeholder in the frontend).
+  3. Edge `/display`: pulls and caches the layout, renders widgets from the local store; `live`
+     reuses the local WebRTC view. Public like `/live`.
+- **Delivered 2026-09-29 (steps 1–3, pending backend/frontend rollout):**
+  1. **Local store:** `local_events.go` keeps 1-min JSONL segments + memory, 3 h, ≤100k events,
+     payload ≤16 KiB. It is fed by `dispatchEventBatch` before any delivery decision, so
+     undelivered events show while offline. `persistence_mode=none` keeps no payload (checked on
+     disk). 320 px thumbnails of claimed snapshots. Analytics mirrors the backend semantics
+     (event_type/camera_key/payload.* fields, eq/ne/contains, count/sum/avg/min/max/distinct,
+     group by field or minute/5min/15min/hour). Verified on edge-8gb-tl5 with real OCR events
+     (payload `text`, thumbnails written).
+  2. **ai-service:** `domain.ShownOnEdge`, `definition.edge_display` validation (≤50 edge ids)
+     and `GET /v1/edge/dashboards` (Edge token; the Edge's assigned project only; filtered to
+     dashboards marked for it). **frontend-v2:** "Show on Edge" dropdown (toggle + Edge picks)
+     and a `live` widget type (camera + Raw/AI; placeholder in the frontend).
+  3. **Edge `/display` (public):**
+     - **Layouts:** pulled every 30 s and cached to `local-events/dashboards.json`; the last good
+       layout is kept on outage ("offline — last layout" badge).
+     - **Widgets:** kpi/line/bar/pie (SVG), table (payload columns + snapshot thumbnails),
+       latest_evidence, and live (local WebRTC, AI when a branch runs, auto-reconnect), refreshed
+       every 5 s.
+     - **Ranges:** longer ranges and day/week/month buckets collapse to the 3 h window / hour.
+     - **Viewers:** the local viewer limit is raised to 4.
+  - **Verification:**
+    - Tests: edge-agent `go test ./...` with new store/dispatcher/display/auth tests. The
+      offline-record, persistence-none and outage-cache tests are mutation-checked. ai-service
+      `go test ./...` passes, including `TestShownOnEdge` and edge_display validation.
+      frontend-v2 `tsc`, eslint and `npm run build` pass.
+    - On the Edge: `/display` and `/api/display/*` → 200 without login, `/api/config` → 401;
+      analytics KPI 13 over real events.
+  - **Pending:** ai-service/frontend images (Docker Desktop was not running) and rollout, then an
+    end-to-end check with a dashboard marked "Show on Edge". Thumbnails are 320 px, so zoom shows
+    the thumbnail. Object crop/video are not kept locally.
