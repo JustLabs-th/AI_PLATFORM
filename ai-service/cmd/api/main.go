@@ -190,6 +190,7 @@ func main() {
 	httphandler.NewWorkflowHandler(api, router, workflowUC, projectUC, edgeUC, pkgUC, modelUC, quicksetupUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"), deployStatusHub, originPolicy.AllowsRequest)
 	httphandler.NewEventHandler(api, router, eventUC, projectUC, edgeUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
 	httphandler.NewProjectDashboardHandler(api, dashboardRepo, eventRepo, projectUC)
+	httphandler.NewEdgeDashboardHandler(router, dashboardRepo, edgeUC)
 	httphandler.NewCaptureHandler(api, router, captureUC, edgeUC, mediaUC, projectUC)
 	httphandler.NewLivePreviewHandler(api, router, livePreviewUC, edgeUC, mediaUC, projectUC)
 
