@@ -4883,3 +4883,15 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
   - **Pending:** ai-service/frontend images (Docker Desktop was not running) and rollout, then an
     end-to-end check with a dashboard marked "Show on Edge". Thumbnails are 320 px, so zoom shows
     the thumbnail. Object crop/video are not kept locally.
+- **Widget check 2026-09-29 (all widget types on `/display`, real Edge data):**
+  - **Data:** 19 checks compare every widget query in the frontend's saved format against
+    ground truth computed from the raw segment files on the Edge (230 events). All pass:
+    kpi count/sum/avg/min/max/distinct; filters contains/eq/ne (incl. a number field vs a
+    string value); a missing event type = 0; bar/pie group by payload field; line by hour; the
+    day bucket collapses to hour; 1 h range; table newest-first with payload columns;
+    thumbnails are JPEG. Encoded thumbnail traversal is refused (401).
+  - **Rendering:** headless Chrome with a dashboard holding every type showed all correct.
+    Fixed: the line chart's end labels were clipped; first/last now anchor inward.
+  - **Live widget:** confirmed from the user's session (AI mode, 2 min, stopped when the page
+    closed).
+  - **Limits:** latest_evidence upscales the 320 px thumbnail (readable, not sharp).

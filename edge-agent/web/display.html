@@ -179,7 +179,10 @@ function axisChart(points, isLine, isTime) {
   points.forEach((p, i) => {
     if (i % step) return;
     const cx = isLine ? x(i) : L + ((i + 0.5) * (W - L - R)) / points.length;
-    svg.appendChild(sel("text", { x: cx, y: H - 8, "text-anchor": "middle" }, label(p.key, isTime)));
+    // A line's end points sit on the plot edges; anchor them inward so the
+    // first and last labels are not cut off.
+    const anchor = isLine && points.length > 1 ? (i === 0 ? "start" : i === points.length - 1 ? "end" : "middle") : "middle";
+    svg.appendChild(sel("text", { x: cx, y: H - 8, "text-anchor": anchor }, label(p.key, isTime)));
   });
   return svg;
 }
