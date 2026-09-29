@@ -43,6 +43,7 @@ type Config struct {
 	PackageIndexURL    string
 	EventSpoolDir      string
 	EvidenceDir        string
+	LocalEventsDir     string
 	// EvidenceMaxFiles bounds the native (v2) rolling evidence buffer: this
 	// many 1-second segments are kept per camera before the oldest is
 	// dropped. 90 matches v1 EvidenceManager's fixed 90-second prune window.
@@ -147,6 +148,7 @@ func loadConfig() *Config {
 		PackageIndexURL:         getEnv("PACKAGE_INDEX_URL", ""),
 		EventSpoolDir:           getEnv("EVENT_SPOOL_DIR", "/var/lib/edge-agent/event-spool"),
 		EvidenceDir:             getEnv("EVIDENCE_DIR", "/var/lib/edge-agent/evidence"),
+		LocalEventsDir:          getEnv("LOCAL_EVENTS_DIR", "/var/lib/edge-agent/local-events"),
 		EvidenceMaxFiles:        getEnvInt("EVIDENCE_MAX_FILES", 90),
 		DeepStreamBinary:        getEnv("DEEPSTREAM_RUNTIME_BINARY", "/usr/local/bin/ai-deepstream-runtime"),
 		IngestManagerBinary:     getEnv("INGEST_MANAGER_BINARY", "/usr/local/bin/ai-edge-ingest-manager"),

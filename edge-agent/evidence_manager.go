@@ -274,6 +274,7 @@ func (m *EvidenceManager) processStills(ctx context.Context, job EvidenceJob, wo
 	// Workflow's Python logic ends up asking for evidence; claiming it here is
 	// what keeps the unclaimed ones from being the only thing pruning handles.
 	defer os.Remove(job.SnapshotPath)
+	gLocalEvents.SaveThumbnail(job.EventID, job.SnapshotPath)
 
 	if job.Request.Snapshot {
 		m.uploadRetry(ctx, job.EventID, "snapshot", job.SnapshotPath)

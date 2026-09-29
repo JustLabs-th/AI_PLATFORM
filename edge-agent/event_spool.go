@@ -80,6 +80,9 @@ func dispatchEventBatch(client eventSender, cfg *Config, limit int, now time.Tim
 			_ = os.Remove(path)
 			continue
 		}
+		// Copy for the Edge display before any delivery decision, so events
+		// waiting out a network outage still show locally. Idempotent.
+		gLocalEvents.Record(record.Envelope)
 		if record.NextAttemptAt != nil && record.NextAttemptAt.After(now) || processed >= limit {
 			addEventSpoolStatus(&status, record, entry)
 			continue

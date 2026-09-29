@@ -95,6 +95,13 @@ func main() {
 		go gIngestManager.RunStallWatchdog(ctx)
 	}
 	go StartWebServer(cfg.WebPort)
+	if store, err := NewLocalEventStore(cfg.LocalEventsDir); err != nil {
+		log.Printf("[local-events] disabled: %v", err)
+	} else {
+		gLocalEvents = store
+		go store.RunPruner(ctx.Done())
+	}
+	go RunEdgeDashboardSync(ctx, client, cfg.LocalEventsDir)
 	go RunEventDispatcher(client)
 	go RunLivePreviewPoll(ctx, client)
 	go RunDeploymentSupervisor(ctx, client, gRuntimeManager)

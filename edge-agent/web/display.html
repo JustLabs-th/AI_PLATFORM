@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Edge Display</title>
+<style>
+  :root { --bg:#0b1020; --panel:#141a2e; --line:#26304d; --text:#e6e9f2; --muted:#8a93ad;
+          --primary:#7692ff; --box:#67e8f9; --zone:#8b5cf6; --ok:#34d399; --warn:#fbbf24; --err:#f87171; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:10px 16px; background:var(--panel); border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0; }
+  header .note { color:var(--muted); font-size:12px; }
+  header .spacer { flex:1; }
+  select { background:#0f1528; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 8px; font:inherit; }
+  .badge { font-size:12px; padding:2px 8px; border-radius:999px; background:var(--line); color:var(--muted); }
+  .badge.ok { background:rgba(52,211,153,.15); color:var(--ok); }
+  .badge.warn { background:rgba(251,191,36,.15); color:var(--warn); }
+  #clock { font-family:ui-monospace,Consolas,monospace; font-variant-numeric:tabular-nums; color:var(--muted); }
+  main { padding:14px; display:grid; grid-template-columns:repeat(12,1fr); gap:12px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; min-width:0; display:flex; flex-direction:column; }
+  .card h2 { font-size:13px; margin:0 0 8px; display:flex; gap:8px; align-items:center; }
+  .card h2 span.t { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .kpi { font:800 46px/1.1 ui-monospace,Consolas,monospace; font-variant-numeric:tabular-nums; }
+  .empty, .err { color:var(--muted); font-size:13px; padding:18px 0; text-align:center; }
+  .err { color:var(--err); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:5px 6px; border-bottom:1px solid var(--line); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:220px; }
+  th { color:var(--muted); font-weight:600; font-size:12px; }
+  td.mono { font-family:ui-monospace,Consolas,monospace; font-variant-numeric:tabular-nums; }
+  .scroll { overflow:auto; max-height:420px; }
+  img.thumb { height:44px; width:64px; object-fit:cover; border-radius:4px; border:1px solid var(--line); cursor:zoom-in; display:block; }
+  .latest img { width:100%; max-height:320px; object-fit:contain; background:#000; border-radius:6px; }
+  .latest p { margin:6px 0 0; color:var(--muted); font-size:12px; }
+  .live { position:relative; background:#000; border-radius:6px; overflow:hidden; aspect-ratio:16/9; }
+  .live video { width:100%; height:100%; object-fit:fill; display:block; }
+  .live svg { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+  .live .state { position:absolute; left:8px; top:8px; }
+  svg.chart text { fill:var(--muted); font-size:11px; }
+  #zoom { position:fixed; inset:0; background:rgba(0,0,0,.85); display:grid; place-items:center; z-index:10; cursor:zoom-out; }
+  #zoom img { max-width:95vw; max-height:95vh; }
+  .nodash { grid-column:1/-1; text-align:center; color:var(--muted); padding:80px 20px; border:1px dashed var(--line); border-radius:8px; }
+  @media (max-width:800px) { .card { grid-column:1/-1 !important; } }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Edge Display</h1>
+  <select id="pick" aria-label="Dashboard" hidden></select>
+  <span id="range" class="note"></span>
+  <span class="spacer"></span>
+  <span id="sync" class="badge">loading</span>
+  <span id="clock"></span>
+</header>
+<main id="grid"></main>
+<div id="zoom" hidden><img alt=""></div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const SVG = "http://www.w3.org/2000/svg";
+const COLORS = ["#7692ff", "#fbbf24", "#34d399", "#a78bfa", "#f87171", "#67e8f9"];
+const REFRESH_MS = 5000;
+let dashboards = [], current = null, timers = [], lives = [];
+
+function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function el(tag, attrs, html) { const n = document.createElement(tag); Object.assign(n, attrs || {}); if (html !== undefined) n.innerHTML = html; return n; }
+function sel(name, attrs, text) { const n = document.createElementNS(SVG, name); for (const k in attrs) n.setAttribute(k, attrs[k]); if (text !== undefined) n.textContent = text; return n; }
+
+async function getJSON(url, init) {
+  const res = await fetch(url, Object.assign({ cache: "no-store" }, init || {}));
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || res.statusText);
+  return body;
+}
+
+async function loadDashboards() {
+  try {
+    const body = await getJSON("/api/display/dashboards");
+    const sync = $("sync");
+    if (body.sync_error) { sync.textContent = "offline — last layout"; sync.className = "badge warn"; }
+    else { sync.textContent = "synced"; sync.className = "badge ok"; }
+    const next = body.dashboards || [];
+    const changed = JSON.stringify(next) !== JSON.stringify(dashboards);
+    dashboards = next;
+    if (changed) renderPicker();
+  } catch (e) {
+    $("sync").textContent = "agent unreachable"; $("sync").className = "badge warn";
+  }
+}
+
+function renderPicker() {
+  const pick = $("pick");
+  pick.innerHTML = "";
+  for (const d of dashboards) pick.appendChild(el("option", { value: d.id, textContent: d.name }));
+  pick.hidden = dashboards.length < 2;
+  let wanted = new URLSearchParams(location.search).get("id");
+  try { wanted = wanted || localStorage.getItem("edge-display") || ""; } catch (e) { /* storage blocked */ }
+  const d = dashboards.find((x) => x.id === wanted) || dashboards[0] || null;
+  if (d) pick.value = d.id;
+  if (!current || !d || current.id !== d.id || current.updated_at !== d.updated_at) show(d);
+}
+
+function stopAll() {
+  timers.forEach(clearInterval); timers = [];
+  lives.forEach((stop) => stop()); lives = [];
+}
+
+function show(d) {
+  stopAll();
+  current = d;
+  const grid = $("grid");
+  grid.innerHTML = "";
+  if (!d) {
+    $("title").textContent = "Edge Display";
+    $("range").textContent = "";
+    grid.appendChild(el("div", { className: "nodash" }, "No dashboard is set to show on this Edge.<br>In the platform, open a dashboard and turn on <b>Show on Edge</b>."));
+    return;
+  }
+  try { localStorage.setItem("edge-display", d.id); } catch (e) { /* storage blocked */ }
+  const def = d.definition || {};
+  const range = (def.global_filters && def.global_filters.time_range) || "24h";
+  $("title").textContent = d.name;
+  $("range").textContent = ["1h"].includes(range) ? "Last 1 h on this Edge" : "Last 3 h on this Edge (kept locally)";
+  for (const w of def.widgets || []) {
+    const card = el("section", { className: "card" });
+    card.style.gridColumn = "span " + (w.width || 4);
+    card.appendChild(el("h2", {}, `<span class="t">${esc(w.title || w.type)}</span><span class="badge">${esc(w.type === "live" ? (w.camera_key || "live") : (w.event_type || "All Events"))}</span>`));
+    const body = el("div", { className: "body" });
+    card.appendChild(body);
+    grid.appendChild(card);
+    if (w.type === "live") { lives.push(startLive(body, w)); continue; }
+    const tick = () => renderWidget(body, w, range).catch((e) => { body.innerHTML = `<p class="err">${esc(e.message)}</p>`; });
+    tick();
+    timers.push(setInterval(tick, REFRESH_MS));
+  }
+}
+
+async function renderWidget(body, w, range) {
+  if (w.type === "table") return renderTable(body, w);
+  if (w.type === "latest_evidence") return renderLatest(body, w);
+  const q = { event_type: w.event_type || "", measure: w.measure || "count", measure_field: w.measure_field || "",
+    dimension: w.dimension || "", time_bucket: w.time_bucket || "", filters: w.filters || [], limit: 100, time_range: range };
+  const { points } = await getJSON("/api/display/analytics", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(q) });
+  if (w.type === "kpi") { body.innerHTML = `<div class="kpi">${(points[0] ? points[0].value : 0).toLocaleString()}</div>`; return; }
+  if (!points.length) { body.innerHTML = `<p class="empty">No Events in this period.</p>`; return; }
+  body.innerHTML = "";
+  body.appendChild(w.type === "pie" ? pieChart(points) : axisChart(points, w.type === "line", !!w.time_bucket));
+}
+
+function label(key, isTime) {
+  if (!isTime) return String(key);
+  const t = new Date(key);
+  return isNaN(t) ? key : t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function axisChart(points, isLine, isTime) {
+  const W = 600, H = 240, L = 40, B = 26, T = 8, R = 8;
+  const max = Math.max(...points.map((p) => p.value), 1);
+  const svg = sel("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", width: "100%" });
+  const x = (i) => L + (points.length === 1 ? (W - L - R) / 2 : (i * (W - L - R)) / (points.length - 1));
+  const y = (v) => T + (H - T - B) * (1 - v / max);
+  for (let g = 0; g <= 4; g++) {
+    const v = (max * g) / 4;
+    svg.appendChild(sel("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "#26304d" }));
+    svg.appendChild(sel("text", { x: L - 6, y: y(v) + 4, "text-anchor": "end" }, Math.round(v * 100) / 100));
+  }
+  const step = Math.max(1, Math.ceil(points.length / 8));
+  if (isLine) {
+    svg.appendChild(sel("polyline", { fill: "none", stroke: COLORS[0], "stroke-width": 2, points: points.map((p, i) => `${x(i)},${y(p.value)}`).join(" ") }));
+  } else {
+    const bw = Math.max(4, ((W - L - R) / points.length) * 0.7);
+    points.forEach((p, i) => {
+      const cx = L + ((i + 0.5) * (W - L - R)) / points.length;
+      svg.appendChild(sel("rect", { x: cx - bw / 2, y: y(p.value), width: bw, height: H - B - y(p.value), fill: COLORS[0], rx: 2 }));
+    });
+  }
+  points.forEach((p, i) => {
+    if (i % step) return;
+    const cx = isLine ? x(i) : L + ((i + 0.5) * (W - L - R)) / points.length;
+    svg.appendChild(sel("text", { x: cx, y: H - 8, "text-anchor": "middle" }, label(p.key, isTime)));
+  });
+  return svg;
+}
+
+function pieChart(points) {
+  const total = points.reduce((s, p) => s + p.value, 0) || 1;
+  const svg = sel("svg", { viewBox: "0 0 420 220", class: "chart", width: "100%" });
+  let a = -Math.PI / 2;
+  points.forEach((p, i) => {
+    const da = (p.value / total) * Math.PI * 2, a2 = a + da;
+    const large = da > Math.PI ? 1 : 0, r = 95, cx = 110, cy = 110;
+    const d = points.length === 1 ? `M${cx - r},${cy}a${r},${r} 0 1,0 ${2 * r},0a${r},${r} 0 1,0 ${-2 * r},0`
+      : `M${cx},${cy}L${cx + r * Math.cos(a)},${cy + r * Math.sin(a)}A${r},${r} 0 ${large} 1 ${cx + r * Math.cos(a2)},${cy + r * Math.sin(a2)}Z`;
+    svg.appendChild(sel("path", { d, fill: COLORS[i % COLORS.length] }));
+    if (i < 8) {
+      svg.appendChild(sel("rect", { x: 230, y: 20 + i * 22, width: 10, height: 10, fill: COLORS[i % COLORS.length], rx: 2 }));
+      svg.appendChild(sel("text", { x: 246, y: 29 + i * 22 }, `${p.key} — ${p.value.toLocaleString()}`));
+    }
+    a = a2;
+  });
+  return svg;
+}
+
+function payloadValue(ev, col) {
+  if (col === "edge") return "This Edge";
+  if (col === "camera_key") return ev.camera_key || "—";
+  let v = ev.payload;
+  for (const part of col.replace(/^payload\./, "").split(".")) {
+    if (v === null || typeof v !== "object") return "—";
+    v = v[part];
+  }
+  if (v === undefined || v === null || v === "") return "—";
+  return typeof v === "object" ? JSON.stringify(v) : String(v);
+}
+
+async function renderTable(body, w) {
+  const { events } = await getJSON(`/api/display/events?limit=${w.rows || 10}&event_type=${encodeURIComponent(w.event_type || "")}`);
+  if (!events.length) { body.innerHTML = `<p class="empty">No Events in the last 3 h.</p>`; return; }
+  const cols = w.columns && w.columns.length ? w.columns : ["edge", "camera_key"];
+  const stills = (w.evidence || []).filter((k) => k === "snapshot" || k === "object_crop");
+  const head = ["Time", ...cols.map((c) => c === "edge" ? "Edge" : c === "camera_key" ? "Camera" : c.replace(/^payload\./, "")), ...(stills.length ? ["Snapshot"] : [])];
+  let html = `<div class="scroll"><table><thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>`;
+  for (const ev of events) {
+    html += `<tr><td class="mono">${esc(new Date(ev.occurred_at).toLocaleTimeString())}</td>`;
+    html += cols.map((c) => `<td>${esc(payloadValue(ev, c))}</td>`).join("");
+    if (stills.length) html += `<td>${ev.has_thumbnail ? `<img class="thumb" loading="lazy" src="/api/display/thumbs/${encodeURIComponent(ev.event_id)}" alt="">` : "—"}</td>`;
+    html += "</tr>";
+  }
+  body.innerHTML = html + "</tbody></table></div>";
+}
+
+async function renderLatest(body, w) {
+  const { events } = await getJSON(`/api/display/events?limit=50&event_type=${encodeURIComponent(w.event_type || "")}`);
+  const ev = events.find((e) => e.has_thumbnail);
+  body.innerHTML = ev
+    ? `<div class="latest"><img src="/api/display/thumbs/${encodeURIComponent(ev.event_id)}" alt="Latest evidence"><p>${esc(new Date(ev.occurred_at).toLocaleString())}</p></div>`
+    : `<p class="empty">No snapshot in the last 3 h.</p>`;
+}
+
+// live widget: the same local WebRTC path as /live.
+function startLive(body, w) {
+  body.innerHTML = `<div class="live"><video autoplay muted playsinline></video><svg></svg><span class="badge state">connecting</span></div>`;
+  const video = body.querySelector("video"), svg = body.querySelector("svg"), state = body.querySelector(".state");
+  let source = null, peer = null, sessionId = "", stopped = false, retry = null;
+  const setState = (t, cls) => { state.textContent = t; state.className = "badge state" + (cls ? " " + cls : ""); state.hidden = t === "live"; };
+  const post = (kind, b) => fetch(`/api/live/sessions/${encodeURIComponent(sessionId)}/signals`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ kind }, b)) });
+  const close = () => { if (source) source.close(); if (peer) peer.close(); source = peer = null; sessionId = ""; };
+  const again = (msg) => { close(); setState(msg, "warn"); if (!stopped) retry = setTimeout(connect, 5000); };
+
+  async function connect() {
+    if (stopped || !w.camera_key) { setState(w.camera_key ? "stopped" : "no camera set", "warn"); return; }
+    const params = new URLSearchParams({ camera: w.camera_key, mode: "raw" });
+    if ((w.live_mode || "ai") === "ai") {
+      try {
+        const { cameras } = await getJSON("/api/live/cameras");
+        const cam = (cameras || []).find((c) => c.key === w.camera_key);
+        if (cam && cam.deployments.length) { params.set("mode", "ai"); params.set("deployment", cam.deployments[0]); }
+      } catch (e) { /* fall back to raw */ }
+    }
+    setState("connecting");
+    peer = new RTCPeerConnection({ bundlePolicy: "max-bundle" });
+    const pending = []; let answered = false;
+    peer.ontrack = (e) => { video.srcObject = e.streams[0] || new MediaStream([e.track]); };
+    peer.onicecandidate = (e) => { if (sessionId) post("ice", { candidate: e.candidate ? e.candidate.candidate : "", mline: e.candidate ? e.candidate.sdpMLineIndex || 0 : 0 }).catch(() => {}); };
+    peer.onconnectionstatechange = () => {
+      const s = peer && peer.connectionState;
+      if (s === "connected") setState("live");
+      else if (s === "failed") again("reconnecting");
+    };
+    source = new EventSource("/api/live/stream?" + params);
+    source.addEventListener("session", (e) => { sessionId = JSON.parse(e.data).id; });
+    source.addEventListener("offer", async (e) => {
+      if (answered) return; answered = true;
+      try {
+        await peer.setRemoteDescription({ type: "offer", sdp: JSON.parse(e.data).sdp });
+        for (const c of pending.splice(0)) await peer.addIceCandidate(c).catch(() => {});
+        const answer = await peer.createAnswer();
+        await peer.setLocalDescription(answer);
+        await post("answer", { sdp: answer.sdp });
+      } catch (err) { again("reconnecting"); }
+    });
+    source.addEventListener("ice", (e) => {
+      const d = JSON.parse(e.data), c = d.candidate ? { candidate: d.candidate, sdpMLineIndex: d.mline || 0 } : null;
+      if (peer && peer.remoteDescription) peer.addIceCandidate(c).catch(() => {}); else pending.push(c);
+    });
+    source.addEventListener("overlay", (e) => drawBoxes(svg, video, JSON.parse(e.data)));
+    source.addEventListener("state", (e) => { const d = JSON.parse(e.data); if (d.state === "failed" || d.state === "closed") again("reconnecting"); });
+    source.addEventListener("failure", (e) => again(JSON.parse(e.data).error || "unavailable"));
+    source.onerror = () => { if (source) again("reconnecting"); };
+  }
+  connect();
+  return () => { stopped = true; clearTimeout(retry); close(); };
+}
+
+function drawBoxes(svg, v, meta) {
+  const W = v.videoWidth || 1280, H = v.videoHeight || 720, u = W / 1000, fs = 16 * u;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.innerHTML = "";
+  for (const z of meta.zones || []) svg.appendChild(sel("polygon", { points: (z.polygon || []).map((p) => p.x * W + "," + p.y * H).join(" "), fill: "var(--zone)", "fill-opacity": .08, stroke: "var(--zone)", "stroke-width": 1.5 * u }));
+  for (const o of meta.objects || []) {
+    const [nx, ny, nw, nh] = o.bbox || [0, 0, 0, 0], x = nx * W, y = ny * H, w = nw * W, h = nh * H;
+    const c = Math.min(Math.max(Math.min(w, h) * .22, 4 * u), 30 * u);
+    svg.appendChild(sel("rect", { x, y, width: w, height: h, fill: "var(--box)", "fill-opacity": .06, stroke: "var(--box)", "stroke-opacity": .55, "stroke-width": 1.2 * u }));
+    svg.appendChild(sel("path", { fill: "none", stroke: "var(--box)", "stroke-width": 3 * u, "stroke-linecap": "square",
+      d: `M${x},${y + c}V${y}H${x + c}M${x + w - c},${y}H${x + w}V${y + c}M${x + w},${y + h - c}V${y + h}H${x + w - c}M${x + c},${y + h}H${x}V${y + h - c}` }));
+    const wide = w > fs * 6, size = wide ? fs : Math.min(fs, Math.max(w * 1.1, fs * .7)), above = y - size * .45;
+    svg.appendChild(sel("text", { x: wide ? x + w : x + w / 2, y: above - size < 0 ? y + h + size * 1.1 : above, "text-anchor": wide ? "end" : "middle",
+      "font-size": size, "font-weight": 600, fill: "#fff", stroke: "rgba(0,0,0,.65)", "stroke-width": 3 * u, "paint-order": "stroke" },
+      wide ? `${o.class_name}${o.track_id >= 0 ? " " + o.track_id : ""} · ${Math.round((o.confidence || 0) * 100)}%` : o.class_name));
+  }
+}
+
+$("pick").addEventListener("change", () => {
+  const d = dashboards.find((x) => x.id === $("pick").value);
+  try { localStorage.setItem("edge-display", d ? d.id : ""); } catch (e) { /* storage blocked */ }
+  show(d || null);
+});
+document.addEventListener("click", (e) => {
+  if (e.target.matches("img.thumb")) { $("zoom").querySelector("img").src = e.target.src; $("zoom").hidden = false; }
+  else if (e.target.closest("#zoom")) $("zoom").hidden = true;
+});
+window.addEventListener("pagehide", stopAll);
+setInterval(() => { $("clock").textContent = new Date().toLocaleTimeString(); }, 1000);
+loadDashboards();
+setInterval(loadDashboards, 30000);
+</script>
+</body>
+</html>
