@@ -4956,9 +4956,19 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
     - Compose backed up to `docker-compose.yml.bak-1.0.11`.
     - Checks: healthy after 7 s, local `/` 200, gateway `/` 200, and the gateway serves the chunk
       containing the new HTTP editor ("OAuth2 client credentials").
+  - **edge-agent 1.9.32 on `edge-8gb-tl5` (192.168.98.245)**, 2026-09-30 15:30.
+    - Built with the `deploy.ps1` flags (sha256 `e81f2d4a…`) and uploaded over the `edge` SSH key.
+      The user ran `deploy/install-edge-1.9.32.sh` with sudo; it checks the checksum, backs up to
+      `edge-agent.bak.20260930153020`, and rolls back if unhealthy.
+    - Checks: service active, NRestarts 0. The single-ingest branch reattached. One MVS "camera open
+      failed; retrying" while the old process released the camera, then parser calls resumed. DB:
+      `app_version=1.9.32`, `features=["workflow_secret_bindings_v1"]`, deployment `running` 2/2 with
+      no `last_error`.
+    - Separately, events had stopped at 11:58, before any of this work. The Edge log shows the
+      detector's last object at 11:55:55 and `objects=0` in every frame since 12:00 (max_conf ≤ 0.26),
+      with the camera healthy at 52 fps. The pipeline is alive but sees nothing; the line or camera
+      view needs checking on site.
 - **Not verified / left:**
-  - edge-agent 1.9.32 is not installed on any Edge, so Workflows that use `${KEY}` cannot be deployed
-    yet: the API returns 422 because the Edge lacks `workflow_secret_bindings_v1`.
   - No real-device or real-IAM run yet: the Threadline check (`GET
     /api/v1/machines/01/sizemark-ocr` 200, >15 min without action, wrong secret → clear error) is
     for a human. It needs `WORKFLOW_SECRET_KEY` on AI Service, edge-agent 1.9.32 on the Edge, and a
