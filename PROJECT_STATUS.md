@@ -164,7 +164,9 @@ storage.
 
 ## Recent Changes
 
-- 2026-09-30 (source only, not deployed): Workflow secret bindings now actually work end to end.
+- 2026-09-30 (deployed: `ai-service:1.10.23-secret-bindings` with `WORKFLOW_SECRET_KEY`, and
+  `ai-frontend-v2:1.0.12-secret-bindings`; edge-agent 1.9.32 not yet installed on any Edge):
+  Workflow secret bindings now actually work end to end.
   Previously `${KEY}` was never resolved anywhere. The HTTP tool gained an
   `oauth2_client_credentials` mode: the Edge caches, renews, and single-flights tokens, and retries
   once on 401. Needs `WORKFLOW_SECRET_KEY` on AI Service and edge-agent 1.9.32 on the target Edge.

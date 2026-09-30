@@ -4942,8 +4942,23 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
   - frontend-v2: `tsc`, eslint (changed files), `npm run build` pass. `npm test` (new script, `tsx`
     dev dependency resolved from npmmirror): 6/6 `httpAuth.test.ts` pass. ai-service handler tests
     incl. `TestValidateHTTPToolConfigRequiresCompleteOAuthAtPublish` pass.
+- **Deployed 2026-09-30 (user: "commit, push and deploy frontend"; order ai-service → frontend
+  chosen by the user):**
+  - **ai-service** `ai-service:1.10.23-secret-bindings` on 192.168.100.5, via `docker save | ssh
+    docker load` (registry push still 503).
+    - `.env` backed up to `.env.bak-1.10.22`. `WORKFLOW_SECRET_KEY` was generated on the host
+      (`/dev/urandom`) and never left it. **Losing it makes sealed bindings unreadable, so keep
+      `.env` backups.**
+    - Only the `ai-service` container was recreated. No migration.
+    - Checks: running, 0 restarts, no "WORKFLOW_SECRET_KEY is not set" log line. Gateway `/health`
+      200. `GET /v1/edge/deployments/{id}/secrets` returns 401 without a token and with a bad token.
+  - **frontend-v2** `ai-frontend-v2:1.0.12-secret-bindings` on 192.168.100.6:3002.
+    - Compose backed up to `docker-compose.yml.bak-1.0.11`.
+    - Checks: healthy after 7 s, local `/` 200, gateway `/` 200, and the gateway serves the chunk
+      containing the new HTTP editor ("OAuth2 client credentials").
 - **Not verified / left:**
-  - Nothing deployed.
+  - edge-agent 1.9.32 is not installed on any Edge, so Workflows that use `${KEY}` cannot be deployed
+    yet: the API returns 422 because the Edge lacks `workflow_secret_bindings_v1`.
   - No real-device or real-IAM run yet: the Threadline check (`GET
     /api/v1/machines/01/sizemark-ocr` 200, >15 min without action, wrong secret → clear error) is
     for a human. It needs `WORKFLOW_SECRET_KEY` on AI Service, edge-agent 1.9.32 on the Edge, and a
