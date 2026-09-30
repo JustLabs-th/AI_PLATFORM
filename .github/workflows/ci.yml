@@ -14,24 +14,26 @@ concurrency:
 
 jobs:
   frontend:
-    name: Frontend typecheck and build
+    name: Frontend (frontend-v2) build, typecheck, lint, and unit tests
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: frontend
+        working-directory: frontend-v2
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: frontend-v2/package-lock.json
       - run: npm ci
-      - run: npm run typecheck
-      - run: npm run lint
+      # Build first: Next.js 16 generates .next/types (LayoutProps) that tsc needs.
       - run: npm run build
         env:
           NEXT_PUBLIC_AI_API_BASE_URL: http://127.0.0.1:8080/api/ai
+      - run: npx tsc --noEmit
+      - run: npm run lint
+      - run: npm test
 
   ai-service:
     name: AI Service test, vet, and build
@@ -162,7 +164,7 @@ jobs:
           assert required_contracts == set(data["contracts"])
           assert data["rolling_compatibility"]["deploy_order"][0] == "migrations"
           import json, re
-          package = json.loads(pathlib.Path("frontend/package.json").read_text())
+          package = json.loads(pathlib.Path("frontend-v2/package.json").read_text())
           assert package["version"] == data["components"]["frontend"]
           assert re.search(r'var appVersion = "dev"', pathlib.Path("ai-service/cmd/api/main.go").read_text())
           assert re.search(r'var version = "dev"', pathlib.Path("edge-agent/main.go").read_text())
@@ -173,7 +175,7 @@ jobs:
       - name: Verify required runbooks
         run: |
           test -f README.md
-          test -f frontend/README.md
+          test -f frontend-v2/README.md
           test -f ai-service/README.md
           test -f ai-worker/README.md
           test -f edge-agent/README.md

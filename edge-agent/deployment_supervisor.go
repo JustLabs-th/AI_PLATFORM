@@ -97,6 +97,9 @@ type deploymentProc struct {
 	runningRevision int  // DesiredRevision this process actually reached "running" against
 	lastErr         string
 	backoffAt       time.Time
+	// secretEnv carries the deployment's resolved ${KEY} values for its
+	// Python process only (workflow_secrets.go). Memory only; never logged.
+	secretEnv []string
 
 	// Rollback state (see scheduleRestartOrDrop and needsUpgradeRestart).
 	hasLastGood        bool              // true once some revision has stabilized (see stabilityWindow)
@@ -494,6 +497,16 @@ func (s *DeploymentSupervisor) startDeployment(parentCtx context.Context, client
 		fail("invalid_config_overrides", err.Error())
 		return
 	}
+	secretEnv, err := workflowSecretEnvironment(func(id string) (map[string]string, error) {
+		return client.GetDeploymentSecrets(cfg, id)
+	}, d.ID, definitionJSON)
+	if err != nil {
+		fail("secret_binding_failed", err.Error())
+		return
+	}
+	s.mu.Lock()
+	entry.secretEnv = secretEnv
+	s.mu.Unlock()
 	definitionJSON, err = injectModelClassNames(definitionJSON, modelInfos)
 	if err != nil {
 		fail("invalid_model_metadata", err.Error())
@@ -606,13 +619,17 @@ func (s *DeploymentSupervisor) launchAndSupervise(procCtx context.Context, clien
 
 	cmd := exec.CommandContext(procCtx, pythonPath, scriptPath)
 	cmd.Dir = workDir
+	cmd.Env = os.Environ()
 	if gPythonToolsDir != "" {
 		// python_tools isn't shipped alongside the bare binary (unlike the
 		// Docker image, which bakes it in via ENV PYTHONPATH) — see
 		// python_tools_embed.go. Prepend so it isn't shadowed by anything in
 		// the process's existing environment.
-		cmd.Env = append(os.Environ(), "PYTHONPATH="+gPythonToolsDir)
+		cmd.Env = append(cmd.Env, "PYTHONPATH="+gPythonToolsDir)
 	}
+	s.mu.Lock()
+	cmd.Env = append(cmd.Env, entry.secretEnv...)
+	s.mu.Unlock()
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
 		report("failed", "", err.Error(), nil)
@@ -754,8 +771,13 @@ func (s *DeploymentSupervisor) launchDeepStreamAndSupervise(procCtx context.Cont
 	}
 
 	report("starting", "launching Python metadata logic", "", nil)
+	s.mu.Lock()
+	secretEnv := entry.secretEnv
+	s.mu.Unlock()
+	// Secrets go to the Python metadata process only, never to the native
+	// DeepStream child launched below.
 	metadataFilter, err := startPythonMetadataFilter(
-		procCtx, cfg.PythonExecutable, filepath.Dir(plan.ManifestPath), filepath.Join(cfg.RuntimeDir, "tool-health"), plan.PythonSource,
+		procCtx, cfg.PythonExecutable, filepath.Dir(plan.ManifestPath), filepath.Join(cfg.RuntimeDir, "tool-health"), plan.PythonSource, secretEnv...,
 	)
 	if err != nil {
 		report("failed", "", err.Error(), nil)
@@ -892,7 +914,10 @@ func (s *DeploymentSupervisor) launchSingleIngestAndSupervise(procCtx context.Co
 		return
 	}
 	report("starting", "launching Python metadata logic", "", nil)
-	filter, err := startPythonMetadataFilter(procCtx, cfg.PythonExecutable, filepath.Dir(plan.ManifestPath), filepath.Join(cfg.RuntimeDir, "tool-health"), plan.PythonSource)
+	s.mu.Lock()
+	secretEnv := entry.secretEnv
+	s.mu.Unlock()
+	filter, err := startPythonMetadataFilter(procCtx, cfg.PythonExecutable, filepath.Dir(plan.ManifestPath), filepath.Join(cfg.RuntimeDir, "tool-health"), plan.PythonSource, secretEnv...)
 	if err != nil {
 		report("failed", "", err.Error(), nil)
 		s.scheduleRestartOrDrop(d.ID, entry)

@@ -16,18 +16,6 @@ services:
       minio:
         condition: service_healthy
 
-  frontend:
-    image: ${FRONTEND_IMAGE:-registry.dxfa.srt/sumitomorubber_thailand/ai-frontend:latest}
-    restart: unless-stopped
-    env_file: [.env]
-    environment:
-      PORT: "3000"
-      HOSTNAME: "0.0.0.0"
-    ports:
-      - "3001:6789"
-    depends_on:
-      - ai-service
-
   minio:
     image: minio/minio:latest
     restart: unless-stopped

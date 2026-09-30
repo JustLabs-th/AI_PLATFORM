@@ -1,0 +1,24 @@
+# Production frontend (frontend-v2) on the frontend host, /home/jmadmin/ai-frontend-v2-cd.
+# The gateway's `upstream frontend` points at host port 3002. deploy/deploy.ps1 uploads this file
+# and sets FRONTEND_IMAGE; for a hand deploy, pass FRONTEND_IMAGE=<image> the same way.
+services:
+  frontend-v2:
+    image: ${FRONTEND_IMAGE:?FRONTEND_IMAGE is required}
+    container_name: ai-frontend-v2
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+    ports:
+      - "3002:3000"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "require('http').get('http://127.0.0.1:3000/',r=>process.exit(r.statusCode<400?0:1)).on('error',()=>process.exit(1))"
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    labels:
+      com.dxfa.srt.component: frontend-v2

@@ -18,9 +18,10 @@ var (
 )
 
 type UseCase struct {
-	repo repository.WorkflowRepository
-	hub  deploymentHub
-	now  func() time.Time
+	repo    repository.WorkflowRepository
+	hub     deploymentHub
+	secrets SecretSealer
+	now     func() time.Time
 }
 
 // deploymentHub is the minimal interface this usecase depends on (satisfied
@@ -352,8 +353,10 @@ type CreateDeploymentParams struct {
 	EdgeID            string
 	ModelVersionID    *string
 	ConfigOverrides   []byte
-	SecretBindings    []byte
-	CreatedBy         string
+	// SecretValues are plaintext KEY -> value pairs, already validated
+	// against the version's references; they are sealed before persistence.
+	SecretValues map[string]string
+	CreatedBy    string
 }
 
 func (uc *UseCase) CreateDeployment(ctx context.Context, p CreateDeploymentParams) (*domain.WorkflowDeployment, error) {
@@ -361,9 +364,9 @@ func (uc *UseCase) CreateDeployment(ctx context.Context, p CreateDeploymentParam
 	if len(cfg) == 0 {
 		cfg = []byte("{}")
 	}
-	sec := p.SecretBindings
-	if len(sec) == 0 {
-		sec = []byte("{}")
+	sec, err := uc.sealSecretValues(p.ProjectID, p.EdgeID, p.WorkflowVersionID, p.SecretValues)
+	if err != nil {
+		return nil, err
 	}
 	d := &domain.WorkflowDeployment{
 		ProjectID:         p.ProjectID,

@@ -214,9 +214,38 @@ queued → resolving → downloading → installing → ready
   "edge_id": "<uuid>",
   "model_version_id": "<uuid>",
   "parameter_values": {},
-  "secret_bindings": {}
+  "secret_bindings": { "IAM_CLIENT_SECRET": "<value>" }
 }
 ```
+
+`secret_bindings` maps each `${KEY}` referenced in the version's tool configs to its value
+(ADR 008, `docs/decisions/008-workflow-secret-bindings.md`). It must contain exactly the
+referenced keys, with non-empty string values of at most 16 KiB each:
+
+| Response | Cause |
+|---|---|
+| `422` | a referenced key is missing or empty, a key is not referenced, or a value is not a string |
+| `422` | the Edge does not report the `workflow_secret_bindings_v1` capability |
+| `503` | this AI Service has no `WORKFLOW_SECRET_KEY` |
+
+Values are sealed with AES-256-GCM before storage and are never returned by any browser API.
+Re-enter them on every deploy.
+
+### HTTP tool authentication (node `config`)
+
+| Field | Meaning |
+|---|---|
+| `auth_type` | `header` (default when absent) or `oauth2_client_credentials` |
+| `auth_header` | `header` mode: the `Authorization` value sent with every request |
+| `oauth_token_url` | full token endpoint URL |
+| `oauth_client_id` | service-account client ID (literal or `${KEY}`) |
+| `oauth_client_secret` | **must be exactly one `${KEY}` binding**; plaintext is rejected at save/publish |
+| `oauth_audience` | optional `audience` form field |
+
+In `oauth2_client_credentials` mode the Edge `POST`s `grant_type=client_credentials` (plus
+`audience`) with HTTP Basic client authentication. It caches the bearer token in memory per
+process and tool key, renews it when fewer than `min(60 s, expires_in/2)` remain, and retries a
+request exactly once after an HTTP 401. It does not retry 403, 404, or 5xx.
 
 ### Deployment Status Values
 | Status | Description |
@@ -247,6 +276,7 @@ queued → resolving → downloading → installing → ready
 | `POST` | `/v1/internal/runtime-installations/{id}/progress` | รายงาน progress ระหว่างติดตั้ง |
 | `POST` | `/v1/internal/runtime-installations/{id}/complete` | แจ้งติดตั้งสำเร็จ |
 | `POST` | `/v1/internal/runtime-installations/{id}/failed` | แจ้งติดตั้งล้มเหลว |
+| `GET` | `/v1/edge/deployments/{deployment_id}/secrets` | Returns `{"data":{"bindings":{KEY: value}}}` only for this Edge's non-removed deployment (404 otherwise); `Cache-Control: no-store` |
 
 ### GET next installation — Response
 ```json

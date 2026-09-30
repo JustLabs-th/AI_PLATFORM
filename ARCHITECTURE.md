@@ -32,11 +32,13 @@ flowchart LR
 
 ### Frontend
 
-`frontend/` is a Next.js App Router application with a custom Node/Socket.IO server. It provides
-project, dataset, labeling, model, workflow, deployment, Event history, dashboard, Live AI Monitor,
-project-member, Worker-monitor, package-registry, and central Edge-registry screens. Authenticated AI
-API calls go through `frontend/lib/aiAuth.ts`; feature-specific modules own DTOs and response-envelope
-unwrapping. The browser does not run inference or receive Edge/service secrets.
+`frontend-v2/` is a Next.js App Router application (Tailwind CSS 4 + daisyUI, standard `next start`,
+no custom server). It provides project, dataset, labeling, model, workflow, deployment, Event
+history, dashboard, Live AI Monitor, project-member, Worker-monitor, package-registry, and central
+Edge-registry screens. Authenticated AI API calls go through `frontend-v2/lib/aiAuth.ts`;
+feature-specific modules own DTOs and response-envelope unwrapping. The browser does not run
+inference or receive Edge/service secrets; deploy-time secret-binding values are write-only (ADR 008).
+The previous MUI `frontend/` (with a custom Socket.IO server) was deleted on 2026-09-30.
 
 ### AI Service control plane
 

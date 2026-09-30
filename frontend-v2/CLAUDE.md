@@ -4,10 +4,11 @@
 
 ## Purpose
 
-This is the Tailwind CSS 4 + daisyUI rebuild of the platform frontend, tracked as **Phase 14** in
-the workspace `plan.md`. It is **not yet the production frontend** — `frontend/` (MUI/Emotion)
-keeps serving production until this app reaches route parity and a cutover is executed. See
-`plan.md` Phase 14 for scope, decision rationale, and what remains before cutover.
+This is **the production frontend** of the platform (Tailwind CSS 4 + daisyUI), tracked as
+**Phase 14** in the workspace `plan.md`. It replaced the MUI `frontend/` at the 2026-09-17 cutover
+(gateway `upstream frontend` → `192.168.100.6:3002`, container `ai-frontend-v2`); `frontend/` was
+deleted from the repository on 2026-09-30 and survives only in git history. Deploy with
+`deploy/deploy.ps1 -Component frontend` (see `deploy/README.md`).
 
 Stack: Next.js 16 (App Router, Turbopack), React 19, TypeScript, Tailwind CSS 4, daisyUI 5.
 
@@ -21,17 +22,15 @@ Before starting implementation:
 
 ## System Boundaries
 
-Identical to `frontend/CLAUDE.md` until this app has its own equivalent modules — do not diverge
-from these without updating both guides:
+This guide is the only frontend guide; the rules below are authoritative:
 
 - Frontend and backend are separate applications.
 - The AI backend is reached through the configured gateway; do not hardcode or replace that
   endpoint unless explicitly requested (see workspace `CLAUDE.md` § System Boundaries).
 - Do not add Next.js internal API routes for AI-service operations.
-- Browser requests to the AI backend must go through one shared authenticated client, equivalent to
-  `frontend/lib/aiAuth.ts` — **port that file's logic** (session storage, refresh-token rotation,
-  the concurrent-refresh dedupe) rather than reinventing it; it was built to fix real races.
-  Until that client exists, no page here may call the AI backend directly from a component.
+- Browser requests to the AI backend must go through the shared authenticated client
+  `lib/aiAuth.ts` (session storage, refresh-token rotation, the concurrent-refresh dedupe — built
+  to fix real races). No component calls the AI backend directly.
 - Domain-specific API paths, payloads, response unwrapping, and types belong in a dedicated API
   module (e.g. `lib/workflowApi.ts`), never inlined in components.
 - UI components must not construct authorization headers or implement token refresh.
@@ -52,8 +51,19 @@ Page / route
 ```
 
 The reverse direction is not allowed. API clients must not import UI components; domain utilities
-must not depend on page components. Same 300-line-file / 150-line-component review signal as
-`frontend/CLAUDE.md`.
+must not depend on page components. As a review signal, consider extracting a file above roughly
+300 lines or a component above roughly 150 lines.
+
+### Workflow tool nodes and secrets
+
+- Each tool type with a rich editor has its own config component under
+  `components/projects/workflow/editor/` (`CameraConfig`, `ModelConfig`, `EventConfig`,
+  `HttpConfig`); everything else falls back to the schema-driven `GenericConfig`.
+- Credentials in tool configs are `${KEY}` secret bindings only — never plaintext (the backend
+  rejects plaintext RTSP credentials and `oauth_client_secret`). Values are entered per deployment in
+  `DeployDialog`, held only while the dialog is open, sent once as `secret_bindings`, and never
+  returned by the API (ADR 008). The `${KEY}` pattern in `lib/workflowEditor/secretBindings.ts` must
+  match ai-service and the Edge exactly.
 
 ### Pages
 
@@ -111,7 +121,7 @@ Coordinate state and user actions in hooks; a hook owns one coherent behavior, n
 ## Naming and Style
 
 - Use domain terms consistently: `workflow`, `version`, `deployment`, `runtime`, `edge`,
-  `camera binding` — same vocabulary as the backend and `frontend/`.
+  `camera binding` — same vocabulary as the backend.
 - Boolean names read as predicates: `isLoading`, `hasRuntime`, `canDeploy`.
 - New UI text must be valid UTF-8. Do not introduce mojibake.
 
@@ -132,9 +142,10 @@ For every meaningful change:
    16's typed-routes codegen, not a real error. Run `npm run build` first if `tsc` fails only on
    `LayoutProps`.
 2. Run `npm run build` for page, routing, dependency, or production-impacting changes.
-3. Exercise the changed user flow when a runnable environment is available.
-4. Verify error, loading, empty, and unauthorized states.
-5. Preserve unrelated user changes in a dirty worktree.
+3. Run `npm test` (Node test runner via `tsx`, `lib/**/*.test.ts`) when touching tested modules.
+4. Exercise the changed user flow when a runnable environment is available.
+5. Verify error, loading, empty, and unauthorized states.
+6. Preserve unrelated user changes in a dirty worktree.
 
 Do not claim completion when required checks fail. Report pre-existing warnings separately from
 errors introduced by the change.
@@ -149,7 +160,7 @@ errors introduced by the change.
 - authentication and authorization are preserved (once the auth client exists);
 - loading and failure states are handled;
 - no secrets are exposed;
-- `npx tsc --noEmit` and `npm run build` pass;
+- `npx tsc --noEmit`, `npm run build`, and `npm test` pass;
 - `plan.md` Phase 14 updated with delivered behavior and what remains.
 
 ## Development Commands

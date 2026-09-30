@@ -1,6 +1,6 @@
 # TIANYAN Industrial Vision & Edge AI Platform — Plan & Status
 
-**Last updated:** 2026-09-29 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
+**Last updated:** 2026-09-30 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
 > **How to use this file**
 > - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
@@ -28,11 +28,11 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 | 7 | Edge Deploy & Execution | ✅ | **Completed on the Jetson 16 GB target.** Edge-owned Single-ingest/DeepStream, persisted desired topology, multi-camera/multi-Workflow isolation, multi-model cascades, TensorRT cache, Python metadata logic, evidence, shared WebRTC preview, recovery, rollback, and outbound control plane are live-verified. `pland.md` + `multimodel.md` contain the detailed proof. |
 | 8 | Interactive Sessions | 🟡 | Slice 8.0 contract/auth foundation started. Must reuse the selected Edge's installed runtime, Tool bindings, model cache, and Single-ingest camera pipeline; no second server-side vision runtime. Left: Edge session control, bounded Python runner, output stream/history, cancellation/expiry, frontend Run/Stop. |
 | 9 | Deploy Ops & Observability | 🟡 | Deployment WebSocket transcript, install progress, structured Edge journal relay, heartbeat resources, ingest/camera/branch/per-model metrics, Event/evidence history, and local Edge health are delivered. Left: durable searchable log retention, alerts, fleet capacity/SLO UI, audit timeline. |
-| 10 | Admin, Governance & Security | 🟡 | Admin nav, member mgmt, package registry, guards, and central admin-owned Edge Registry with project assignment and device-access control. Left: secret vault, broader policies, durable Edge audit browser. |
+| 10 | Admin, Governance & Security | 🟡 | Admin nav, member mgmt, package registry, guards, and central admin-owned Edge Registry with project assignment and device-access control. **2026-09-30: per-deployment `${KEY}` secret bindings (sealed at rest, served to the owning Edge only; ADR 008) + HTTP tool OAuth2 client credentials — source verified, not deployed or device-verified.** Left: secret vault, broader policies, durable Edge audit browser. |
 | 11 | Production Hardening | 🟡 | AI Worker `yolo26n.pt` is bundled and deployed as `1.10.17-yolo26n-bundled`; offline load and production heartbeat discovery pass. A real GPU train smoke remains. Left: platform-wide rollback/DR, signing/SBOM, load/soak tests, SLOs and alerts. |
 | 12 | Advanced Capabilities | ⬜ | Backlog; gated behind production baseline. |
 | 13 | Events, Analytics & Dashboards | 🟡 | Contract + ingestion + Edge delivery (live-proven) + schema catalog/field-discovery + Event History screen + retention cleanup done. Left: analytics, dashboards. |
-| 14 | Frontend UI Migration (`frontend-v2`) | 🟡 | Replace MUI/Emotion with Tailwind CSS 4 + daisyUI in a fresh `frontend-v2/` Next.js 16 app; `frontend/` keeps serving production untouched until parity. Scaffold, theme tokens, `lib/aiAuth.ts` port, Login page (+ 3D vision-scan hero), authenticated shell (Navbar + collapsible/responsive Sidebar) done and build-verified. Left: real pages behind the 9 "soon"-badged nav items, backend-connected auth test, route guard, component/pattern library. |
+| 14 | Frontend UI Migration (`frontend-v2`) | 🟡 | **2026-09-30: `frontend-v2` is the only frontend — the MUI `frontend/` was deleted (production cut over 2026-09-17); CI/deploy/guides retargeted. The v1 container on :3001 is still running pending a decision.** Replace MUI/Emotion with Tailwind CSS 4 + daisyUI in a fresh `frontend-v2/` Next.js 16 app; `frontend/` keeps serving production untouched until parity. Scaffold, theme tokens, `lib/aiAuth.ts` port, Login page (+ 3D vision-scan hero), authenticated shell (Navbar + collapsible/responsive Sidebar) done and build-verified. Left: real pages behind the 9 "soon"-badged nav items, backend-connected auth test, route guard, component/pattern library. |
 | 15 | AI Platform MCP Server (`mcp-server/`) | 🟡 | Python/FastMCP server exposing all of `ai-service` (projects, datasets, labels, images/annotations, models, jobs, Workflows, deployments, Edges, Events, dashboards, members, users, package registry, workers) to MCP clients — logs in as a real user account, no new authorization surface. 65 tools across 13 domains shipped, package installs and tool registry verified. Left: provision a real service account, verify a live tool call through an actual MCP client, decide stdio-vs-hosted. |
 
 ---
@@ -4895,3 +4895,98 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
   - **Live widget:** confirmed from the user's session (AI mode, 2 min, stopped when the page
     closed).
   - **Limits:** latest_evidence upscales the 320 px thumbnail (readable, not sharp).
+
+### 2026-09-30 (Workflow secret bindings + HTTP tool OAuth2 client credentials) — In Progress
+
+- **Direction (user, 2026-09-30):** implement `docs/prompts/http-tool-oauth2-client-credentials.md`.
+  Tracing found a contract conflict: `${KEY}` secret bindings were **never resolved anywhere**. The
+  Deploy dialog sent `secret_bindings: {}`, AI Service stored the column without using it, and the
+  Edge had no substitution step. So `auth_header: "Bearer ${X}"` reached APIs as literal text.
+  The user chose to build real secret-binding resolution first (option 1).
+- **Delivered (source):** design in `docs/decisions/008-workflow-secret-bindings.md`.
+  - **ai-service:** `pkg/secretbox` seals bindings with AES-256-GCM (`WORKFLOW_SECRET_KEY`, AAD =
+    project/Edge/version). `createDeployment` requires exactly the version's referenced keys and the
+    Edge capability `workflow_secret_bindings_v1`. New `GET /v1/edge/deployments/{id}/secrets` serves
+    values to the owning Edge only (`no-store`). Draft save/publish reject a plaintext
+    `oauth_client_secret` or unknown `auth_type`. The HTTP tool schema lists the auth fields.
+  - **edge-agent:** reports the feature and fetches secrets only when the merged definition
+    references `${KEY}`. Values are passed to the Python process (plain and DeepStream metadata)
+    via `AI_WORKFLOW_SECRETS`, never to the on-disk script, the manifest, or the native child. The
+    values survive rollback relaunch. A missing value fails with `secret_binding_failed`, naming
+    the key.
+  - **python_tools:** `configure_workflow()` substitutes `${KEY}` and removes the variable from
+    `os.environ`. The HTTP tool adds `auth_type: oauth2_client_credentials`: an in-memory
+    per-tool token cache, single-flight renewal, renewal at `min(60 s, expires_in/2)` before
+    expiry, one retry on 401 only, and a 5 s failure cooldown against the IAM rate limit. Token
+    errors carry the tool key and HTTP status or error type only. The urllib fallback reuses the
+    POST TLS/proxy policy (moved into `_urllib_open`). Header mode is unchanged.
+  - **frontend:** first built in the MUI `frontend/`, then (same day, user direction: "v1 is no
+    longer used — do it in v2 and delete v1") moved to **`frontend-v2`**:
+    - new `HttpConfig` node editor with an auth-type select and OAuth fields;
+    - `lib/workflowEditor/httpAuth.ts` for mode switching and inline validation;
+    - `lib/workflowEditor/secretBindings.ts` for `${KEY}` detection;
+    - `DeployDialog` asks for one masked value per referenced key and clears the values when the
+      dialog closes (Cancel, Esc, backdrop) or the deploy succeeds.
+  - **ai-service follow-up:** v2 relies on server validation. `validateWorkflowGraph` therefore now
+    also requires complete OAuth fields at validate/publish (`validateHTTPToolConfig`). The
+    `auth_type` schema default was dropped, since v2 seeds schema defaults and every existing HTTP
+    node would otherwise show as unsaved.
+- **Verification:**
+  - ai-service `go build`/`go vet`/`go test ./...` pass, incl. new secretbox, usecase and handler
+    tests.
+  - edge-agent `go vet`, `go build`, linux/arm64 build pass. `go test ./...` passes except the
+    pre-existing `TestLocalEventStoreKeepsOnlyTheWindowInMemoryAndOnDisk`, which fails identically
+    on an untouched HEAD worktree on Windows.
+  - python_tools `pytest` 49 passed. Mutation checks each turned a test red: no single-flight lock,
+    retrying 403, and no renewal margin.
+  - frontend-v2: `tsc`, eslint (changed files), `npm run build` pass. `npm test` (new script, `tsx`
+    dev dependency resolved from npmmirror): 6/6 `httpAuth.test.ts` pass. ai-service handler tests
+    incl. `TestValidateHTTPToolConfigRequiresCompleteOAuthAtPublish` pass.
+- **Not verified / left:**
+  - Nothing deployed.
+  - No real-device or real-IAM run yet: the Threadline check (`GET
+    /api/v1/machines/01/sizemark-ocr` 200, >15 min without action, wrong secret → clear error) is
+    for a human. It needs `WORKFLOW_SECRET_KEY` on AI Service, edge-agent 1.9.32 on the Edge, and a
+    redeploy with the binding.
+  - `mcp-server` still sends no secret values; the API rejects its deploys of secret-using
+    Workflows, naming the missing keys.
+  - The v2 HTTP editor and secret fields have not been clicked through in a browser.
+  - Values must be re-entered on every deploy. There is no key rotation or re-encryption tool yet.
+  - Published versions that already hold a literal `${KEY}` fail on an upgraded Edge until
+    redeployed with a value.
+- Version: `platform_version` 0.1.34→0.1.35, `ai_service` 0.1.9→0.1.10, `edge_agent`
+  1.9.31→1.9.32, `frontend` 0.1.3→0.1.10. `components.frontend` now tracks
+  `frontend-v2/package.json`, which was 0.1.9.
+
+### 2026-09-30 (retire and delete the MUI `frontend/`) — Completed
+
+- **Direction (user, 2026-09-30):** "We don't use v1 anymore. Do it in v2 and delete v1."
+  Production has served `frontend-v2` since the 2026-09-17 cutover. This supersedes the Phase 14
+  note that v1 is kept as a fallback, and answers the open "delete or archive `frontend/`"
+  question: delete. Git history keeps it.
+- **Checked before deleting (read-only):**
+  - Gateway `upstream frontend` → `192.168.100.6:3002`; nothing routes to v1.
+  - On the host, `ai-frontend-v2:1.0.11-edge-display` is healthy on 3002 and the v1
+    `ai-frontend:1.11.3-stop-deployment` still runs on 3001.
+- **Delivered:**
+  - **Removed:** `frontend/` (187 files); `.gitea/workflows/deploy-frontend.yml` and
+    `deploy/frontend-cd/`, which only built v1's `Dockerfile.runtime`/`server.ts`; the v1
+    `frontend` service in `ai-service/docker-compose.prod.yml`; v1 `.gitignore` lines.
+  - **Retargeted to `frontend-v2`:**
+    - CI: Node 22; build → `tsc` → lint → `npm test`; version check against
+      `frontend-v2/package.json`.
+    - Dependabot.
+    - `deploy.ps1`: image `ai-frontend-v2`, context `frontend-v2`, uploads the new
+      `deploy/frontend-v2/docker-compose.yml`, which mirrors the host file with an
+      `FRONTEND_IMAGE` variable. Health check on :3002.
+    - `config.example.psd1` and local `config.psd1` → `/home/jmadmin/ai-frontend-v2-cd`.
+  - **Docs:** `CLAUDE.md`, `AGENTS.md`, `ARCHITECTURE.md`, `README.md`, `frontend-v2/CLAUDE.md`
+    (now the only frontend guide, with the Workflow secret rules carried over), `frontend-v2/README.md`,
+    `deploy/README.md`.
+- **Verification:**
+  - `deploy.ps1` parses. The dry run `-Component frontend -SkipBuild -SkipPush` prints the scp to
+    `ai-frontend-v2-cd` and `compose up frontend-v2` with `ai-frontend-v2:0.1.10`.
+  - frontend-v2 `npm run build`, `tsc`, and `npm test` pass.
+- **Not done (needs a decision):** the v1 `ai-frontend` container on `192.168.100.6:3001` is still
+  running. Stopping it is a production change and was not done. Historical plan entries that mention
+  `frontend/` paths are left as history.

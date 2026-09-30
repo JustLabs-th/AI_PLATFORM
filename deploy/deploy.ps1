@@ -112,7 +112,7 @@ Require-Setting $namespace "Namespace"
 
 $images = @{
     "ai-service" = "$registry/$namespace/ai-service:$($componentVersions['ai-service'])"
-    "frontend"   = "$registry/$namespace/ai-frontend:$($componentVersions['frontend'])"
+    "frontend"   = "$registry/$namespace/ai-frontend-v2:$($componentVersions['frontend'])"
     "ai-worker"  = "$registry/$namespace/ai-worker:$($componentVersions['ai-worker'])"
 }
 
@@ -142,7 +142,7 @@ function Deploy-PlatformService([string]$Service) {
         "${target}:$($settings.Platform.RemoteDir)/docker-compose.prod.yml"
     ) -Mutates
 
-    $envPrefix = "AI_SERVICE_IMAGE='$($images["ai-service"])' FRONTEND_IMAGE='$($images["frontend"])'"
+    $envPrefix = "AI_SERVICE_IMAGE='$($images["ai-service"])'"
     $migrationStep = if ($Service -eq "ai-service") {
         " && docker run --rm --env-file .env --entrypoint ./migrate '$($images['ai-service'])'"
     } else { "" }
@@ -156,7 +156,11 @@ function Deploy-FrontendService {
     Require-Setting $settings.Frontend.User "Frontend.User"
     Require-Setting $settings.Frontend.RemoteDir "Frontend.RemoteDir"
 
-    $remote = "cd '$($settings.Frontend.RemoteDir)' && FRONTEND_IMAGE='$($images["frontend"])' docker compose pull frontend && FRONTEND_IMAGE='$($images["frontend"])' docker compose up -d frontend"
+    Invoke-Step -Title "upload frontend compose" -File "scp" -Arguments @(
+        (Join-Path $workspace "deploy/frontend-v2/docker-compose.yml"),
+        "${target}:$($settings.Frontend.RemoteDir)/docker-compose.yml"
+    ) -Mutates
+    $remote = "cd '$($settings.Frontend.RemoteDir)' && FRONTEND_IMAGE='$($images["frontend"])' docker compose pull frontend-v2 && FRONTEND_IMAGE='$($images["frontend"])' docker compose up -d --no-deps frontend-v2"
     Invoke-Step -Title "deploy frontend" -File "ssh" -Arguments @($target, $remote) -Mutates
 }
 
@@ -237,7 +241,7 @@ if ("edge-agent" -in $selected) {
 if ("frontend" -in $selected) {
     Require-Setting $settings.Platform.ApiBaseUrl "Platform.ApiBaseUrl"
     $apiBase = $settings.Platform.ApiBaseUrl
-    Build-And-Push "frontend" "frontend" @("--build-arg", "NEXT_PUBLIC_AI_API_BASE_URL=$apiBase", "--build-arg", "NEXT_PUBLIC_APP_VERSION=$($componentVersions['frontend'])")
+    Build-And-Push "frontend" "frontend-v2" @("--build-arg", "NEXT_PUBLIC_AI_API_BASE_URL=$apiBase", "--build-arg", "NEXT_PUBLIC_APP_VERSION=$($componentVersions['frontend'])")
     Deploy-FrontendService
 }
 
@@ -247,7 +251,7 @@ if ($Execute) {
     }
     if ("frontend" -in $selected -and $settings.Frontend.FrontendUrl) {
         $target = "$($settings.Frontend.User)@$($settings.Frontend.Host)"
-        $healthCommand = 'for attempt in $(seq 1 30); do curl -f -sS -o /dev/null http://127.0.0.1:3001/index/ai-initiative && exit 0; sleep 1; done; exit 1'
+        $healthCommand = 'for attempt in $(seq 1 30); do curl -f -sS -o /dev/null http://127.0.0.1:3002/ && exit 0; sleep 1; done; exit 1'
         Invoke-Step -Title "frontend upstream health" -File "ssh" -Arguments @(
             $target, $healthCommand
         )

@@ -263,6 +263,9 @@ type WorkflowRepository interface {
 	// ── Deployments ────────────────────────────────────────────────────────────
 	CreateDeployment(ctx context.Context, d *domain.WorkflowDeployment) error
 	GetDeployment(ctx context.Context, id string) (*domain.WorkflowDeployment, error)
+	// GetDeploymentSecretBindings returns the deployment identity plus its
+	// sealed secret_bindings — the only read that selects that column.
+	GetDeploymentSecretBindings(ctx context.Context, id string) (*domain.WorkflowDeployment, error)
 	ListDeployments(ctx context.Context, projectID string) ([]domain.WorkflowDeployment, error)
 	// ListDeploymentsByEdge returns every non-removed deployment desired for
 	// edgeID — includes stopped/remove_pending so the Edge can discover it

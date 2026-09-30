@@ -158,8 +158,23 @@ storage.
   the model's label order at deployment time.
 - Object tracking defaults off and is enabled only when workflow behavior needs stable identities.
 - Generated Python is bounded metadata logic; runtime-owned capture/inference loops are not generated.
+- Tool-config credentials are `${KEY}` references whose values are entered per deployment, sealed at
+  rest with `WORKFLOW_SECRET_KEY`, and delivered only to the owning Edge's Python process
+  (`docs/decisions/008-workflow-secret-bindings.md`).
 
 ## Recent Changes
+
+- 2026-09-30 (source only, not deployed): Workflow secret bindings now actually work end to end.
+  Previously `${KEY}` was never resolved anywhere. The HTTP tool gained an
+  `oauth2_client_credentials` mode: the Edge caches, renews, and single-flights tokens, and retries
+  once on 401. Needs `WORKFLOW_SECRET_KEY` on AI Service and edge-agent 1.9.32 on the target Edge.
+  The UI (HTTP node editor, Deploy dialog secret fields) is in `frontend-v2`.
+  ai-service 0.1.10, edge_agent 1.9.32, frontend (`frontend-v2`) 0.1.10.
+- 2026-09-30: deleted the retired MUI `frontend/` (production has served `frontend-v2` since the
+  2026-09-17 cutover), its Gitea CD pipeline and `deploy/frontend-cd/`. CI, Dependabot,
+  `deploy.ps1` (image `ai-frontend-v2`, host port 3002, `deploy/frontend-v2/docker-compose.yml`) and
+  the guides now target `frontend-v2`. The old `ai-frontend` container on `192.168.100.6:3001` is
+  still running and was not touched.
 
 - Fixed stale Live AI Monitor SVG detections caused by duplicate React keys when tracking is off,
   and deployed frontend `1.10.16-overlay-fix`. The container is healthy and both direct and gateway

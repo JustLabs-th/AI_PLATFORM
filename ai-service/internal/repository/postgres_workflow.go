@@ -311,6 +311,18 @@ func (r *postgresWorkflowRepo) GetDeployment(ctx context.Context, id string) (*d
 	return &d, err
 }
 
+func (r *postgresWorkflowRepo) GetDeploymentSecretBindings(ctx context.Context, id string) (*domain.WorkflowDeployment, error) {
+	var d domain.WorkflowDeployment
+	err := r.db.GetContext(ctx, &d,
+		`SELECT id, project_id, workflow_version_id, edge_id, status, secret_bindings
+		 FROM workflow_deployments WHERE id = $1`,
+		id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &d, err
+}
+
 func (r *postgresWorkflowRepo) ListDeployments(ctx context.Context, projectID string) ([]domain.WorkflowDeployment, error) {
 	var rows []domain.WorkflowDeployment
 	err := r.db.SelectContext(ctx, &rows,
