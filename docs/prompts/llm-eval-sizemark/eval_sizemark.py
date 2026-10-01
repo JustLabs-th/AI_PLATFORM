@@ -69,8 +69,8 @@ REQUIREMENTS = {
         "ให้นับเป็นป้ายเดียวกัน ไม่บันทึกซ้ำ แต่ถ้าข้อความเปลี่ยน หรือเว้นนานเกิน 2 วินาที ให้บันทึกใหม่ "
         "เฟรมที่อ่านไม่ได้ให้ข้ามไป และไม่นับว่าเป็นการเว้นช่วง "
         "เมื่อจะบันทึก event ใหม่ ให้เรียก Threadline ผ่าน HTTP node: GET /api/v1/machines/05/sizemark-ocr "
-        "(กล้องนี้คือเครื่อง TL5 จึงใช้ mcno เป็น 05) ซึ่งตอบ JSON รูปแบบ {\"success\": true, \"data\": {\"text_result\": \"...\"}} "
-        "เอาค่า data.text_result มาเป็น expected แล้วเทียบกับ text ที่อ่านได้โดยไม่สนตัวพิมพ์ใหญ่เล็ก "
+        "(กล้องนี้คือเครื่อง TL5 จึงใช้ mcno เป็น 05) ซึ่งตอบ JSON รูปแบบ {\"success\": true, \"data\": {\"group1\": \"...\", \"group2\": \"...\", \"group3\": \"...\", ...}} "
+        "ให้ประกอบ expected จาก data.group2 ต่อด้วย data.group3 (ไม่เอา group1) แล้วเทียบกับ text ที่อ่านได้โดยไม่สนตัวพิมพ์ใหญ่เล็ก "
         "payload ต้องมี text, mcno (เป็น \"05\"), expected และ match (true/false) "
         "ถ้าเรียกไม่สำเร็จ (สถานะไม่ใช่ 200, ข้อมูลไม่ตรงรูปแบบ หรือเกิดข้อผิดพลาด) ให้บันทึก event ตามปกติโดยไม่ใส่ expected และ match "
         "ห้ามให้ main ล้ม และห้ามเรียก API ซ้ำทุกเฟรม"
@@ -98,7 +98,11 @@ def shuffled(items):
 
 
 def ok_body(text="W13813"):
-    return {"status": 200, "json": {"success": True, "data": {"text_result": text}}}
+    """Threadline's answer for the expected sizemark `text` (group2 + group3; the API returns the groups apart)."""
+    data = {"setubi_name": "TL", "mcno": 5, "date_code": "D", "shift": 1, "spec_compound_group": text[:2],
+            "size_code": text[2:], "condition": "2", "order_input_day": "2026/10/01 10:44:31",
+            "group1": "5D1", "group2": text[:2], "group3": text[2:]}
+    return {"status": 200, "json": {"success": True, "data": data}}
 
 
 # ---------------------------------------------------------------------------------------------- cases
@@ -498,8 +502,9 @@ REF_C = _make_b('''    pts = event.get("frame_pts_ns")
     try:
         response = tools.http.get("http-1", "/api/v1/machines/05/sizemark-ocr")
         if response.status_code == 200:
-            expected = response.json().get("data", {}).get("text_result")
-            if isinstance(expected, str) and expected:
+            data = response.json().get("data", {})
+            if data.get("group2") and data.get("group3"):
+                expected = data["group2"] + data["group3"]
                 payload["expected"] = expected
                 payload["match"] = expected.upper() == text.upper()
     except Exception as error:
@@ -539,7 +544,7 @@ def selftest():
             "never re-emits after a gap": REF_B.replace(" and pts - STATE[\"pts\"] <= GAP_NS", ""),
         },
         "C": {
-            "treats the response as a dict": REF_C.replace('response.status_code == 200:\n            expected = response.json().get("data", {}).get("text_result")', 'True:\n            expected = response["data"]["text_result"]'),
+            "treats the response as a dict": REF_C.replace('data = response.json().get("data", {})\n            if data.get("group2") and data.get("group3"):\n                expected = data["group2"] + data["group3"]', 'data = response["data"]\n            if True:\n                expected = data["group2"] + data["group3"]'),
             "no error handling": REF_C.replace("    try:\n        response", "    if True:\n        response").replace("    except Exception as error:\n        tools.logs.warning(\"threadline check failed: %s\" % error)\n", ""),
             "wrong mcno path": REF_C.replace("machines/05", "machines/5"),
             "wrong node key": REF_C.replace('"http-1"', '"http-2"'),

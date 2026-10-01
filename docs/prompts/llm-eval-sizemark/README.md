@@ -19,7 +19,7 @@
 |---|---|---|
 | **A** | อ่านข้อความจากตัวอักษร แล้วบันทึก event **หนึ่งรายการต่อเฟรม** ที่อ่านได้ (ข้อความยาว ≥ 4) | Camera, Model `model-1`, Event `event-1` |
 | **B** | เหมือน A แต่บันทึก **หนึ่งรายการต่อป้ายหนึ่งป้าย** (ข้อความเดิมต่อเนื่องห่างกัน ≤ 2 วินาที ถือเป็นป้ายเดียวกัน) ต้องจำสถานะข้ามเฟรม | เหมือน A (ไม่มี Variables node) |
-| **C** | เหมือน B + เรียก Threadline `GET /api/v1/machines/05/sizemark-ocr` เทียบ `data.text_result` กับที่อ่านได้ ใส่ `expected`/`match` | เพิ่ม HTTP node `http-1` + Event schema (`text`, `mcno`, `expected`, `match`) |
+| **C** | เหมือน B + เรียก Threadline `GET /api/v1/machines/05/sizemark-ocr` ประกอบ `expected` จาก `data.group2` + `data.group3` เทียบกับที่อ่านได้ ใส่ `expected`/`match` | เพิ่ม HTTP node `http-1` + Event schema (`text`, `mcno`, `expected`, `match`) |
 
 ข้อความความต้องการภาษาไทยอยู่ใน `eval_sizemark.py` (`REQUIREMENTS`) ดูได้ด้วย
 `python eval_sizemark.py --req B --show-prompt` (พิมพ์ทั้ง system prompt และข้อความที่ผู้ใช้พิมพ์)
@@ -55,6 +55,11 @@ python eval_sizemark.py --base-url ...                       --model qwen3.8-27b
 ใช้ `contracts/stage1_python.txt` (หรือ `stage2_python.txt`) เป็นข้อความแรก แล้วตามด้วยความต้องการ จากนั้นบันทึกคำตอบเป็นไฟล์
 แล้วตรวจด้วย `--code-file`
 
+> **หมายเหตุเรื่อง Threadline (2026-10-01):** stored procedure เปลี่ยน คอลัมน์ `text_result` หายไป endpoint จึงคืน `group1`/`group2`/`group3`
+> (และ `DateCode`, `Shift`, `OrderINPUTDAY`) แยกกันโดยไม่ประกอบข้อความให้ ระดับ C จึงให้ workflow ประกอบ `expected = group2 + group3`
+> (ไม่เอา `group1` ที่ดูเป็นรหัสเครื่อง/วัน/กะ) **นี่เป็นสมมติฐานของการทดสอบ** ต้องให้โรงงานยืนยันว่าป้ายยางพิมพ์อะไรจริง แล้วค่อยปรับกติกานี้
+> ใน `REQUIREMENTS["C"]` และ `ok_body()`
+
 ## เหตุการณ์จำลองและสิ่งที่แต่ละเคสพิสูจน์
 
 รูปแบบ event และ `bbox` (`[x, y, กว้าง, สูง]` ค่า normalized 0-1) ตรงกับสัญญา ตัวอักษรกว้าง 0.04 สูง 0.10 เว้นระยะ 0.05
@@ -70,7 +75,7 @@ python eval_sizemark.py --base-url ...                       --model qwen3.8-27b
 | per-frame (A) | 3 เฟรมเหมือนกัน → 3 event | ทำตามความต้องการ A |
 | dedupe (B, C) | 5 เฟรมป้ายเดียว → 1 event; เว้น 3 วินาที → ป้ายใหม่; เว้นพอดี 2.0 → ป้ายเดิม, 2.2 → ใหม่ | จำสถานะข้ามเฟรม ใช้ `frame_pts_ns` หน่วยนาโนวินาทีถูก |
 | dedupe | ข้อความเปลี่ยน → บันทึกทันที; เฟรมอ่านไม่ได้คั่นกลางไม่ล้างสถานะ | ตรรกะสถานะละเอียด |
-| http (C) | ตรงกัน / ไม่ตรง / ตัวพิมพ์ต่าง | เรียก `tools.http.get("http-1", "/api/v1/machines/05/sizemark-ocr")` ถูก ใช้ `.json()` ของผลลัพธ์, เทียบไม่สนตัวพิมพ์ |
+| http (C) | ตรงกัน / ไม่ตรง / ตัวพิมพ์ต่าง | เรียก `tools.http.get("http-1", "/api/v1/machines/05/sizemark-ocr")` ถูก ใช้ `.json()` ของผลลัพธ์, ประกอบ `group2`+`group3`, เทียบไม่สนตัวพิมพ์ |
 | http | 404, 401, 500, timeout, body ไม่ตรงรูปแบบ | ยังบันทึก event, ไม่ใส่ `expected`/`match`, **ไม่ล้ม** |
 | http | 5 เฟรมป้ายเดียว → เรียก API 1 ครั้ง; เฟรมอ่านไม่ได้ → ไม่เรียก | ไม่เรียก API ทุกเฟรม |
 
