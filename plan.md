@@ -4983,6 +4983,32 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
   1.9.31→1.9.32, `frontend` 0.1.3→0.1.10. `components.frontend` now tracks
   `frontend-v2/package.json`, which was 0.1.9.
 
+### 2026-10-01 (sizemark Workflow end to end on edge-8gb-tl5) — In Progress
+
+- **Working end to end (version 9, edge-agent 1.9.34):** OCR read → 3 groups → `GET
+  /api/v1/machines/05/sizemark-ocr` 200 → compare → IoT gateway write → Event with snapshot. A
+  correct reading (`5D1 / Q7 / 2702` = spec) was recorded at 16:05:54.
+- **IoT gateway findings:**
+  - The sizemark KEPServer is `Sizemark_OCR` on `10.88.63.4:39320` (host `SRT88DELL7020`).
+    `10.88.54.2` (`SRT88HP400G9`, used by `chemical-out`) is a different server.
+  - It is HTTPS-only with a self-signed, weak-key certificate. This Edge sets
+    `AI_HTTP_TOOL_ALLOW_INSECURE_TLS=1` in `/etc/edge-agent/edge-agent.env`; every insecure send
+    is logged.
+  - Write Endpoint and anonymous access were enabled, then the user granted tag permissions.
+  - A test write of 1 (user-approved) returned `s: true`, and five reads returned `v = 1`.
+  - KEPServer answers HTTP 200 even when a tag write fails (`writeResults[].s=false,
+    "Unauthorized."`). The generated `gateway_ok` checks only the HTTP status, so it reported true
+    while writes were unauthorized.
+- **Known issue, owner's decision (user, 2026-10-01: fix in the model):** OCR confuses `5`/`3` and
+  misses `Q`. A correct tyre logged NG three times before the correct reading (`3D1 / 7 / 2702`).
+  Now that writes land in the PLC, those become real NG signals until the model is retrained.
+- **Left:**
+  - retrain the OCR model (5/3/Q);
+  - optionally make `gateway_ok` require `writeResults[].s` (prompt line drafted in chat);
+  - IT DNS records for `*.dxfa.srt`;
+  - a proper certificate for the KEPServer REST server;
+  - rotate the `fk_` API key, which appeared in chat.
+
 ### 2026-10-01 (sizemark Workflow live on edge-8gb-tl5: 401s traced) — In Progress
 
 - **State:** the user installed edge-agent 1.9.33 and deployed the generated Workflow (version 7,
