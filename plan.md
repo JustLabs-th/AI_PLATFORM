@@ -4983,6 +4983,32 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
   1.9.31→1.9.32, `frontend` 0.1.3→0.1.10. `components.frontend` now tracks
   `frontend-v2/package.json`, which was 0.1.9.
 
+### 2026-10-01 (Logic Generator: helper functions and bounded range) — In Progress
+
+- **Problem (user, 2026-10-01):** Generate Code with the sizemark prompt
+  (`docs/prompts/logic-generator-qwen-test.md`, test 3) failed with "model response was not a JSON
+  object". Replaying the request against qwen3.8 (same settings: max_tokens 2048, JSON mode,
+  thinking off) showed the replies were **not** truncated (1.1–1.5k tokens, `finish_reason=stop`).
+  qwen kept breaking two code rules: helper functions (5/5 replies) and, after repair, `range`
+  index loops (3/3). With only 2 attempts that never passes. The exact production "not a JSON
+  object" reply was not reproduced; the service does not log raw replies.
+- **Change (user: "allow functions, but main(event) must exist"):**
+  - `functionDefinitionError` allows up to 8 module-level plain `def` helpers next to the required
+    `def main(event):`. It rejects `class`, `async def`, nested `def` (the old column-0 check never
+    caught those), duplicate names, and direct or mutual recursion.
+  - `range` is allowed only as `range(len(x))`, `range(len(x) - N)`, `range(N, len(x))` or
+    `range(N, len(x) - N)`, all bounded by the list length. Any other `range` stays rejected.
+  - The system prompt rules say both.
+- **Verification:**
+  - `go build`/`go vet`/`go test ./...` pass. New tests for helpers, the forbidden definitions,
+    recursion and the range forms. Mutation-checked: disabling cycle detection, or the range
+    allowance, turns them red.
+  - Live: the unchanged test-3 prompt with the new rules → **4/4 qwen replies pass the code
+    check**, versus 0/8 before.
+- **Left:** not deployed (ai-service 0.1.11). The contract check and sandbox dry run of these
+  replies only run in the service, so a full Generate Code run is needed after deploy. Raw replies
+  are still not logged on failure.
+
 ### 2026-09-30 (retire and delete the MUI `frontend/`) — Completed
 
 - **Direction (user, 2026-09-30):** "We don't use v1 anymore. Do it in v2 and delete v1."

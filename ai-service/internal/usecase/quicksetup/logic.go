@@ -241,7 +241,16 @@ func extractJSONObject(content string) (string, bool) {
 }
 
 var mainFunctionRe = regexp.MustCompile(`(?m)^def main\(event\):\s*$`)
-var anyDefinitionRe = regexp.MustCompile(`(?m)^(?:async\s+def|def|class)\s+`)
+
+// Module-level helper functions are allowed next to main(event) (models write
+// them naturally, e.g. OCR text assembly). Classes, async functions and
+// nested functions stay forbidden, and recursion is rejected so a helper can
+// never multiply the work done per event.
+const maxHelperFunctions = 8
+
+var topLevelDefRe = regexp.MustCompile(`(?m)^def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+var boundedRangeRe = regexp.MustCompile(`\sin\s+range\(\s*(?:\d+\s*,\s*)?len\(\s*[a-z_][a-z0-9_]*\s*\)\s*(?:-\s*\d+\s*)?\)`)
+var forbiddenDefinitionRe =regexp.MustCompile(`(?m)^[ \t]*(?:async[ \t]+def|class)[ \t]|^[ \t]+def[ \t]`)
 var importLineRe = regexp.MustCompile(`(?m)^\s*(?:from\s+([A-Za-z_][A-Za-z0-9_.]*)\s+import\s+[A-Za-z_*][A-Za-z0-9_]*(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?|import\s+([A-Za-z_][A-Za-z0-9_.]*)(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?)\s*$`)
 
 var standardLibraryImports = map[string]bool{
@@ -288,6 +297,77 @@ func allowedImportRoots(packages []LogicPackage) map[string]bool {
 	return allowed
 }
 
+// functionDefinitionError allows main(event) plus up to maxHelperFunctions
+// plain module-level helpers, and rejects classes, async or nested functions,
+// duplicate names and any recursion (direct or mutual) between them.
+func functionDefinitionError(code string) string {
+	if forbiddenDefinitionRe.MatchString(code) {
+		return "classes, async functions and nested functions are not allowed; use module-level def helpers"
+	}
+	lines := strings.Split(code, "\n")
+	bodies := map[string]string{}
+	var names []string
+	for i, line := range lines {
+		match := topLevelDefRe.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+		name := match[1]
+		if _, seen := bodies[name]; seen {
+			return "function " + name + " is defined more than once"
+		}
+		end := i + 1
+		for end < len(lines) {
+			next := lines[end]
+			trimmed := strings.TrimSpace(next)
+			if trimmed != "" && !strings.HasPrefix(trimmed, "#") && next[0] != ' ' && next[0] != '\t' {
+				break
+			}
+			end++
+		}
+		bodies[name] = strings.Join(lines[i+1:end], "\n")
+		names = append(names, name)
+	}
+	if len(names)-1 > maxHelperFunctions {
+		return fmt.Sprintf("at most %d helper functions are allowed besides main(event)", maxHelperFunctions)
+	}
+	calls := map[string][]string{}
+	for _, caller := range names {
+		for _, callee := range names {
+			if regexp.MustCompile(`\b` + regexp.QuoteMeta(callee) + `\s*\(`).MatchString(bodies[caller]) {
+				calls[caller] = append(calls[caller], callee)
+			}
+		}
+	}
+	const unvisited, active, done = 0, 1, 2
+	state := map[string]int{}
+	var path []string
+	var cycle string
+	var visit func(string) bool
+	visit = func(name string) bool {
+		state[name] = active
+		path = append(path, name)
+		for _, callee := range calls[name] {
+			if state[callee] == active {
+				cycle = strings.Join(append(append([]string{}, path...), callee), " -> ")
+				return true
+			}
+			if state[callee] == unvisited && visit(callee) {
+				return true
+			}
+		}
+		path = path[:len(path)-1]
+		state[name] = done
+		return false
+	}
+	for _, name := range names {
+		if state[name] == unvisited && visit(name) {
+			return "recursive functions are not allowed: " + cycle
+		}
+	}
+	return ""
+}
+
 func validateMetadataLogic(code string) bool {
 	return metadataLogicValidationError(code, allowedImportRoots(nil)) == ""
 }
@@ -305,8 +385,8 @@ func metadataLogicValidationError(code string, allowedImports map[string]bool) s
 	if strings.Contains(code, `.get("detections"`) || strings.Contains(code, `["detections"]`) || strings.Contains(code, "['detections']") {
 		return "unsupported metadata field: detections; use event.models[model_key].objects"
 	}
-	if len(anyDefinitionRe.FindAllStringIndex(code, -1)) != 1 {
-		return "additional functions or classes are not allowed"
+	if reason := functionDefinitionError(code); reason != "" {
+		return reason
 	}
 	for _, raw := range strings.Split(code, "\n") {
 		trimmed := strings.TrimSpace(raw)
@@ -346,7 +426,10 @@ func metadataLogicValidationError(code string, allowedImports map[string]bool) s
 	// aggregation workloads such as OCR. Workload-generating and potentially
 	// endless iterators remain forbidden even though they use valid Python
 	// syntax and do not contain `while`.
-	lowerCode := strings.ToLower(code)
+	// range over the length of a list is bounded by that list, so these exact
+	// index-loop forms are allowed: range(len(x)), range(len(x) - N),
+	// range(N, len(x)) and range(N, len(x) - N). Any other range stays rejected.
+	lowerCode := boundedRangeRe.ReplaceAllString(strings.ToLower(code), " in bounded_range(")
 	for _, forbiddenLoop := range []string{
 		" in range(", " in iter(", " in itertools.count(",
 		" in itertools.cycle(", " in itertools.repeat(",

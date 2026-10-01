@@ -205,9 +205,10 @@ func writeTools(b *strings.Builder, lc LogicContext) {
 
 func writeRules(b *strings.Builder, lc LogicContext) {
 	b.WriteString("\n## Rules\n")
-	b.WriteString("- Exactly one top-level function: def main(event):. Module-level constants are fine; no other def or class.\n")
+	fmt.Fprintf(b, "- The file must define def main(event):. Module-level constants and up to %d module-level helper functions (plain def) are fine; no class, async def, nested def or recursion.\n", maxHelperFunctions)
 	b.WriteString("- Never capture frames, run inference, poll, sleep, or loop forever. No while, async, threads, subprocess, filesystem, sockets, eval, exec, getattr/setattr or dunder names.\n")
-	b.WriteString("- Bounded for loops over lists already inside the event (objects, people, keypoints) are fine for sorting, grouping, counting and OCR assembly. Never loop over range(...), iter(...) or itertools.count/cycle/repeat.\n")
+	b.WriteString("- Bounded for loops over lists already inside the event (objects, people, keypoints) are fine for sorting, grouping, counting and OCR assembly. Never loop over iter(...) or itertools.count/cycle/repeat.\n")
+	b.WriteString("- range is allowed only as range(len(items)), range(len(items) - N), range(N, len(items)) or range(N, len(items) - N) with a plain list name and integer N; any other range is rejected. zip(items, items[1:]), enumerate(items) and slices items[start:end] are always fine.\n")
 	b.WriteString("- Do not invent node keys, model keys, class names, zones, fields, functions or packages. If the requirement needs something this Workflow lacks, write safe code without it and name what is missing in warnings.\n")
 	b.WriteString("- A condition like \"<class> >= N\" or \"at least N <class>\" counts distinct objects of that class. It is never a confidence threshold unless the requirement says confidence or ความมั่นใจ; confidence is always between 0 and 1.\n")
 	b.WriteString("- Create an EventLog when the requirement's condition holds (or is newly crossed for stateful rules), not for every event.\n")

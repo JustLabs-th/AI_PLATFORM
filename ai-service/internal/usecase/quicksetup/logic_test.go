@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -133,12 +134,81 @@ func TestValidateMetadataLogicRejectsUnsafeCode(t *testing.T) {
 		"def main(event):\n    for index in range(1000000000):\n        pass",
 		"import itertools\n\ndef main(event):\n    for item in itertools.cycle(event.models):\n        pass",
 		"def main(event):\n    tools.model.predict('model-1', event)",
-		"def helper(event):\n    return None\n\ndef main(event):\n    return helper(event)",
+		"class Reader:\n    pass\n\ndef main(event):\n    return None",
+		"async def fetch(event):\n    return None\n\ndef main(event):\n    return None",
+		"def main(event):\n    def inner(x):\n        return x\n    return inner(None)",
+		"def walk(items):\n    return walk(items)\n\ndef main(event):\n    return walk([])",
+		"def ping(n):\n    return pong(n)\n\ndef pong(n):\n    return ping(n)\n\ndef main(event):\n    return ping(1)",
+		"def text(objs):\n    return ''\n\ndef text(objs):\n    return ''\n\ndef main(event):\n    return None",
+		"def helper():\n    return None",
 	}
 	for _, code := range unsafe {
 		if validateMetadataLogic(code) {
 			t.Fatalf("accepted unsafe code:\n%s", code)
 		}
+	}
+}
+
+func TestValidateMetadataLogicRangeOnlyOverListLength(t *testing.T) {
+	wrap := func(loop string) string {
+		return "def main(event):\n    chars = event.models['model-1'].objects\n    total = 0\n    " + loop + ":\n        total += 1\n    return None"
+	}
+	for _, loop := range []string{
+		"for i in range(len(chars))",
+		"for i in range(len(chars) - 1)",
+		"for i in range(1, len(chars))",
+		"for i in range(1, len(chars) - 1)",
+		"for i in range( len( chars ) -1 )",
+	} {
+		if reason := metadataLogicValidationError(wrap(loop), allowedImportRoots(nil)); reason != "" {
+			t.Errorf("bounded %q rejected: %s", loop, reason)
+		}
+	}
+	for _, loop := range []string{
+		"for i in range(1000000000)",
+		"for i in range(n)",
+		"for i in range(len(chars) * 1000)",
+		"for i in range(len(chars) + 1000000)",
+		"for i in range(len(chars), 1000000000)",
+		"for i in range(len(make_list()))",
+	} {
+		if reason := metadataLogicValidationError(wrap(loop), allowedImportRoots(nil)); reason == "" {
+			t.Errorf("unbounded %q accepted", loop)
+		}
+	}
+}
+
+func TestValidateMetadataLogicAllowsModuleLevelHelpers(t *testing.T) {
+	code := `import re
+
+GAP_GROUPS = 3
+
+
+def _normalize(value):
+    return re.sub(r"\s+", "", value or "").upper()
+
+
+def _read_groups(objects):
+    chars = sorted(objects, key=lambda o: o["bbox"][0])
+    gaps = [b["bbox"][0] - (a["bbox"][0] + a["bbox"][2]) for a, b in zip(chars, chars[1:])]
+    return _normalize("".join(o["class_name"] for o in chars)), gaps
+
+
+# main stays the entry point and may call helpers, which may call each other.
+def main(event):
+    model = (event.get("models") or {}).get("model-1") or {}
+    text, gaps = _read_groups(model.get("objects") or [])
+    return EventLog(payload={"text": text, "gaps": len(gaps)})`
+	if reason := metadataLogicValidationError(code, allowedImportRoots(nil)); reason != "" {
+		t.Fatalf("module-level helpers rejected: %s", reason)
+	}
+	tooMany := ""
+	for i := 0; i <= maxHelperFunctions; i++ {
+		tooMany += fmt.Sprintf("def h%d(x):\n    return x\n\n", i)
+	}
+	tooMany += "def main(event):\n    return None"
+	if reason := metadataLogicValidationError(tooMany, allowedImportRoots(nil)); !strings.Contains(reason, "at most") {
+		t.Fatalf("more than %d helpers accepted: %q", maxHelperFunctions, reason)
 	}
 }
 
