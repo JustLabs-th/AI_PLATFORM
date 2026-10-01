@@ -5005,9 +5005,14 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
     allowance, turns them red.
   - Live: the unchanged test-3 prompt with the new rules → **4/4 qwen replies pass the code
     check**, versus 0/8 before.
-- **Left:** not deployed (ai-service 0.1.11). The contract check and sandbox dry run of these
-  replies only run in the service, so a full Generate Code run is needed after deploy. Raw replies
-  are still not logged on failure.
+- **Deployed 2026-10-01:** `ai-service:1.10.24-logic-helpers` on 192.168.100.5.
+  - `.env` backed up as `.env.bak-1.10.23`; only the image changed.
+  - Checks: running, 0 restarts, local and gateway `/health` 200, `WORKFLOW_SECRET_KEY` still
+    loaded.
+  - Commit `20e4d99` is pushed to `origin`. The gitea push failed on authentication, so it must be
+    pushed by the user.
+- **Left:** a full Generate Code run in the UI. The contract check and sandbox dry run of these
+  replies only run in the service. Raw replies are still not logged on failure.
 
 ### 2026-09-30 (retire and delete the MUI `frontend/`) — Completed
 
