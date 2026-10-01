@@ -149,6 +149,36 @@ func TestValidateMetadataLogicRejectsUnsafeCode(t *testing.T) {
 	}
 }
 
+func TestRepairInstructionNamesTheRewrite(t *testing.T) {
+	cases := map[string]string{
+		"unsupported loop source: in range(": "chars[:cut1 + 1]",
+		"unsupported operation: getattr(":    "resp.status_code",
+		"classes, async functions and nested functions are not allowed; use module-level def helpers": "module level",
+	}
+	for reason, want := range cases {
+		got := repairInstruction(reason)
+		if !strings.Contains(got, reason) || !strings.Contains(got, want) {
+			t.Errorf("repair for %q lacks %q:\n%s", reason, want, got)
+		}
+		if strings.Contains(got, "exactly one def main") {
+			t.Errorf("repair for %q still says helpers are forbidden", reason)
+		}
+	}
+	if got := repairInstruction("event has no field \"x\""); strings.Contains(got, "range(len(x))") {
+		t.Errorf("unrelated failure got the range hint: %s", got)
+	}
+}
+
+func TestLogicPromptDescribesHTTPResponseOnlyWithHTTPTool(t *testing.T) {
+	withHTTP := logicPrompt(LogicContext{Tools: []ToolCapability{{NodeKey: "http-1", ToolType: "http"}}}, PackageContext{}, outputJSON)
+	if !strings.Contains(withHTTP, "resp.status_code") || !strings.Contains(withHTTP, "do not raise for HTTP error statuses") {
+		t.Fatalf("HTTP response contract missing from prompt")
+	}
+	if strings.Contains(logicPrompt(LogicContext{}, PackageContext{}, outputJSON), "resp.status_code") {
+		t.Fatalf("HTTP response contract shown without an HTTP node")
+	}
+}
+
 func TestValidateMetadataLogicRangeOnlyOverListLength(t *testing.T) {
 	wrap := func(loop string) string {
 		return "def main(event):\n    chars = event.models['model-1'].objects\n    total = 0\n    " + loop + ":\n        total += 1\n    return None"
@@ -159,6 +189,9 @@ func TestValidateMetadataLogicRangeOnlyOverListLength(t *testing.T) {
 		"for i in range(1, len(chars))",
 		"for i in range(1, len(chars) - 1)",
 		"for i in range( len( chars ) -1 )",
+		"for i in range(3)",
+		"for i in range(1, 3)",
+		"for i in range(999)",
 	} {
 		if reason := metadataLogicValidationError(wrap(loop), allowedImportRoots(nil)); reason != "" {
 			t.Errorf("bounded %q rejected: %s", loop, reason)
@@ -171,6 +204,10 @@ func TestValidateMetadataLogicRangeOnlyOverListLength(t *testing.T) {
 		"for i in range(len(chars) + 1000000)",
 		"for i in range(len(chars), 1000000000)",
 		"for i in range(len(make_list()))",
+		"for i in range(1000)",
+		"for i in range(1, 1000000)",
+		"for i in range(cut1 + 1)",
+		"for i in range(3, n)",
 	} {
 		if reason := metadataLogicValidationError(wrap(loop), allowedImportRoots(nil)); reason == "" {
 			t.Errorf("unbounded %q accepted", loop)

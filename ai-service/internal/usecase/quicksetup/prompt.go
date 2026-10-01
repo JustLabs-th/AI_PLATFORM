@@ -196,6 +196,9 @@ func writeTools(b *strings.Builder, lc LogicContext) {
 		}
 	}
 	b.WriteString("- tools.logs.info(message) / tools.logs.warning(message) / tools.logs.error(message)\n")
+	if lc.hasTool("http") {
+		b.WriteString("tools.http.get/post return a response object: resp.status_code (int), resp.json(), resp.text, resp.content. They do not raise for HTTP error statuses (check status_code), but they raise on network errors and timeouts, so wrap each call in try/except. Do not use getattr on the response.\n")
+	}
 	b.WriteString("The global tools object is already bound; do not import it. The first argument is always the exact node key shown above. Call nothing else on tools")
 	if len(tools) == 0 {
 		b.WriteString(": no Variables, HTTP, MQTT or PLC node is connected")
@@ -208,7 +211,7 @@ func writeRules(b *strings.Builder, lc LogicContext) {
 	fmt.Fprintf(b, "- The file must define def main(event):. Module-level constants and up to %d module-level helper functions (plain def) are fine; no class, async def, nested def or recursion.\n", maxHelperFunctions)
 	b.WriteString("- Never capture frames, run inference, poll, sleep, or loop forever. No while, async, threads, subprocess, filesystem, sockets, eval, exec, getattr/setattr or dunder names.\n")
 	b.WriteString("- Bounded for loops over lists already inside the event (objects, people, keypoints) are fine for sorting, grouping, counting and OCR assembly. Never loop over iter(...) or itertools.count/cycle/repeat.\n")
-	b.WriteString("- range is allowed only as range(len(items)), range(len(items) - N), range(N, len(items)) or range(N, len(items) - N) with a plain list name and integer N; any other range is rejected. zip(items, items[1:]), enumerate(items) and slices items[start:end] are always fine.\n")
+	b.WriteString("- range is allowed only as range(len(items)), range(len(items) - N), range(N, len(items)), range(N, len(items) - N), or with integer literals up to 999 such as range(3) or range(1, 3); never with a variable such as range(cut1 + 1). Use slices items[start:end], zip(items, items[1:]) and enumerate(items) instead.\n")
 	b.WriteString("- Do not invent node keys, model keys, class names, zones, fields, functions or packages. If the requirement needs something this Workflow lacks, write safe code without it and name what is missing in warnings.\n")
 	b.WriteString("- A condition like \"<class> >= N\" or \"at least N <class>\" counts distinct objects of that class. It is never a confidence threshold unless the requirement says confidence or ความมั่นใจ; confidence is always between 0 and 1.\n")
 	b.WriteString("- Create an EventLog when the requirement's condition holds (or is newly crossed for stateful rules), not for every event.\n")

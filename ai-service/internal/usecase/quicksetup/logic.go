@@ -128,10 +128,29 @@ func (uc *UseCase) GenerateLogicCode(ctx context.Context, projectID string, draf
 		lastReason = reason
 		body.Messages = append(body.Messages,
 			chatMessage{Role: "assistant", Content: raw},
-			chatMessage{Role: "user", Content: "Your previous response failed validation: " + reason + ". Fix every issue and return corrected JSON only. The code must contain exactly one def main(event), use only the node keys, class names, zones and fields listed in the system message, and must not capture frames, run inference, poll, or loop with while/async."},
+			chatMessage{Role: "user", Content: repairInstruction(reason)},
 		)
 	}
 	return LogicGeneration{}, fmt.Errorf("%w: %s", ErrInvalidGeneration, lastReason)
+}
+
+// repairInstruction feeds a failed check back to the model. A generic "fix
+// it" was observed to return the same code again, so failures that have one
+// correct rewrite get that rewrite spelled out.
+func repairInstruction(reason string) string {
+	instruction := "Your previous response failed validation: " + reason + ". Fix every issue and return corrected JSON only. " +
+		"The code must define def main(event) (module-level helper functions are allowed), use only the node keys, class names, zones and fields listed in the system message, and must not capture frames, run inference, poll, or loop with while/async."
+	switch {
+	case strings.HasPrefix(reason, "unsupported loop source: in range("):
+		instruction += " Only range(len(x)), range(len(x) - N), range(N, len(x)), range(N, len(x) - N) and integer-literal ranges up to 999 such as range(3) are allowed. " +
+			"Replace every other range with slices, zip or enumerate: for example ''.join(o['class_name'] for o in chars[:cut1 + 1]) and chars[cut1 + 1:cut2 + 1] " +
+			"instead of looping over range(cut1 + 1) or range(cut1 + 1, cut2 + 1)."
+	case strings.HasPrefix(reason, "unsupported operation: getattr(") || strings.HasPrefix(reason, "unsupported operation: setattr("):
+		instruction += " Do not use getattr or setattr. Read attributes directly: the HTTP tool always returns a response with resp.status_code and resp.json()."
+	case strings.HasPrefix(reason, "classes, async functions and nested functions"):
+		instruction += " Move every nested def to module level as a plain def helper and call it from main(event)."
+	}
+	return instruction
 }
 
 func (uc *UseCase) complete(ctx context.Context, endpoint string, body chatRequest) (string, error) {
@@ -249,7 +268,7 @@ var mainFunctionRe = regexp.MustCompile(`(?m)^def main\(event\):\s*$`)
 const maxHelperFunctions = 8
 
 var topLevelDefRe = regexp.MustCompile(`(?m)^def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
-var boundedRangeRe = regexp.MustCompile(`\sin\s+range\(\s*(?:\d+\s*,\s*)?len\(\s*[a-z_][a-z0-9_]*\s*\)\s*(?:-\s*\d+\s*)?\)`)
+var boundedRangeRe = regexp.MustCompile(`\sin\s+range\(\s*(?:(?:\d+\s*,\s*)?len\(\s*[a-z_][a-z0-9_]*\s*\)\s*(?:-\s*\d+\s*)?|\d{1,3}\s*(?:,\s*\d{1,3}\s*)?)\)`)
 var forbiddenDefinitionRe =regexp.MustCompile(`(?m)^[ \t]*(?:async[ \t]+def|class)[ \t]|^[ \t]+def[ \t]`)
 var importLineRe = regexp.MustCompile(`(?m)^\s*(?:from\s+([A-Za-z_][A-Za-z0-9_.]*)\s+import\s+[A-Za-z_*][A-Za-z0-9_]*(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?|import\s+([A-Za-z_][A-Za-z0-9_.]*)(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?)\s*$`)
 
@@ -428,7 +447,9 @@ func metadataLogicValidationError(code string, allowedImports map[string]bool) s
 	// syntax and do not contain `while`.
 	// range over the length of a list is bounded by that list, so these exact
 	// index-loop forms are allowed: range(len(x)), range(len(x) - N),
-	// range(N, len(x)) and range(N, len(x) - N). Any other range stays rejected.
+	// range(N, len(x)) and range(N, len(x) - N); so are small literal ranges,
+	// range(N) and range(N, M) with integers of at most 3 digits. Any other
+	// range stays rejected.
 	lowerCode := boundedRangeRe.ReplaceAllString(strings.ToLower(code), " in bounded_range(")
 	for _, forbiddenLoop := range []string{
 		" in range(", " in iter(", " in itertools.count(",

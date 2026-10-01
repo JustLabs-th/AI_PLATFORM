@@ -4983,6 +4983,48 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
   1.9.31→1.9.32, `frontend` 0.1.3→0.1.10. `components.frontend` now tracks
   `frontend-v2/package.json`, which was 0.1.9.
 
+### 2026-10-01 (Logic Generator still failing; tools.http fallback contract) — In Progress
+
+- **Problem (user, after 1.10.24):** Generate Code still failed.
+- **Reproduced:** ran the service's own generation loop against qwen3.8 with the real
+  `sizemark-ocr-tl5` draft and the sandbox dry run, via a test binary on 192.168.100.5 so the API
+  key stayed on the host. Every failure was a code check, not JSON:
+  - `range(cut1 + 1)` index slicing, and `range(3)`;
+  - `getattr(resp, "status_code", None)`;
+  - the generic repair message made qwen return the same code.
+- **Found on the Edge:** the metadata runner's system `python3` has **no httpx**. The `tools.http`
+  urllib fallback returned raw `bytes`, while the system prompt and the dry run promise a response
+  with `status_code`/`json()`. Generated code that passes every check would therefore crash on the
+  Edge. qwen's `getattr` was defending against exactly this.
+- **Changes:**
+  - **ai-service** (`ai_service` 0.1.12):
+    - per-failure repair instructions (`repairInstruction`), e.g. slices instead of
+      `range(cut1 + 1)`, `resp.status_code` instead of `getattr`, nested def → module level;
+    - the system prompt states the HTTP response contract;
+    - `range` with integer literals ≤ 999 is allowed.
+  - **edge-agent** (`edge_agent` 1.9.33): without httpx, `tools.http.get/post` return
+    `HTTPResponse` — a `bytes` subclass, so old callers keep working — with `status_code`,
+    `headers`, `content`, `text`, `json()` and `raise_for_status()`. HTTP error statuses are
+    returned, not raised, as in httpx. Network and TLS errors still raise; OAuth 401 renewal works
+    on this path. `chemical-out` only calls `post` and ignores the result, so it is unaffected.
+  - **Prompt 3:** `gateway_ok` only on 2xx; the 10 s window applies only to the same reading; no
+    confidence filter in code.
+- **Verification:**
+  - ai-service `go test ./...` pass, with new tests for the repair hints, the HTTP contract line
+    and literal ranges.
+  - python_tools 54 pass, including 5 new fallback tests. Mutation check: the old bytes-returning
+    fallback fails 4 of them.
+  - edge-agent: only the known pre-existing local-events failure.
+  - Live (real loop, real draft, dry run): updated prompt 3 → **3/3 pass on the first attempt**,
+    ~20 s each. Read against the criteria, runs 2 and 3 are correct on every point. Run 1 never
+    re-checks an identical reading. Since consecutive tyres of the same spec share a sizemark, the
+    open question is how the logic should tell that a new tyre has arrived.
+- **Left:**
+  - deploy ai-service 1.10.25;
+  - install edge-agent 1.9.33 on 192.168.98.245 (uploaded, sha256 `d817be1d…`, needs the user's
+    sudo);
+  - a Generate Code run in the UI.
+
 ### 2026-10-01 (Logic Generator: helper functions and bounded range) — In Progress
 
 - **Problem (user, 2026-10-01):** Generate Code with the sizemark prompt

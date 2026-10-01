@@ -107,9 +107,12 @@ result เป็น "OK" ถ้าตรงครบทั้ง 3 กลุ่�
 tools.http.post("http-1", "/iotgateway/write", json=[{"id": "BB_006.167.D5553", "v": code}])
 ถ้า result เป็น UNKNOWN ไม่ต้องส่งไป gateway แต่เขียน tools.logs.warning
 ถ้า POST ล้มเหลวให้ tools.logs.warning แต่ยังบันทึก Event ตามปกติ ห้ามให้ main(event) error
+gateway_ok เป็น true เฉพาะเมื่อ POST ได้ status 2xx
 บันทึก Event 1 ครั้งต่อการอ่านหนึ่งครั้ง พร้อม snapshot: payload group1, group2, group3 (ที่อ่านได้),
 expected_group1, expected_group2, expected_group3, mismatched_groups (รายชื่อกลุ่มที่ไม่ตรง), result, gateway_ok
-ห้ามเรียก API ทุก frame ให้เรียกเฉพาะตอนได้ผลอ่านใหม่ที่นิ่งแล้ว และไม่ส่งซ้ำสำหรับผลอ่านเดิมภายใน 10 วินาที
+ห้ามเรียก API ทุก frame ให้เรียกเฉพาะตอนได้ผลอ่านใหม่ที่นิ่งแล้ว
+ระยะ 10 วินาทีใช้กับผลอ่านเดิม (3 กลุ่มเดียวกัน) เท่านั้น ผลอ่านใหม่ให้ทำทันที และบันทึก Event ทุกครั้งที่เรียก API
+ไม่ต้องกรอง confidence ในโค้ด เพราะ Model node กรองให้แล้ว
 ```
 
 Pass when:

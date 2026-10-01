@@ -565,6 +565,53 @@ class _OAuthTokenCache:
 _oauth_tokens = _OAuthTokenCache()
 
 
+class HTTPResponse(bytes):
+    """What tools.http returns when httpx is not installed (the Edge's system
+    Python running DeepStream metadata logic has none).
+
+    It is the raw body as before (a bytes subclass, so callers that decode or
+    compare bytes keep working) plus the httpx-style fields the Logic Generator
+    and its dry-run promise: status_code, headers, content, text, json() and
+    raise_for_status(). Like httpx, an HTTP error status is returned, not raised.
+    """
+
+    def __new__(cls, body: bytes, status_code: int, headers: Any = None):
+        response = super().__new__(cls, body or b"")
+        response.status_code = int(status_code)
+        response.headers = dict(headers.items()) if headers is not None else {}
+        return response
+
+    @property
+    def content(self) -> bytes:
+        return bytes(self)
+
+    @property
+    def text(self) -> str:
+        return bytes(self).decode("utf-8", errors="replace")
+
+    def json(self) -> Any:
+        return json.loads(bytes(self).decode("utf-8"))
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+
+def _urllib_response(open_response) -> HTTPResponse:
+    """Run a urllib open() and wrap the result, turning HTTP error statuses
+    into a response instead of an exception (network/TLS errors still raise)."""
+    try:
+        with open_response() as response:
+            return HTTPResponse(response.read(), getattr(response, "status", 200) or 200,
+                                getattr(response, "headers", None))
+    except urllib.error.HTTPError as error:
+        try:
+            body = error.read() or b""
+        finally:
+            error.close()
+        return HTTPResponse(body, error.code, error.headers)
+
+
 def _send_with_auth(tool_key: str, cfg: Dict[str, Any], headers: Dict[str, Any], send):
     """Apply the tool's auth to headers and call send(headers).
 
@@ -614,9 +661,11 @@ class HTTPTool:
                 headers = dict(kwargs.get("headers") or {})
                 return _health_call("http", tool_key, lambda: _send_with_auth(
                     tool_key, cfg, headers,
-                    lambda h: urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=timeout).read()))
+                    lambda h: _urllib_response(lambda: urllib.request.urlopen(
+                        urllib.request.Request(url, headers=h), timeout=timeout))))
             req = urllib.request.Request(url, headers=kwargs.get("headers", {}))
-            return _health_call("http", tool_key, lambda: urllib.request.urlopen(req, timeout=timeout).read())
+            return _health_call("http", tool_key, lambda: _urllib_response(
+                lambda: urllib.request.urlopen(req, timeout=timeout)))
 
     def post(self, tool_key: str, path: str, json_data: Any = None, **kwargs) -> Any:
         cfg = _tool_configs.get(tool_key, {})
@@ -643,7 +692,7 @@ class HTTPTool:
                 def send(h):
                     request = urllib.request.Request(url, data=body, headers={
                         **h, "Content-Type": "application/json"}, method="POST")
-                    return _urllib_open(tool_key, request, timeout, "tools.http.post").read()
+                    return _urllib_response(lambda: _urllib_open(tool_key, request, timeout, "tools.http.post"))
 
                 return _health_call("http", tool_key, lambda: _send_with_auth(tool_key, cfg, headers, send))
         except Exception as e:
