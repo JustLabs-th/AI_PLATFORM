@@ -657,15 +657,14 @@ class HTTPTool:
                 tool_key, cfg, headers, lambda h: httpx.get(url, headers=h, timeout=timeout, **kwargs)))
         except ImportError:
             import urllib.request
-            if _http_auth_type(tool_key, cfg) == _AUTH_OAUTH2_CLIENT_CREDENTIALS:
-                headers = dict(kwargs.get("headers") or {})
-                return _health_call("http", tool_key, lambda: _send_with_auth(
-                    tool_key, cfg, headers,
-                    lambda h: _urllib_response(lambda: urllib.request.urlopen(
-                        urllib.request.Request(url, headers=h), timeout=timeout))))
-            req = urllib.request.Request(url, headers=kwargs.get("headers", {}))
-            return _health_call("http", tool_key, lambda: _urllib_response(
-                lambda: urllib.request.urlopen(req, timeout=timeout)))
+            # Both auth modes go through _send_with_auth here too. This fallback
+            # used to send header mode without auth_header at all, so every GET
+            # from an Edge without httpx reached the API unauthenticated.
+            headers = dict(kwargs.get("headers") or {})
+            return _health_call("http", tool_key, lambda: _send_with_auth(
+                tool_key, cfg, headers,
+                lambda h: _urllib_response(lambda: urllib.request.urlopen(
+                    urllib.request.Request(url, headers=h), timeout=timeout))))
 
     def post(self, tool_key: str, path: str, json_data: Any = None, **kwargs) -> Any:
         cfg = _tool_configs.get(tool_key, {})

@@ -73,6 +73,25 @@ class HTTPFallbackResponseTest(unittest.TestCase):
         self.assertEqual((ok.status_code, ok.json()), (200, {"ok": True}))
         self.assertEqual(down.status_code, 503)
 
+    def test_header_mode_get_and_post_send_auth_header(self):
+        set_tool_configs({"api": {"base_url": "http://api.test", "auth_header": "ApiKey fk_test"}})
+        sent = []
+
+        def capture(request, timeout=None):
+            sent.append(request.get_header("Authorization"))
+            return _Body(b'{"success":true}')
+
+        class Opener:
+            def open(self, request, timeout=None):
+                return capture(request, timeout)
+
+        with patch("urllib.request.urlopen", side_effect=capture), \
+                patch("urllib.request.build_opener", side_effect=lambda *h: Opener()):
+            tools.http.get("api", "/x")
+            tools.http.post("api", "/y", json={"a": 1})
+        self.assertEqual(sent, ["ApiKey fk_test", "ApiKey fk_test"],
+                         "GET without httpx must send auth_header like POST does")
+
     def test_network_errors_still_raise(self):
         with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("connection refused")):
             with self.assertRaises(urllib.error.URLError):

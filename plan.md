@@ -4983,6 +4983,31 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
   1.9.31→1.9.32, `frontend` 0.1.3→0.1.10. `components.frontend` now tracks
   `frontend-v2/package.json`, which was 0.1.9.
 
+### 2026-10-01 (sizemark Workflow live on edge-8gb-tl5: 401s traced) — In Progress
+
+- **State:** the user installed edge-agent 1.9.33 and deployed the generated Workflow (version 7,
+  then 8). The logic ran but every API call ended UNKNOWN.
+- **Causes, in order:**
+  1. **DNS:** the Edge had no DNS for `backend.dxfa.srt`; only `ai.dxfa.srt` was in `/etc/hosts`.
+     The user added `192.168.100.9  backend.dxfa.srt`. TLS verifies and `/health/live` returns 200.
+  2. **Scheme:** the gateway (`nginx.gateway.prod.conf`, `map $http_authorization $is_apikey`)
+     exchanges an `fk_` key with IAM only when it is sent as `Authorization: ApiKey fk_…`. `Bearer`
+     forwards it to Threadline, which rejects it. Tested from the Edge, key passed on stdin:
+     `ApiKey` → 200 with group1..3, `Bearer` → 401. The user changed `http-1` to
+     `ApiKey ${BACKEND_API_KEY}` (version 8).
+  3. **`tools.http.get` without httpx sent no Authorization header in header mode** (a pre-existing
+     fallback bug; POST was fine). The gateway logged 401 with 174-byte bodies, which matches
+     `AUTH_TOKEN_MISSING` by length. Fixed in edge-agent **1.9.34**: the GET fallback goes through
+     `_send_with_auth`. `test_header_mode_get_and_post_send_auth_header` fails against 1.9.33
+     (`[None, 'ApiKey fk_test']`). 55 Python tests pass.
+- **Note:** the gateway clock runs about 3 min 20 s behind the Edge. Correlate gateway logs with
+  that offset.
+- **Left:**
+  - the user installs 1.9.34 (`/tmp/install-edge-1.9.34.sh`, sha256 `edfffa03…`);
+  - verify a 200 GET, an OK/NG result and the gateway POST in the logs;
+  - IT should add DNS records for `*.dxfa.srt` instead of per-Edge `/etc/hosts` entries;
+  - the API key appeared in chat in full and should be rotated.
+
 ### 2026-10-01 (Logic Generator still failing; tools.http fallback contract) — In Progress
 
 - **Problem (user, after 1.10.24):** Generate Code still failed.
