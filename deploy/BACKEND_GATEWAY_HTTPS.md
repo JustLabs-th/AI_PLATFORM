@@ -126,3 +126,34 @@ HTTPS dependency's CA to the same file if that changes.
   `srt-iam-service/docs/06_DEPLOYMENT.md` are closed.
 - Optional, separate change: remove the retired names from the `ai.dxfa.srt` server block and
   certificate (`deploy/cert/ai.dxfa.srt.ext`).
+
+## 6. API keys on `backend.dxfa.srt` (applied 2026-10-01)
+
+`Authorization: ApiKey fk_...` is exchanged at IAM for the service account's JWT (design D028:
+`srt-sdk-backend-python/docs/12_API_KEYS_DESIGN.md`, IAM side: `srt-iam-service/docs/07_API_KEYS_PLAN.md`).
+Services behind the gateway keep receiving a normal `Authorization: Bearer <JWT>`; a plain Bearer request passes untouched.
+Only the `backend.dxfa.srt` server block has this flow (Threadline); `iam.dxfa.srt` and `ai.dxfa.srt` are unchanged.
+
+Gateway pieces (all in `deploy/nginx.gateway.prod.conf`): `map $is_apikey`, `proxy_cache_path /dev/shm/apikey`,
+`recursive_error_pages on`, `location @apikey` (auth_request + header rewrite), JSON error pages (401 / 503), and the
+internal `location = /_apikey_exchange`. The shared secret for IAM is **not** in git: it sits in
+`~/gateway/nginx/certs/gateway-secret.conf` on 192.168.100.9 (mode 600, one `proxy_set_header X-Gateway-Secret "...";`
+line) and as `IAM_GATEWAY_SECRET` in `~/srt-iam/.env` on 192.168.100.11 (generate with
+`python3 -c "import secrets;print(secrets.token_urlsafe(48))"`, copy by piping `ssh` to `ssh`, never print it).
+
+Things that matter and were verified on dev:
+
+- The exchange cache key is `"$remote_addr|$http_authorization"`: the key's allow-list result depends on the caller's address,
+  so a success for an allowed address must not be reused for another (verified: a call from another host inside the
+  TTL is refused).
+- IAM answers `204` with `Cache-Control: no-store`; the exchange location needs `proxy_ignore_headers Cache-Control
+  Expires Set-Cookie` and `proxy_cache_valid 200 204 60s`, otherwise nothing is cached (verified: three calls, one exchange).
+- Revocation takes effect after the cache TTL (60 s): verified 200 right after `revoke`, 401 after the TTL.
+- IAM needs `IAM_GATEWAY_IPS=192.168.100.9` and the gateway inside `IAM_TRUSTED_PROXIES`; the gateway sends the client
+  address as `X-Forwarded-For $remote_addr` (overwrite). Do not log `Authorization` in nginx.
+- The cache lives in `/dev/shm` (RAM): nginx writes the cache key, which contains the caller's key, in clear into cache files.
+
+Rollback: `cat ~/gateway/nginx/nginx.conf.bak-apikey-20261001004748 > ~/gateway/nginx/nginx.conf && docker exec gateway-nginx-1
+nginx -s reload` (plain Bearer and HTTPS keep working; `ApiKey` requests then reach Threadline and get 401).
+IAM rollback: set `IAM_IMAGE=srt-iam-service:0.1.0-2119150` in `~/srt-iam/.env` and recreate (the new table is ignored by
+the old version).
