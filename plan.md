@@ -4983,6 +4983,54 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
   1.9.31→1.9.32, `frontend` 0.1.3→0.1.10. `components.frontend` now tracks
   `frontend-v2/package.json`, which was 0.1.9.
 
+### 2026-10-02 (Image Measure node: center-line distance) — Planned
+
+- **Direction (user, 2026-10-02):**
+  - measure the distance from the white center line to the sizemark text, using the **center** of
+    the text;
+  - pass/fail tolerance lives in Workflow logic;
+  - the node takes the inputs it needs and **outputs the computed distance in metadata**;
+  - it lets the user select the reference model node, with multi-model support;
+  - it is a general OpenCV-backed node with more operations later;
+  - no camera-to-object distance input (scale comes from the reference height).
+- **Design:** `docs/decisions/009-image-measure-node.md`.
+  - A `measure` tool node runs in the native runtime with fixed operations, never user OpenCV code.
+  - The first operation is `line_distance`.
+  - Output goes to `event.measurements["<node_key>"]`.
+- **Evidence:** prototype on 40 real snapshots (`docs/prototypes/center-line/`). The line was found
+  39/40 with a fit residual of 0.1–0.3 px. Tilt is 0.6–1.1°, so distances are perpendicular. The
+  line moves ±20 px between tyres. A blue-cast image must yield `found=false`.
+- **Phases:**
+  1. **Native `line_distance`** (`edge-agent/deepstream-runtime`):
+     - link OpenCV 4.8 core/imgproc (CPU);
+     - run on GigE host BGR frames (`camera_types.ipp`, `evidence_snapshot.ipp`) within the ROI;
+     - use the selected model's boxes from the same frame (`inference_pose.ipp`);
+     - add `every_n_frames` and a per-frame time budget;
+     - self-tests driven by the prototype images' expectations.
+  2. **Contract:** manifest `measures[]` (`deepstream_manifest.go`) and the frame NDJSON
+     `measurements` (`ingest_manager.go`, `python_metadata_filter.go`, Python event access).
+     Heartbeat capability `image_measure_v1`.
+  3. **ai-service:**
+     - `measure` in `toolRegistry`;
+     - config validation (camera, ROI, reference model exists, class subset, scale method);
+     - capability gate at deploy;
+     - LogicContext/prompt describes `measurements` (`quicksetup/context.go`, `prompt.go`,
+       `contract.go`);
+     - the dry-run harness emits synthetic measurements (`dryrun_harness.py`).
+  4. **frontend-v2:** `MeasureConfig` editor (operation select, ROI via `ZoneEditor`, model + class
+     select, scale inputs).
+  5. **On the device:** run on `edge-8gb-tl5`. Compare `distance_mm` with 5–10 tyres measured
+     physically, calibrate `H_mm`, and target about ±0.3 mm. Measure CPU time per frame at 52 fps.
+  6. **Later:** RTSP/NVMM cameras (CPU copy of ROI); more operations (gap width, edge position,
+     colour check, blob, template match, circle, angle, QR, image quality).
+- **User inputs are node fields, not blockers** (user, 2026-10-02: nothing is measured yet):
+  - `reference_height_mm` has no default. While it is empty, the node emits `distance_px` and
+    sets `distance_mm` to null.
+  - `center_mode` is `row` (default) or `groups` with `group_count` (split at the widest gaps,
+    per-group results).
+  - The OK tolerance goes in Workflow logic later.
+- **Handoff prompt for a fresh session:** `docs/prompts/image-measure-node.md`.
+
 ### 2026-10-01 (sizemark Workflow end to end on edge-8gb-tl5) — In Progress
 
 - **Working end to end (version 9, edge-agent 1.9.34):** OCR read → 3 groups → `GET

@@ -14,3 +14,4 @@ renumber it. Amend or supersede a record explicitly when the architecture change
 - [ADR 006: Central admin-owned Edge Registry](006-central-admin-edge-registry.md)
 - [ADR 007: Native single-owner camera ingest](007-native-single-owner-camera-ingest.md)
 - [ADR 008: Workflow secret bindings](008-workflow-secret-bindings.md)
+- [ADR 009: Image Measure node](009-image-measure-node.md)
