@@ -6,6 +6,8 @@ resolved.
 
 ## Completed
 
+- Shared gateway update (2026-10-06): approved `llm.dxfa.srt` HTTPS endpoint for SRT Agents uses a new leaf from the existing Root CA. Native Responses streaming and CA trust are verified; central DNS and backend-hop TLS remain pending. See `deploy/LLM_GATEWAY_HTTPS.md`.
+
 - Four independent deployables and their HTTP/Event/storage boundaries are established.
 - Dataset, labeling, model training/import, Workflow authoring/versioning/deployment, Events,
   evidence, project dashboards, Project Members, Worker Monitor, and Live AI Monitor have concrete
