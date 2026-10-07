@@ -229,8 +229,12 @@ def train_detect_job(
     train_dir = Path(project_dir) / "train"
     weights_dir = train_dir / "weights"
     best_pt_src = weights_dir / "best.pt"
+    weights_used = "best.pt"
     if not best_pt_src.exists():
+        # No validation-selected checkpoint; ship the final epoch, and say so.
         best_pt_src = weights_dir / "last.pt"
+        weights_used = "last.pt"
+        log.warning("best_pt_missing_using_last_pt")
     if not best_pt_src.exists():
         raise RuntimeError(f"no model weights found in {weights_dir}")
 
@@ -242,6 +246,7 @@ def train_detect_job(
     # Export to ONNX
     report(93, "exporting to ONNX")
     onnx_path: Optional[Path] = None
+    onnx_error = ""
     try:
         export_model = YOLO(str(best_pt))
         # DeepStream batches frames from every camera through one nvinfer
@@ -251,6 +256,9 @@ def train_detect_job(
         onnx_path = Path(str(exported))
         report(96, "ONNX export complete")
     except Exception as e:
+        # Not fatal: Jetson/DeepStream deploys build their engine from best.pt.
+        # Mobile Edges need the ONNX, so the result records the failure.
+        onnx_error = str(e)[:300]
         log.warning("onnx_export_failed: %s", e)
 
     # Collect final metrics
@@ -263,7 +271,11 @@ def train_detect_job(
             "modelArch": model_arch,
             "ultralytics_model": ultralytics_model,
         },
+        "weights": weights_used,
+        "onnx_exported": onnx_path is not None and onnx_path.exists(),
     }
+    if onnx_error:
+        final_metrics["onnx_error"] = onnx_error
 
     if results and hasattr(results, "results_dict"):
         rd = results.results_dict

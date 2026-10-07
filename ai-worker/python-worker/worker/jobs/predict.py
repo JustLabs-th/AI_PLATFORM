@@ -75,6 +75,8 @@ def predict_job(
         total = len(images)
         processed = 0
         annotated = 0
+        save_failures = 0
+        last_save_error = ""
         # Collected instead of persisted when save_annotations is False — the
         # test-only path; see the resultAnnotation shape ai-service's
         # listJobAnnotations expects (model_handler.go).
@@ -156,7 +158,14 @@ def predict_job(
 
             if annotations:
                 if save_annotations:
-                    _post_annotations(cfg, img_id, annotations, job_id)
+                    error = _post_annotations(cfg, img_id, annotations, job_id)
+                    if error:
+                        save_failures += 1
+                        last_save_error = error
+                        _rm(img_path)
+                        processed += 1
+                        _report_progress(report, processed, total)
+                        continue
                 else:
                     for i, ann in enumerate(annotations):
                         geom = json.loads(ann["geometry"])
@@ -176,6 +185,14 @@ def predict_job(
             _rm(img_path)
             processed += 1
             _report_progress(report, processed, total)
+
+    if save_failures:
+        # Some detections were not stored. Report the run as failed so nobody
+        # trusts a dataset that is only partly pre-labelled.
+        raise RuntimeError(
+            f"annotations saved for {annotated}/{total} images; {save_failures} image(s) failed to save "
+            f"(last error: {last_save_error})"
+        )
 
     verb = "Pre-labeling" if save_annotations else "Test run"
     report(100, f"{verb} complete: annotated {annotated}/{total} images")
@@ -205,8 +222,11 @@ def _download_file(cfg, url: str, dest: str) -> None:
 
 
 
-def _post_annotations(cfg, image_id: str, annotations: list[dict], job_id: str = "") -> None:
-    """POST batch annotations to media-service internal endpoint."""
+def _post_annotations(cfg, image_id: str, annotations: list[dict], job_id: str = "") -> str:
+    """POST batch annotations to media-service internal endpoint.
+
+    Returns "" on success, otherwise a short error description.
+    """
     url = f"{cfg.media_service_url}/internal/images/{image_id}/annotations/batch"
     headers = {
         "X-Internal-Service": "python-worker",
@@ -224,8 +244,11 @@ def _post_annotations(cfg, image_id: str, annotations: list[dict], job_id: str =
                 "status": resp.status_code,
                 "body": resp.text[:200],
             })
+            return f"HTTP {resp.status_code}"
     except Exception as e:
         log.warning("annotations_post_error", extra={"imageId": image_id, "error": str(e)})
+        return type(e).__name__
+    return ""
 
 
 def _rm(path: str) -> None:

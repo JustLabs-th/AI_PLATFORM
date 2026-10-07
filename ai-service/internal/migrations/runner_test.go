@@ -27,3 +27,18 @@ func TestDiscoverRejectsEmptyDirectory(t *testing.T) {
 		t.Fatal("expected empty migration directory to fail")
 	}
 }
+
+func TestChecksumIgnoresLineEndingsButNotContent(t *testing.T) {
+	lf := []byte("CREATE TABLE a (id INT);\nCREATE INDEX i ON a(id);\n")
+	crlf := []byte("CREATE TABLE a (id INT);\r\nCREATE INDEX i ON a(id);\r\n")
+	edited := []byte("CREATE TABLE a (id BIGINT);\nCREATE INDEX i ON a(id);\n")
+	for name, body := range map[string][]byte{"lf checkout": lf, "crlf checkout": crlf} {
+		m := Migration{Checksum: sha(body), LineEndingChecksums: lineEndingChecksums(body)}
+		if !m.matches(sha(lf)) || !m.matches(sha(crlf)) {
+			t.Errorf("%s: a line-ending-only difference was treated as an edit", name)
+		}
+		if m.matches(sha(edited)) {
+			t.Errorf("%s: an edited migration was accepted", name)
+		}
+	}
+}

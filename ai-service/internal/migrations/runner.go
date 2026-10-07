@@ -21,6 +21,36 @@ type Migration struct {
 	Filename string
 	SQL      string
 	Checksum string
+	// LineEndingChecksums are the checksums of the same file with only its
+	// line endings changed (all LF, all CRLF). A Windows checkout with
+	// core.autocrlf rewrites them, and the ledger already holds both kinds, so
+	// they must not read as an edited migration. Any content change still does.
+	LineEndingChecksums []string
+}
+
+func sha(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
+func lineEndingChecksums(body []byte) []string {
+	lf := strings.ReplaceAll(string(body), "\r\n", "\n")
+	crlf := strings.ReplaceAll(lf, "\n", "\r\n")
+	return []string{sha([]byte(lf)), sha([]byte(crlf))}
+}
+
+// matches reports whether a recorded checksum belongs to this migration's
+// content, ignoring line endings.
+func (m Migration) matches(recorded string) bool {
+	if recorded == m.Checksum {
+		return true
+	}
+	for _, alt := range m.LineEndingChecksums {
+		if recorded == alt {
+			return true
+		}
+	}
+	return false
 }
 
 func Discover(source fs.FS) ([]Migration, error) {
@@ -37,8 +67,12 @@ func Discover(source fs.FS) ([]Migration, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", entry.Name(), err)
 		}
-		sum := sha256.Sum256(body)
-		found = append(found, Migration{entry.Name(), string(body), hex.EncodeToString(sum[:])})
+		found = append(found, Migration{
+			Filename:            entry.Name(),
+			SQL:                 string(body),
+			Checksum:            sha(body),
+			LineEndingChecksums: lineEndingChecksums(body),
+		})
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].Filename < found[j].Filename })
 	if len(found) == 0 {
@@ -75,7 +109,7 @@ func applyOne(ctx context.Context, tx *sql.Tx, migration Migration, baseline boo
 	var recorded string
 	err := tx.QueryRowContext(ctx, `SELECT checksum_sha256 FROM schema_migrations WHERE filename = $1`, migration.Filename).Scan(&recorded)
 	if err == nil {
-		if recorded != migration.Checksum {
+		if !migration.matches(recorded) {
 			return fmt.Errorf("migration %s checksum changed: database=%s source=%s", migration.Filename, recorded, migration.Checksum)
 		}
 		return nil

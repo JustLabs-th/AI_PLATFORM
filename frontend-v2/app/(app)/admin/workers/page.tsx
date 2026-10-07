@@ -3,10 +3,11 @@
 import { RefreshCw, Server } from "lucide-react";
 import { AdminGuard } from "@/components/auth/AdminGuard";
 import { DataTable, type DataTableColumn } from "@/components/ui/DataTable";
+import { GpuStats } from "@/components/workers/GpuStats";
 import { heartbeatText, isWorkerConnected, useWorkerMonitor, type Worker } from "@/hooks/useWorkerMonitor";
 
 export default function WorkerMonitorPage() {
-  const { workers, loading, refreshing, error, referenceNow, counts, refresh } = useWorkerMonitor();
+  const { workers, devices, loading, refreshing, error, referenceNow, counts, refresh } = useWorkerMonitor();
 
   const cards = [
     { label: "Registered", value: counts.total },
@@ -48,6 +49,13 @@ export default function WorkerMonitorPage() {
       },
     },
     {
+      key: "gpu",
+      header: "GPU",
+      render: (worker) => (
+        <GpuStats gpus={devices[worker.id]?.gpus ?? []} stale={!isWorkerConnected(worker, referenceNow)} />
+      ),
+    },
+    {
       key: "heartbeat",
       header: "Last heartbeat",
       className: "font-mono text-xs text-base-content/60",
@@ -69,7 +77,8 @@ export default function WorkerMonitorPage() {
               Worker Monitor
             </h1>
             <p className="text-sm text-base-content/60">
-              Training workers currently connected to the platform. Status refreshes every 10 seconds.
+              Training workers currently connected to the platform. Status refreshes every 10 seconds; GPU
+              readings come with each worker heartbeat (every 30 seconds).
             </p>
           </div>
           <button type="button" onClick={refresh} disabled={refreshing} className="btn btn-outline btn-sm">

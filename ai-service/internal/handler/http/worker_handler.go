@@ -48,15 +48,34 @@ func requireWorkerAuth(w http.ResponseWriter, r *http.Request) bool {
 
 // DeviceInfo holds GPU/device metadata reported by a worker on heartbeat.
 type DeviceInfo struct {
-	Device        string    `json:"device"`
-	CudaAvailable bool      `json:"cuda_available"`
-	GPUName       *string   `json:"gpu_name"`
-	GPUCount      int       `json:"gpu_count"`
-	TorchVersion  string    `json:"torch_version"`
-	BaseModel     string    `json:"base_model"`
-	WorkerID      string    `json:"worker_id"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	Device        string  `json:"device"`
+	CudaAvailable bool    `json:"cuda_available"`
+	GPUName       *string `json:"gpu_name"`
+	GPUCount      int     `json:"gpu_count"`
+	TorchVersion  string  `json:"torch_version"`
+	BaseModel     string  `json:"base_model"`
+	// GPUs are live readings taken at the heartbeat (nvidia-smi on the worker).
+	GPUs      []GPUReading `json:"gpus,omitempty"`
+	WorkerID  string       `json:"worker_id"`
+	UpdatedAt time.Time    `json:"updated_at"`
 }
+
+// GPUReading is one GPU's state at the worker's last heartbeat. Pointer
+// fields are nil when the driver does not report them ("[N/A]").
+type GPUReading struct {
+	Index          int      `json:"index"`
+	Name           string   `json:"name"`
+	UtilizationPct *float64 `json:"utilization_pct,omitempty"`
+	MemoryUsedMB   *float64 `json:"memory_used_mb,omitempty"`
+	MemoryTotalMB  *float64 `json:"memory_total_mb,omitempty"`
+	TemperatureC   *float64 `json:"temperature_c,omitempty"`
+	PowerW         *float64 `json:"power_w,omitempty"`
+	PowerLimitW    *float64 `json:"power_limit_w,omitempty"`
+	FanPct         *float64 `json:"fan_pct,omitempty"`
+}
+
+// maxReportedGPUs bounds what one heartbeat can make the server keep in memory.
+const maxReportedGPUs = 16
 
 type WorkerHandler struct {
 	modelUC     *modeluc.UseCase
@@ -211,6 +230,10 @@ func (h *WorkerHandler) heartbeat(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Status     string      `json:"status"`
 		DeviceInfo *DeviceInfo `json:"deviceInfo,omitempty"`
+		// RunningJobIDs is what the worker is actually executing. Only these
+		// leases are renewed, so a job it dropped or lost in a restart expires
+		// and is reclaimed. Absent (older workers) renews everything it holds.
+		RunningJobIDs *[]string `json:"runningJobIds,omitempty"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	status := body.Status
@@ -218,9 +241,19 @@ func (h *WorkerHandler) heartbeat(w http.ResponseWriter, r *http.Request) {
 		status = "idle"
 	}
 	_ = h.modelUC.UpdateWorkerHeartbeat(r.Context(), workerID, status)
+	var running []string
+	if body.RunningJobIDs != nil {
+		running = append([]string{}, (*body.RunningJobIDs)...)
+	}
+	if err := h.modelUC.RenewJobLeases(r.Context(), workerID, running); err != nil {
+		log.Printf("renew job leases for worker %s: %v", workerID, err)
+	}
 
 	if body.DeviceInfo != nil {
 		info := *body.DeviceInfo
+		if len(info.GPUs) > maxReportedGPUs {
+			info.GPUs = info.GPUs[:maxReportedGPUs]
+		}
 		info.WorkerID = workerID
 		info.UpdatedAt = time.Now()
 		h.deviceMu.Lock()
@@ -245,6 +278,9 @@ func (h *WorkerHandler) pullJobs(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		MaxJobs           int      `json:"maxJobs"`
 		SupportedJobTypes []string `json:"supportedJobTypes"`
+		// RequestID is the same across a worker's retries of one pull; a retry
+		// after a lost response gets the jobs the first attempt claimed.
+		RequestID string `json:"requestId"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, `{"error":"bad request"}`, http.StatusBadRequest)
@@ -253,8 +289,12 @@ func (h *WorkerHandler) pullJobs(w http.ResponseWriter, r *http.Request) {
 	if body.MaxJobs <= 0 {
 		body.MaxJobs = 1
 	}
+	if len(body.RequestID) > 128 {
+		http.Error(w, `{"error":"requestId too long"}`, http.StatusBadRequest)
+		return
+	}
 
-	jobs, err := h.modelUC.ClaimNextJobs(r.Context(), workerID, body.SupportedJobTypes, body.MaxJobs)
+	jobs, err := h.modelUC.ClaimNextJobs(r.Context(), workerID, body.RequestID, body.SupportedJobTypes, body.MaxJobs)
 	if err != nil {
 		http.Error(w, `{"error":"pull failed"}`, http.StatusInternalServerError)
 		return
@@ -271,7 +311,7 @@ func (h *WorkerHandler) pullJobs(w http.ResponseWriter, r *http.Request) {
 		payload, err := h.buildJobPayload(r.Context(), j)
 		if err != nil {
 			// Claimed jobs must not remain running with an unusable download payload.
-			if failErr := h.modelUC.FailJob(r.Context(), j.ID, "cannot prepare authorized artifact downloads"); failErr != nil {
+			if _, failErr := h.modelUC.FailJob(r.Context(), j.ID, "cannot prepare authorized artifact downloads"); failErr != nil {
 				http.Error(w, `{"error":"prepare job failed"}`, http.StatusInternalServerError)
 				return
 			}
@@ -467,7 +507,15 @@ func (h *WorkerHandler) completeJob(w http.ResponseWriter, r *http.Request) {
 		if errMsg == "" {
 			errMsg = "unknown error"
 		}
-		_ = h.modelUC.FailJob(ctx, jobID, errMsg)
+		changed, err := h.modelUC.FailJob(ctx, jobID, errMsg)
+		if err != nil {
+			http.Error(w, `{"error":"fail failed"}`, http.StatusInternalServerError)
+			return
+		}
+		if !changed {
+			writeDuplicateComplete(w)
+			return
+		}
 		h.hub.Publish(jobID, hub.Event{Type: "failed", Status: "failed", Error: errMsg})
 		writeJSON(w, map[string]string{"ok": "1"})
 		return
@@ -499,12 +547,15 @@ func (h *WorkerHandler) completeJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	log.Printf("completeJob DEBUG jobID=%s jobType=%q status=%q", jobID, job.JobType, job.Status)
-
 	// predict and predict_video don't produce a trained model version.
 	if job.JobType == "predict" {
-		if err := h.modelUC.CompleteJobOnly(ctx, jobID, metricsBytes, metricsBytes); err != nil {
+		changed, err := h.modelUC.CompleteJobOnly(ctx, jobID, metricsBytes, metricsBytes)
+		if err != nil {
 			http.Error(w, `{"error":"complete failed"}`, http.StatusInternalServerError)
+			return
+		}
+		if !changed {
+			writeDuplicateComplete(w)
 			return
 		}
 		h.hub.Publish(jobID, hub.Event{Type: "complete", Status: "completed", Progress: 100})
@@ -518,8 +569,13 @@ func (h *WorkerHandler) completeJob(w http.ResponseWriter, r *http.Request) {
 	// stop. Routing them into the detect-metadata gate below force-failed every
 	// successful run and discarded its artifacts.
 	if job.JobType == "train_verify" || job.JobType == "infer_test" {
-		if err := h.modelUC.CompleteJobOnly(ctx, jobID, metricsBytes, metricsBytes); err != nil {
+		changed, err := h.modelUC.CompleteJobOnly(ctx, jobID, metricsBytes, metricsBytes)
+		if err != nil {
 			http.Error(w, `{"error":"complete failed"}`, http.StatusInternalServerError)
+			return
+		}
+		if !changed {
+			writeDuplicateComplete(w)
 			return
 		}
 		h.hub.Publish(jobID, hub.Event{Type: "complete", Status: "completed", Progress: 100})
@@ -543,8 +599,13 @@ func (h *WorkerHandler) completeJob(w http.ResponseWriter, r *http.Request) {
 			}
 			metricsBytes, _ = json.Marshal(resultMap)
 		}
-		if err := h.modelUC.CompleteJobOnly(ctx, jobID, metricsBytes, metricsBytes); err != nil {
+		changed, err := h.modelUC.CompleteJobOnly(ctx, jobID, metricsBytes, metricsBytes)
+		if err != nil {
 			http.Error(w, `{"error":"complete failed"}`, http.StatusInternalServerError)
+			return
+		}
+		if !changed {
+			writeDuplicateComplete(w)
 			return
 		}
 		h.hub.Publish(jobID, hub.Event{Type: "complete", Status: "completed", Progress: 100})
@@ -558,13 +619,13 @@ func (h *WorkerHandler) completeJob(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := validateModelOutputMetadata("detect", outputMetadata, true); err != nil {
 		errMsg := "training result is missing valid class metadata: " + err.Error()
-		_ = h.modelUC.FailJob(ctx, jobID, errMsg)
+		_, _ = h.modelUC.FailJob(ctx, jobID, errMsg)
 		h.hub.Publish(jobID, hub.Event{Type: "error", Status: "failed", Message: errMsg})
 		http.Error(w, fmt.Sprintf(`{"error":%q}`, errMsg), http.StatusUnprocessableEntity)
 		return
 	}
 
-	if err := h.modelUC.CompleteJobWithVersion(ctx, modeluc.CompleteJobParams{
+	changed, err := h.modelUC.CompleteJobWithVersion(ctx, modeluc.CompleteJobParams{
 		JobID:          jobID,
 		ProjectID:      job.ProjectID,
 		StorageKey:     ptKey,
@@ -574,13 +635,25 @@ func (h *WorkerHandler) completeJob(w http.ResponseWriter, r *http.Request) {
 		Result:         metricsBytes,
 		TaskType:       "detect",
 		OutputMetadata: outputMetadata,
-	}); err != nil {
+	})
+	if err != nil {
 		http.Error(w, `{"error":"complete failed"}`, http.StatusInternalServerError)
+		return
+	}
+	if !changed {
+		writeDuplicateComplete(w)
 		return
 	}
 
 	h.hub.Publish(jobID, hub.Event{Type: "complete", Status: "completed", Progress: 100})
 	writeJSON(w, map[string]string{"ok": "1"})
+}
+
+// writeDuplicateComplete answers a completion for a job that is no longer
+// held (a retried /complete, or one the lease sweeper already reclaimed): 200
+// so the worker stops retrying, and nothing is recorded twice.
+func writeDuplicateComplete(w http.ResponseWriter) {
+	writeJSON(w, map[string]string{"ok": "1", "duplicate": "1"})
 }
 
 // ── Internal Dataset Export ───────────────────────────────────────────────────

@@ -5418,6 +5418,13 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
     unauthenticated 401. ufw was enabled on 100.4/.6/.7/.9/.11/.24, so each got
     `ufw allow from 192.168.100.5 to any port 9100 proto tcp`. 100.13 → 100.4:9100 is still
     blocked (checked).
+  - **Follow-up (same day):** the UI still showed 15/16 GB for 100.5. Cause: the ai-service
+    container (docker network `jmadmin_default`, 172.18.0.0/16, bridge `br-9e05f0bc284d`) scraping
+    its own host's exporter is filtered by ufw on 100.5. Fix:
+    `ufw allow in on br-9e05f0bc284d from 172.18.0.0/16 to any port 9100 proto tcp`. Checked: the
+    container now reads 0.9/15.6 GB from 192.168.100.5:9100, and 100.13 → 100.5:9100 is still
+    blocked. If that docker network is ever recreated, the bridge name changes and the rule must
+    follow.
 - **ai-service:**
   - `pkg/nodeexporter` is a basic-auth scraper with a minimal text-format parser, plus
     `repository.HostExporterRepository`.
@@ -5454,3 +5461,140 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
   (`jm-lot`): guest agent + exporter, waiting on its host key.
 - **Version:** `ai_service` 0.1.15→0.1.16, `frontend` 0.1.18→0.1.19, `platform_version`
   0.1.46→0.1.47.
+
+### 2026-10-07 (ai-worker ↔ ai-service job lifecycle: leases, idempotent pull/complete) — Completed
+
+- **Request:** "เช็ค code worker ปัจจุบันหน่อย" → review → "จัดการเลย".
+- **Found (confirmed on production data, read-only):**
+  1. No reclaim of dead jobs. Production held 4 stuck jobs: `train_detect` running since
+     2026-07-24, and 3 jobs stuck in `cancelling` since July/September.
+  2. The worker retries `POST /jobs/pull` on a timeout or 5xx. A lost response stranded the
+     jobs it had claimed.
+  3. `/complete` was not idempotent. A retry created a second ModelVersion, version numbers came
+     from `len(list)+1`, and there was no unique index. A late failure could flip a completed job
+     to failed.
+  4. `UpdateJobStatus` set `status='running'` on every progress report, which undid a user's
+     cancel (and could reopen finished jobs).
+  5. `CreateModelVersion` never inserted `onnx_key`: of 41 trained versions only 1 had one, so the
+     exported ONNX was uploaded but never recorded.
+  6. The worker reported success on partial work: on shutdown, handlers `break` and return; failed
+     annotation saves were counted as annotated; training continued when images failed to
+     download.
+  7. The advertised job types were wrong: `export_onnx` was advertised with no handler, and
+     `augment_detect` was not advertised.
+  - Correction to the review: an ONNX export failure is **not** fatal for Jetson. DeepStream
+    downloads `.pt` and builds its engine on the device; only mobile Edges need ONNX. So it is
+    recorded in the result instead of failing the job.
+- **ai-service:**
+  - Migration `036_job_leases.sql`:
+    - New columns: `lease_expires_at`, `attempts`, `claim_request_id`.
+    - Closes jobs that were stuck before leases existed: no progress for more than 1 h →
+      `failed`, `cancelling` → `cancelled`. They are never requeued, so weeks-old training does
+      not restart. Live in-flight jobs get a 10-minute lease with attempts=3.
+    - Unique indexes `model_versions(job_id)` and `(project_id, version_num)`.
+  - Claim sets a lease (`JOB_LEASE_SECONDS`, default 180 s). The heartbeat `runningJobIds`
+    renews only the jobs the worker reports; when the field is absent (older worker) everything
+    it holds is renewed.
+  - Pull `requestId` replays an earlier claim.
+  - The sweeper runs every 30 s. Expired leases are requeued up to 3 attempts only for re-runnable
+    types (train_detect, train_verify, infer_test, predict_video, predict without saving
+    annotations); other jobs are closed with an explanation (auto-label and augment write into the
+    dataset as they run).
+  - Progress never changes status. Complete/fail only move held jobs; a repeat returns
+    `{"ok":"1","duplicate":"1"}`.
+  - `CompleteJobWithVersion` is one transaction (per-project lock, `MAX+1`).
+  - A `cancelling` job that fails ends as `cancelled`.
+  - The `onnx_key` insert is fixed, and the leftover `completeJob DEBUG` log is removed.
+- **ai-worker:**
+  - The heartbeat sends `runningJobIds`; the pull sends `requestId`.
+  - Advertised job types are restricted to types with a handler (training adds `augment_detect`;
+    export advertises none).
+  - Worker shutdown releases the job (no report → lease expiry → requeue) instead of failing it
+    or reporting a partial run as success.
+  - predict fails the job if any annotation batch failed to save.
+  - Training refuses to run when more than 5 % of images fail to download.
+  - The train result records `weights` (best/last) and `onnx_exported` / `onnx_error`.
+- **Verification:**
+  - **Real Postgres 16:** migrated to 035 with the real `cmd/migrate`, seeded jobs shaped like the
+    stuck production ones, then 036 applied. Result: July running → failed, July cancelling →
+    cancelled, recent running → lease with attempts=3, completed untouched; indexes created.
+  - New DB-backed tests (run only with `AI_SERVICE_TEST_DATABASE_URL`, otherwise skipped):
+    - repository: claim replay, renewing only reported jobs, sweep primitives, progress keeping
+      `cancelling`, one-shot terminal transitions, idempotent version creation with numbering and
+      `onnx_key`;
+    - HTTP: real worker routes, use case and SQL through lost pull → dropped job → expiry →
+      requeue → re-claim and renewal → complete → retried complete (duplicate) → a late failure
+      and late progress ignored.
+  - Breaking replay, progress status, the `onnx_key` insert, or the completion guard each failed
+    its test. Without the status guard, the new unique index still stopped the duplicate version
+    (500, not a second row).
+  - Usecase sweep-policy tests. `go test ./...` passes except the two known `usecase/quicksetup`
+    failures (local sandbox Python).
+  - Worker: `pytest` 27/27 (9 new). Breaking shutdown release, `requestId` or the download
+    threshold each failed a test.
+- **Not verified:** a GPU training run with the new worker. The new worker image is code-only on
+  top of the deployed `1.10.17-yolo26n-bundled` (same torch/CUDA/model layers), because the pinned
+  Ultralytics base cannot be pulled from this machine.
+- **Version:** `ai_service` 0.1.16→0.1.17, `ai_worker` 1.10.17-yolo26n-bundled→1.10.18-job-leases,
+  `platform_version` 0.1.47→0.1.48. Images: `ai-service:1.10.30-job-leases`,
+  `ai-worker:1.10.18-job-leases` (built on 100.25). Superseded before deploy by the
+  `1.10.31-gpu-metrics` / `1.10.19-gpu-metrics` images below, which carry this work too.
+
+### 2026-10-07 (Worker Monitor: live GPU load, VRAM, temperature, power) — Completed
+
+- **Request:** "worker เพิ่ม gpu ความร้อน และค่าที่ใช้ใน monitor ด้วย".
+- **ai-worker:** new `worker/gpu_metrics.py`. Each heartbeat (every 30 s) runs
+  `nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,fan.speed`
+  with a 3 s timeout, and sends `deviceInfo.gpus`. `[N/A]` readings are sent as null, and a missing
+  or failing `nvidia-smi` gives `[]` without breaking the heartbeat.
+- **ai-service:** `DeviceInfo.gpus []GPUReading`, kept in memory as before (at most 16 GPUs per
+  worker) and served by `GET /v1/system/device-info`.
+- **frontend-v2:** Worker Monitor has a GPU column per worker. Each GPU shows its name,
+  temperature (amber at 80 °C or more, red at 88 °C or more), load and VRAM bars, power/limit and
+  fan. An offline worker's last reading is shown dimmed. New: `lib/workerGpu.ts` (+ test, validates
+  the untrusted list), `components/workers/GpuStats.tsx`; `useWorkerMonitor` also fetches
+  device-info, and a failure there does not hide the worker list.
+- **Verification:**
+  - The real collector ran inside the production worker container on 100.25 and returned:
+    RTX 5090, 0 % load, 1026/32607 MB, 34 °C, 4.45/575 W, fan 0 %.
+  - Unit tests: worker `pytest` 30/30 (3 new: the real line, `[N/A]`, malformed lines, missing or
+    timed-out tool). ai-service handler test: heartbeat → device-info round trip, 16-GPU cap,
+    null sensor kept null. frontend `npm test` 47/47, plus `tsc`, eslint and build.
+  - Playwright with a mocked API, light and dark theme: a busy worker shows "RTX 5090 82°C · Load
+    87% · VRAM 23.5/31.8 GB · Power 512/575 W · Fan 64%"; an offline worker shows its last reading
+    dimmed.
+- **Not verified:** readings during a real GPU training run; not deployed.
+- **Version:** `ai_service` 0.1.17→0.1.18, `ai_worker` →1.10.19-gpu-metrics, `frontend`
+  0.1.19→0.1.20, `platform_version` 0.1.48→0.1.49. Images `ai-service:1.10.31-gpu-metrics`
+  (includes job leases + migration 036), `ai-frontend-v2:1.0.21-worker-gpu`,
+  `ai-worker:1.10.19-gpu-metrics` (code-only build on 100.25, includes the job-lease worker changes).
+
+### 2026-10-07 (deploy: migrate refused on line-ending checksums) — Completed
+
+- **What happened:** the worker (`1.10.19-gpu-metrics`) and frontend (`1.0.21-worker-gpu`) were
+  deployed. The ai-service step stopped at `./migrate`, so the service stayed on
+  `1.10.29-node-exporter` and 036 was not applied. The runner refused before touching the
+  database: 9 ledger checksums (021–027, 034, 035) did not match. The image was built from a
+  Windows checkout (`core.autocrlf=true` → CRLF), and the production ledger holds a mix of
+  CRLF-recorded and LF-recorded files.
+- **Fix:** `internal/migrations/runner.go` accepts a recorded checksum that matches the file with
+  only its line endings changed (LF or CRLF variant). Any content edit is still refused. New
+  migrations are recorded with their raw checksum as before. Test: line-ending-only differences
+  accepted, a content edit rejected.
+- **Checked against production (read-only):** with the new rule all 37 ledger rows match the
+  repository files; only `036_job_leases.sql` is pending.
+- **Compatibility meanwhile:** the new worker against the old ai-service is safe (the extra fields
+  `requestId` / `runningJobIds` / `deviceInfo.gpus` are ignored). The GPU column stays empty until
+  ai-service is updated.
+- **Version:** `ai_service` 0.1.18→0.1.19, `platform_version` 0.1.49→0.1.50. Image
+  `ai-service:1.10.32-migrate-fix` (job leases + migration 036 + GPU readings + this fix).
+- **Deployed 2026-10-07:**
+  - Services: `ai-service:1.10.32-migrate-fix` (100.5), `ai-worker:1.10.19-gpu-metrics` (100.25,
+    built code-only on the host), `ai-frontend-v2:1.0.21-worker-gpu` (100.6).
+  - Migration: `036_job_leases.sql` was recorded at 12:23:18. The 4 stuck jobs are closed: the
+    July `train_detect` → failed; the two July `predict` jobs and the September `train_detect`
+    (cancelling) → cancelled. No job is queued, running or cancelling. Both unique indexes exist.
+  - Live checks: ai-service is healthy and logs no errors; the worker re-registered
+    (`gpu-worker-01`) and its pulls and heartbeats return 200 against the new service.
+- **Not verified:** the GPU column and lease renewal during a real training run, logged in as admin
+  (no admin login in this session).
