@@ -173,6 +173,10 @@ func (uc *UseCase) ListImages(ctx context.Context, datasetID string, limit, offs
 	return uc.repo.ListImages(ctx, datasetID, limit, offset)
 }
 
+func (uc *UseCase) DatasetLabelStats(ctx context.Context, datasetID string) (*domain.DatasetLabelStats, error) {
+	return uc.repo.DatasetLabelStats(ctx, datasetID)
+}
+
 func (uc *UseCase) DeleteImage(ctx context.Context, id string) error {
 	img, err := uc.repo.GetImageByID(ctx, id)
 	if err != nil {

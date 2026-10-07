@@ -1,6 +1,6 @@
 # TIANYAN Industrial Vision & Edge AI Platform — Plan & Status
 
-**Last updated:** 2026-09-30 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
+**Last updated:** 2026-10-07 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
 > **How to use this file**
 > - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
@@ -22,7 +22,7 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 | 1 | Identity & Authorization | 🟡 | JWT + refresh, admin guards, project membership. Left: owner/editor/viewer roles, authz tests, audit events. |
 | 2 | Dataset & Labeling | 🟡 | Labeling loop, AI-assist, job-linked annotations. Left: dataset snapshots, review states, quality reports. |
 | 3 | Model Training & Testing | 🟡 | Train/test/metrics/versions live. Left: reproducibility metadata, version compare, promotion/rollback. |
-| 4 | Workflow Builder | 🟡 | Editor, blocks, publish, optimistic lock. **2026-09-24: logic generation now reads the real Node Setup (model classes, tracking, zones, tools) and every result passes a contract check + sandboxed dry-run — deployed; live generation on the real Workflow not yet checked.** Left: hook extraction, migrations, undo/redo, autosave. |
+| 4 | Workflow Builder | 🟡 | Editor, blocks, publish, optimistic lock. **2026-09-24: logic generation now reads the real Node Setup (model classes, tracking, zones, tools) and every result passes a contract check + sandboxed dry-run — deployed; live generation on the real Workflow not yet checked.** **2026-10-07: undo/redo (buttons + Ctrl+Z/Ctrl+Shift+Z) and opt-in autosave in the editor — build/unit-verified, not yet browser-checked.** Left: hook extraction, migrations. |
 | 5 | Workflow Tool Nodes | 🟡 | Registry + typed editors + Python adapters authored. **2026-07-30: fixed a critical bug where no tool node authored through the real UI could ever publish or bind at runtime (`tool_key`/`toolType` shape mismatch) — live-verified for Event; shipped per-node Model version selection (published-with-workflow, no separate deploy-time step); fixed camera bindings crashing every deployment (`config_overrides` shape mismatch); Model tool: dropped the broken "Execution Device" control, added IoU/max-detections tunables, YOLO object tracking with persistent `track_id`, and track-based stability filtering/confidence smoothing; removed the standalone "Zone / ROI" tool node (duplicated Camera's own zone/ROI system, which is the real one).** Left: live-verify remaining tool types, custom-tool admin. |
 | 6 | Python Runtime & Packages | 🟡 | Admin registry, locks, isolated venvs. **2026-07-30: fixed `ResolveRuntime` never resolving any tool's packages for a real UI-authored workflow, and a malformed pip requirement line for range-constraint packages — both live-verified; shipped an internal PEP 503 package index (admin-uploaded wheels) so local-network-only Edges can install without public PyPI; admin can now fetch a package's wheel(s) directly from PyPI by name instead of downloading/uploading by hand.** Left: full air-gapped wheel bundles (distinct from the local-network case just delivered), install task contract, arch artifacts, scanning. |
 | 7 | Edge Deploy & Execution | ✅ | **Completed on the Jetson 16 GB target.** Edge-owned Single-ingest/DeepStream, persisted desired topology, multi-camera/multi-Workflow isolation, multi-model cascades, TensorRT cache, Python metadata logic, evidence, shared WebRTC preview, recovery, rollback, and outbound control plane are live-verified. `pland.md` + `multimodel.md` contain the detailed proof. |
@@ -32,7 +32,7 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 | 11 | Production Hardening | 🟡 | AI Worker `yolo26n.pt` is bundled and deployed as `1.10.17-yolo26n-bundled`; offline load and production heartbeat discovery pass. A real GPU train smoke remains. Left: platform-wide rollback/DR, signing/SBOM, load/soak tests, SLOs and alerts. |
 | 12 | Advanced Capabilities | ⬜ | Backlog; gated behind production baseline. |
 | 13 | Events, Analytics & Dashboards | 🟡 | Contract + ingestion + Edge delivery (live-proven) + schema catalog/field-discovery + Event History screen + retention cleanup done. Left: analytics, dashboards. |
-| 14 | Frontend UI Migration (`frontend-v2`) | 🟡 | **2026-09-30: `frontend-v2` is the only frontend — the MUI `frontend/` was deleted (production cut over 2026-09-17); CI/deploy/guides retargeted. The v1 container on :3001 is still running pending a decision.** Replace MUI/Emotion with Tailwind CSS 4 + daisyUI in a fresh `frontend-v2/` Next.js 16 app; `frontend/` keeps serving production untouched until parity. Scaffold, theme tokens, `lib/aiAuth.ts` port, Login page (+ 3D vision-scan hero), authenticated shell (Navbar + collapsible/responsive Sidebar) done and build-verified. Left: real pages behind the 9 "soon"-badged nav items, backend-connected auth test, route guard, component/pattern library. |
+| 14 | Frontend UI Migration (`frontend-v2`) | 🟡 | **2026-09-30: `frontend-v2` is the only frontend — the MUI `frontend/` was deleted (production cut over 2026-09-17); CI/deploy/guides retargeted. The v1 container on :3001 is still running pending a decision.** Replace MUI/Emotion with Tailwind CSS 4 + daisyUI in a fresh `frontend-v2/` Next.js 16 app; `frontend/` keeps serving production untouched until parity. Scaffold, theme tokens, `lib/aiAuth.ts` port, Login page (+ 3D vision-scan hero), authenticated shell (Navbar + collapsible/responsive Sidebar) done and build-verified. **2026-10-07: every nav item is built (`lib/navigation.ts` all `built: true`); `DataTable`/`Dialog` shared primitives exist; Model Versions training runs now expand into a per-epoch learning curve.** Left: decide on the v1 :3001 container, CI/CD path for `frontend-v2` (registry 503), live browser click-through of recent features. |
 | 15 | AI Platform MCP Server (`mcp-server/`) | 🟡 | Python/FastMCP server exposing all of `ai-service` (projects, datasets, labels, images/annotations, models, jobs, Workflows, deployments, Edges, Events, dashboards, members, users, package registry, workers) to MCP clients — logs in as a real user account, no new authorization surface. 65 tools across 13 domains shipped, package installs and tool registry verified. Left: provision a real service account, verify a live tool call through an actual MCP client, decide stdio-vs-hosted. |
 
 ---
@@ -5187,3 +5187,78 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
 - **Not done (needs a decision):** the v1 `ai-frontend` container on `192.168.100.6:3001` is still
   running. Stopping it is a production change and was not done. Historical plan entries that mention
   `frontend/` paths are left as history.
+
+### 2026-10-07 (frontend-v2 — per-epoch learning curve; Workflow editor undo/redo + autosave) — Completed (browser check pending)
+
+- **Request:** "ปิดข้อ 2" — the frontend-only items from the frontend-v2 gap summary (user picked
+  frontend-only over AL-01, Phase 8 Run/Stop and Phase 9 alerts, which need backend/Edge work).
+- **Shared data table:** already delivered 2026-09-15 (`components/ui/DataTable.tsx`); the
+  "still deferred" note in the Project Members entry was stale. No change.
+- **Per-epoch learning curve (Model Versions):** each row in "Training runs" has a Curve button
+  that expands two charts from `GET /v1/jobs/{id}/metrics` — validation quality (mAP50, mAP50-95,
+  precision, recall, 0–100 %) and loss (train loss, val box loss). Keys match what
+  `ai-worker` `train_yolo.on_train_epoch_end` reports. Polls every 5 s while the job is
+  queued/running, one fetch otherwise; loading, error and "no metrics / waiting for first epoch"
+  states. Colors are theme tokens (`var(--color-*)`). New: `lib/metrics.ts` (pure
+  `decodeMetrics` moved out of `modelsApi.ts`, which re-exports it; `toLearningCurve` normalizes
+  rows — epoch from the row or the snapshot, sort, last-wins on a repeated epoch, drop rows with no
+  plottable number), `hooks/useJobMetrics.ts`, `components/projects/models/LearningCurveChart.tsx`.
+- **Workflow editor undo/redo:** toolbar Undo/Redo buttons plus Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z and
+  Ctrl+Y (shortcuts skipped inside inputs/textarea/select and Monaco, which keep native undo).
+  Covers node add/remove/config, `main.py`, and the extra-logic text; same-target edits within
+  1 s collapse into one step; 100 steps max; history resets on load. Saving is not an undo step.
+  New pure `lib/workflowEditor/editHistory.ts`; wired into `useWorkflowEditor` through a
+  `checkpoint(key)` call in each mutator; `hooks/useUndoRedoShortcuts.ts`.
+- **Autosave:** toolbar toggle, **off by default** (per-node Save deliberately leaves other nodes'
+  edits unsaved; autosave saves the whole draft), remembered per browser. Saves 3 s after the last
+  edit through the normal optimistic-lock `save()`. A failed save (e.g. 409) is not retried for the
+  same draft, only after another edit. `hooks/useAutosave.ts`.
+- **Verification:** `npm test` 20/20 (8 new: `lib/metrics.test.ts`,
+  `lib/workflowEditor/editHistory.test.ts`); each new test file was made to fail on purpose
+  (dropping the empty-row filter; disabling coalescing; not pushing to redo on undo) and reported
+  the failure. `npx tsc --noEmit`, `eslint` on touched paths, and `npm run build` pass.
+- **Not verified:** no browser run against the real backend (no login available in this session) —
+  chart rendering in both themes, Monaco/undo interaction, and autosave against a real 409 are
+  unchecked. Deployed 2026-10-07 in `ai-frontend-v2:1.0.14-label-stats` (see the label-counts entry).
+- **Version:** `frontend` 0.1.11→0.1.12, `platform_version` 0.1.39→0.1.40.
+
+### 2026-10-07 (annotation page — object counts per label) — Completed (browser check pending)
+
+- **Request:** "หน้า Annotation ให้เพิ่ม จำนวนของ object ที่เรา label แล้ว" — user chose dataset-wide
+  plus open-image counts (needs a backend endpoint) over open-image only.
+- **ai-service:** new `GET /v1/datasets/{dataset_id}/label-stats` →
+  `{data: {total_images, labeled_images, total_objects, labels: [{label_id|null, label_name, count, image_count}]}}`,
+  most-used first. Read access to the dataset's project is checked the same way as
+  `list-images` (404 unknown dataset, 403 no access). Layers: `domain.DatasetLabelStats`/`LabelCount`,
+  `MediaRepository.DatasetLabelStats` (two parameterized queries: image totals with an `EXISTS`
+  filter; `GROUP BY label_id` over `annotations JOIN images LEFT JOIN labels`), usecase pass-through,
+  handler. Uses the existing `idx_annotations_image_id`/`idx_images_dataset_id` indexes; no migration.
+- **frontend-v2:** "Labeled objects" card under the Annotations panel on the dataset annotation page —
+  *This image* (per-label counts of the open image) and *Dataset* (`N objects · labeled/total images`,
+  then every project label in palette order with object count, image count and a bar; zero-count
+  labels are shown dimmed so missing classes stand out; labels deleted from the palette and
+  "Unlabeled" are appended). Re-fetched after every annotation save, auto-label run, upload and
+  delete. New: `lib/labelCounts.ts` (+ test), `hooks/useDatasetLabelStats.ts`,
+  `components/projects/datasets/LabelCountsCard.tsx`, `getDatasetLabelStats` in `lib/imagesApi.ts`.
+- **Verification:**
+  - ai-service `go build ./...`, `go vet ./internal/...` pass; `go test ./...` passes except
+    `usecase/quicksetup` (`TestDryRunCatchesRuntimeFailures`, `TestGenerateLogicCodeRunsTheDryRun`),
+    which fail before reaching any changed code — the local sandbox Python cannot start
+    (`ModuleNotFoundError: No module named 'encodings'`). Pre-existing, unrelated to this change.
+  - Real SQL: a throwaway `postgres:16-alpine` with every migration applied, seeded with two datasets
+    (D1: 3 images — 3 screw + 1 nut, 1 screw + 1 unlabeled, 1 empty; D2: 5 nut) and driven through the
+    real `NewPostgresMediaRepo(...).DatasetLabelStats`: D1 → `total_images 3, labeled_images 2,
+    total_objects 6`, screw 4/2 images, unlabeled 1/1, nut 1/1 (D2's nuts not counted); an empty
+    dataset → zeros and `labels: []` (not `null`). The temporary test and container were removed.
+  - frontend-v2 `npm test` 24/24 (4 new; breaking the missing-label filter made 3 fail),
+    `tsc --noEmit`, eslint on touched paths, `npm run build` pass.
+- **Deployed 2026-10-07:** `ai-service:1.10.27-label-stats` on 192.168.100.5 and
+  `ai-frontend-v2:1.0.14-label-stats` on 192.168.100.6 (the frontend image also carries the
+  learning-curve and undo/redo/autosave work above). Checked: ai-service `/health` healthy, no
+  panics/errors in its log, `get-dataset-label-stats` present in `/openapi.json`, the route answers 401
+  without a token both directly and via the gateway (404 would mean missing); frontend container
+  healthy, gateway `/` and `/api/ai/health` 200, the new code (`label-stats`, "Hide curve") present in
+  the served chunks. Rollback: `.env.bak-1.10.26` on .5, `docker-compose.yml.bak-1.0.13` on .6.
+- **Not verified:** no logged-in browser run against the real backend. The handler's 403/404
+  paths are not covered by an automated test (no media-handler test harness exists yet).
+- **Version:** `frontend` 0.1.12→0.1.13, `ai_service` 0.1.13→0.1.14, `platform_version` 0.1.40→0.1.41.

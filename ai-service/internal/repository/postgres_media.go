@@ -116,6 +116,36 @@ func (r *postgresMediaRepo) ListImages(ctx context.Context, datasetID string, li
 	return rows, total, err
 }
 
+func (r *postgresMediaRepo) DatasetLabelStats(ctx context.Context, datasetID string) (*domain.DatasetLabelStats, error) {
+	stats := &domain.DatasetLabelStats{Labels: []domain.LabelCount{}}
+	if err := r.db.QueryRowContext(ctx,
+		`SELECT COUNT(*),
+		        COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM annotations a WHERE a.image_id = i.id))
+		 FROM images i
+		 WHERE i.dataset_id = $1`, datasetID,
+	).Scan(&stats.TotalImages, &stats.LabeledImages); err != nil {
+		return nil, err
+	}
+
+	q := `SELECT a.label_id,
+	             COALESCE(l.name, '') AS label_name,
+	             COUNT(*) AS count,
+	             COUNT(DISTINCT a.image_id) AS image_count
+	      FROM annotations a
+	      JOIN images i ON i.id = a.image_id
+	      LEFT JOIN labels l ON l.id = a.label_id
+	      WHERE i.dataset_id = $1
+	      GROUP BY a.label_id, l.name
+	      ORDER BY count DESC, label_name`
+	if err := r.db.SelectContext(ctx, &stats.Labels, q, datasetID); err != nil {
+		return nil, err
+	}
+	for _, l := range stats.Labels {
+		stats.TotalObjects += l.Count
+	}
+	return stats, nil
+}
+
 func (r *postgresMediaRepo) DeleteImage(ctx context.Context, id string) error {
 	_, err := r.db.ExecContext(ctx, `DELETE FROM images WHERE id = $1`, id)
 	return err

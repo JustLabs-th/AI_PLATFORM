@@ -13,9 +13,9 @@ const PAGE_SIZE = 12; // GET /models returns everything, no server paging
 
 /**
  * Model Versions — the project's trained + imported weights, plus a way to
- * kick off a new training run and a compact recent-jobs list. Live training
- * logs / per-epoch metric graphs / version detail / promote-archive are
- * deferred (see plan.md Phase 14).
+ * kick off a new training run and a recent-jobs list whose rows expand into a
+ * per-epoch learning curve. Live training logs / version detail /
+ * promote-archive are deferred (see plan.md Phase 14).
  */
 export default function ModelVersionsPage() {
   const { projectKey } = useParams<{ projectKey: string }>();

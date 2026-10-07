@@ -10,12 +10,14 @@ import { useLabels } from "@/hooks/useLabels";
 import { useImageBlobUrl } from "@/hooks/useImageBlobUrl";
 import { useImageAnnotations } from "@/hooks/useImageAnnotations";
 import { useConfirmDialog } from "@/hooks/useConfirmDialog";
+import { useDatasetLabelStats } from "@/hooks/useDatasetLabelStats";
 import { ImageFilmstrip } from "@/components/projects/datasets/ImageFilmstrip";
 import { AddMediaDialog } from "@/components/projects/datasets/AddMediaDialog";
 import { AutoLabelDialog } from "@/components/projects/datasets/AutoLabelDialog";
 import { AnnotationCanvas } from "@/components/projects/datasets/AnnotationCanvas";
 import { AnnotationSidePanel } from "@/components/projects/datasets/AnnotationSidePanel";
 import { TrainModelCard } from "@/components/projects/datasets/TrainModelCard";
+import { LabelCountsCard } from "@/components/projects/datasets/LabelCountsCard";
 
 /**
  * Image browser + annotation workspace for one dataset. Draw boxes with
@@ -66,6 +68,10 @@ export default function DatasetImagesPage() {
     updateBox,
     reload: reloadAnnotations,
   } = useImageAnnotations(selectedImageId);
+
+  // Annotations are saved on every edit and `images` is re-fetched after an
+  // upload, delete or auto-label run — either changing means counts may have.
+  const { stats: labelStats, error: labelStatsError } = useDatasetLabelStats(datasetId, annotations, images);
 
   const handleAutoLabelDone = useCallback(() => {
     void refreshImages();
@@ -170,6 +176,12 @@ export default function DatasetImagesPage() {
             selectedAnnotationId={selectedAnnotationId}
             onSelectAnnotation={setSelectedAnnotationId}
             onDeleteAnnotation={(id) => void removeBox(id)}
+          />
+          <LabelCountsCard
+            labels={labels}
+            imageAnnotations={selectedImageId ? annotations : null}
+            stats={labelStats}
+            error={labelStatsError}
           />
           <TrainModelCard
             projectKey={projectKey}

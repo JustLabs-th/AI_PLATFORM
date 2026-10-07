@@ -180,6 +180,8 @@ type MediaRepository interface {
 	ListImages(ctx context.Context, datasetID string, limit, offset int) ([]domain.ImageWithCount, int, error)
 	DeleteImage(ctx context.Context, id string) error
 	CountImagesByDataset(ctx context.Context, datasetIDs []string) (map[string]int, error)
+	// DatasetLabelStats counts a dataset's images, labeled images, and annotations per label.
+	DatasetLabelStats(ctx context.Context, datasetID string) (*domain.DatasetLabelStats, error)
 
 	CreateAnnotation(ctx context.Context, a *domain.Annotation) error
 	ListAnnotations(ctx context.Context, imageID string) ([]domain.Annotation, error)

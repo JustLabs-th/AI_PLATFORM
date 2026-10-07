@@ -21,8 +21,22 @@ import type {
 } from "@/lib/workflowEditor/types";
 import { withConfigDefaults } from "@/lib/workflowEditor/configDefaults";
 import { randomId } from "@/lib/uuid";
+import {
+  emptyHistory,
+  recordEdit,
+  redoEdit,
+  undoEdit,
+  type EditHistory,
+} from "@/lib/workflowEditor/editHistory";
 
 const SEED_TYPES = ["camera", "model", "event"] as const;
+
+/** What undo/redo restores: everything the author edits in this editor. */
+interface EditSnapshot {
+  nodes: FlowNode<FlowData>[];
+  codeSource: string;
+  extraLogic: string;
+}
 
 type DefinitionRest = Pick<WorkflowDefinition, "schema_version" | "edges" | "runtime">;
 
@@ -98,6 +112,7 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
   const [savedDefinition, setSavedDefinition] = useState<ApiDefinition | null>(null);
   const [nodeErrors, setNodeErrors] = useState<Record<string, string[]>>({});
   const [validated, setValidated] = useState(false);
+  const [history, setHistory] = useState<EditHistory<EditSnapshot>>(emptyHistory);
 
   // Packages UI was removed (2026-09-15, "packages เอาออก เราไม่ได้ใช้แล้ว") —
   // `runtime` (including its `packages` mirror) round-trips through
@@ -112,6 +127,19 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
   const updatedAtRef = useRef<string | undefined>(undefined);
   const validationRequest = useRef(0);
   const toolByType = useMemo(() => new Map(tools.map((t) => [t.type, t])), [tools]);
+
+  // Latest editable state, read by `checkpoint` from event handlers so the
+  // mutators below stay stable instead of depending on every edit.
+  const latestRef = useRef<EditSnapshot>({ nodes, codeSource, extraLogic });
+  useEffect(() => {
+    latestRef.current = { nodes, codeSource, extraLogic };
+  }, [nodes, codeSource, extraLogic]);
+
+  // Call before an edit; `key` groups a burst of the same edit into one undo step.
+  const checkpoint = useCallback((key: string) => {
+    const before = latestRef.current;
+    setHistory((h) => recordEdit(h, before, key, Date.now()));
+  }, []);
 
   const withCompleteness = useCallback(
     (n: FlowNode<FlowData>, byType: Map<string, ToolManifest>): FlowNode<FlowData> =>
@@ -249,6 +277,7 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
         setCodeSourceState(loadedCode);
         setExtraLogic(loadedLogic);
         setSavedDefinition(saved);
+        setHistory(emptyHistory());
         void validateSaved(saved);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load workflow.");
@@ -262,6 +291,7 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
   }, [projectKey, workflowKey, withCompleteness, validateSaved]);
 
   const addNode = useCallback((tool: ToolManifest) => {
+    checkpoint(`add:${randomId()}`);
     setNodes((nds) => {
       const prefix = keyFromName(tool.type) || "tool";
       const used = new Set(nds.map((n) => String(n.data?.nodeKey || "")));
@@ -284,10 +314,11 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
         },
       ];
     });
-  }, []);
+  }, [checkpoint]);
 
   const updateNodeConfig = useCallback(
     (nodeId: string, config: Record<string, unknown>) => {
+      checkpoint(`config:${nodeId}`);
       setNodes((nds) =>
         nds.map((n) =>
           n.id === nodeId
@@ -303,20 +334,56 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
         )
       );
     },
-    [toolByType]
+    [toolByType, checkpoint]
   );
 
-  const removeNode = useCallback((nodeId: string) => {
-    setNodes((nds) => nds.filter((n) => n.id !== nodeId));
+  const removeNode = useCallback(
+    (nodeId: string) => {
+      checkpoint(`remove:${nodeId}`);
+      setNodes((nds) => nds.filter((n) => n.id !== nodeId));
+    },
+    [checkpoint]
+  );
+
+  const setCodeSource = useCallback(
+    (code: string) => {
+      if (code === latestRef.current.codeSource) return;
+      checkpoint("code");
+      setCodeSourceState(code);
+    },
+    [checkpoint]
+  );
+
+  const setExtraLogicText = useCallback(
+    (text: string) => {
+      if (text === latestRef.current.extraLogic) return;
+      checkpoint("logic");
+      setExtraLogic(text);
+    },
+    [checkpoint]
+  );
+
+  const restore = useCallback((snapshot: EditSnapshot) => {
+    setNodes(snapshot.nodes);
+    setCodeSourceState(snapshot.codeSource);
+    setExtraLogic(snapshot.extraLogic);
   }, []);
 
-  const setCodeSource = useCallback((code: string) => {
-    setCodeSourceState(code);
-  }, []);
+  // Undo/redo cover node add/remove/config, main.py and the extra-logic text.
+  // Saving is not an edit: undoing past a save just makes the draft dirty again.
+  const undo = useCallback(() => {
+    const result = undoEdit(history, { nodes, codeSource, extraLogic });
+    if (!result) return;
+    setHistory(result.history);
+    restore(result.state);
+  }, [history, nodes, codeSource, extraLogic, restore]);
 
-  const setExtraLogicText = useCallback((text: string) => {
-    setExtraLogic(text);
-  }, []);
+  const redo = useCallback(() => {
+    const result = redoEdit(history, { nodes, codeSource, extraLogic });
+    if (!result) return;
+    setHistory(result.history);
+    restore(result.state);
+  }, [history, nodes, codeSource, extraLogic, restore]);
 
   const serialize = useCallback(
     () => buildDefinition(rest, blockId, nodes, codeSource, extraLogic),
@@ -432,11 +499,16 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
     addNode,
     updateNodeConfig,
     removeNode,
+    undo,
+    redo,
+    canUndo: history.past.length > 0,
+    canRedo: history.future.length > 0,
     setCodeSource,
     setExtraLogic: setExtraLogicText,
     save,
     saveNode,
     serialize,
+    current,
     syncUpdatedAt,
   };
 }

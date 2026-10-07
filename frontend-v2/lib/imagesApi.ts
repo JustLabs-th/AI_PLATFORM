@@ -112,6 +112,35 @@ export async function fetchImageBlobUrl(imageId: string): Promise<string> {
   return URL.createObjectURL(blob);
 }
 
+/** Annotations per label across a dataset; `label_id` is null for unlabeled boxes. */
+export interface LabelCount {
+  label_id: string | null;
+  label_name: string;
+  count: number;
+  image_count: number;
+}
+
+export interface DatasetLabelStats {
+  total_images: number;
+  labeled_images: number;
+  total_objects: number;
+  labels: LabelCount[];
+}
+
+/** GET /v1/datasets/{id}/label-stats — labeling progress for the whole dataset. */
+export async function getDatasetLabelStats(datasetId: string): Promise<DatasetLabelStats> {
+  const res = await aiFetch(`/datasets/${encodeURIComponent(datasetId)}/label-stats`);
+  const body = await readJsonBody(res);
+  if (!res.ok) throw new Error(body?.detail || body?.title || "Failed to load label counts");
+  const data = (body?.data ?? {}) as Partial<DatasetLabelStats>;
+  return {
+    total_images: Number(data.total_images) || 0,
+    labeled_images: Number(data.labeled_images) || 0,
+    total_objects: Number(data.total_objects) || 0,
+    labels: Array.isArray(data.labels) ? data.labels : [],
+  };
+}
+
 /** GET /v1/images/{id}/annotations */
 export async function getAnnotations(imageId: string): Promise<Annotation[]> {
   const res = await aiFetch(`/images/${imageId}/annotations`);

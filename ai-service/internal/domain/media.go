@@ -41,6 +41,23 @@ type ImageWithCount struct {
 	AnnotationCount int `db:"annotation_count" json:"annotation_count"`
 }
 
+// LabelCount is how many annotations in a dataset carry one label, and on how
+// many distinct images. LabelID is nil for annotations without a label.
+type LabelCount struct {
+	LabelID    *string `db:"label_id"    json:"label_id"`
+	LabelName  string  `db:"label_name"  json:"label_name"`
+	Count      int     `db:"count"       json:"count"`
+	ImageCount int     `db:"image_count" json:"image_count"`
+}
+
+// DatasetLabelStats summarizes labeling progress for one dataset.
+type DatasetLabelStats struct {
+	TotalImages   int          `json:"total_images"`
+	LabeledImages int          `json:"labeled_images"`
+	TotalObjects  int          `json:"total_objects"`
+	Labels        []LabelCount `json:"labels"`
+}
+
 // BBox — normalized coordinates (0–1) relative to image dimensions.
 type BBox struct {
 	X float64 `json:"x"`

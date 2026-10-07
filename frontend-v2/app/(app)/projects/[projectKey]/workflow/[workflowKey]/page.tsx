@@ -3,9 +3,11 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, Save } from "lucide-react";
+import { ArrowLeft, Redo2, Save, Undo2 } from "lucide-react";
 import { useWorkflowEditor } from "@/hooks/useWorkflowEditor";
 import { useProjectEdges } from "@/hooks/useProjectEdges";
+import { useAutosave } from "@/hooks/useAutosave";
+import { useUndoRedoShortcuts } from "@/hooks/useUndoRedoShortcuts";
 import { NodeSetupTab } from "@/components/projects/workflow/editor/NodeSetupTab";
 import { GenerateCodeTab } from "@/components/projects/workflow/editor/GenerateCodeTab";
 import { DeployStatusTab } from "@/components/projects/workflow/editor/DeployStatusTab";
@@ -24,6 +26,13 @@ export default function WorkflowEditorPage() {
   const editor = useWorkflowEditor(projectKey, workflowKey);
   const { edges } = useProjectEdges(projectKey);
   const [tab, setTab] = useState<Tab>("nodes");
+  const autosave = useAutosave({
+    draft: editor.current,
+    dirty: editor.dirty,
+    saving: editor.saving || editor.savingNodeId !== null,
+    save: editor.save,
+  });
+  useUndoRedoShortcuts(editor.undo, editor.redo);
 
   if (editor.loading) {
     return (
@@ -59,6 +68,37 @@ export default function WorkflowEditorPage() {
           onSaveDraft={editor.save}
           onPublished={editor.syncUpdatedAt}
         />
+        <div className="join">
+          <button
+            type="button"
+            onClick={editor.undo}
+            disabled={!editor.canUndo}
+            className="btn btn-ghost btn-sm join-item"
+            title="Undo (Ctrl+Z)"
+            aria-label="Undo"
+          >
+            <Undo2 size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={editor.redo}
+            disabled={!editor.canRedo}
+            className="btn btn-ghost btn-sm join-item"
+            title="Redo (Ctrl+Shift+Z)"
+            aria-label="Redo"
+          >
+            <Redo2 size={14} />
+          </button>
+        </div>
+        <label className="flex cursor-pointer items-center gap-1.5 text-xs text-base-content/70">
+          <input
+            type="checkbox"
+            checked={autosave.enabled}
+            onChange={autosave.toggle}
+            className="toggle toggle-primary toggle-xs"
+          />
+          Autosave
+        </label>
         <button
           type="button"
           onClick={() => void editor.save()}
