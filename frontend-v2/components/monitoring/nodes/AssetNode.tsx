@@ -1,11 +1,14 @@
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { assetIcon } from "@/components/monitoring/assetIcon";
 import { statusColor, type AssetType, type DiagramNode } from "@/lib/monitoringDiagram";
+import type { EdgeResources } from "@/lib/edgeResources";
+import { EdgeResourceStats } from "@/components/monitoring/nodes/EdgeResourceStats";
 
 export function AssetNode({ data, selected }: NodeProps<DiagramNode>) {
   const type = String(data.assetType || "server") as AssetType;
   const color = statusColor(data.liveStatus);
   const isMappedResource = type === "edge" || type === "camera";
+  const resources = type === "edge" ? (data.resources as EdgeResources | null | undefined) : null;
 
   return (
     <div
@@ -26,7 +29,9 @@ export function AssetNode({ data, selected }: NodeProps<DiagramNode>) {
           >
             {isMappedResource
               ? String(data.liveStatus || "Not mapped")
-              : type.replace("_", " ").toUpperCase()}
+              : type === "custom"
+                ? String(data.typeName || "Custom").toUpperCase()
+                : type.replace("_", " ").toUpperCase()}
           </p>
         </div>
         {isMappedResource && (
@@ -36,6 +41,7 @@ export function AssetNode({ data, selected }: NodeProps<DiagramNode>) {
           />
         )}
       </div>
+      {resources && <EdgeResourceStats resources={resources} />}
       <Handle type="source" position={Position.Bottom} />
     </div>
   );

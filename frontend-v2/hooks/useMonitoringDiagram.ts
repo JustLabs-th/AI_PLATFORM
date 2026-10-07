@@ -1,7 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { addEdge, useEdgesState, useNodesState, type Connection, type Edge } from "@xyflow/react";
+import {
+  addEdge,
+  useEdgesState,
+  useNodesState,
+  type Connection,
+  type Edge,
+  type NodeChange,
+} from "@xyflow/react";
 import {
   assetCatalog,
   clearSavedDiagram,
@@ -13,6 +20,27 @@ import {
   type EditorMode,
 } from "@/lib/monitoringDiagram";
 import { randomId } from "@/lib/uuid";
+import { snapToGuides, type Rect } from "@/lib/monitoringHelperLines";
+
+/** Canvas tool in Edit mode: drag on empty canvas draws a selection box, or pans the view. */
+export type CanvasTool = "select" | "pan";
+
+export interface HelperLines {
+  vertical?: number;
+  horizontal?: number;
+}
+
+const DEFAULT_SIZE = { width: 230, height: 60 };
+
+function rectOf(node: DiagramNode): Rect {
+  const style = node.style as { width?: unknown; height?: unknown } | undefined;
+  return {
+    x: node.position.x,
+    y: node.position.y,
+    width: node.measured?.width ?? (typeof style?.width === "number" ? style.width : DEFAULT_SIZE.width),
+    height: node.measured?.height ?? (typeof style?.height === "number" ? style.height : DEFAULT_SIZE.height),
+  };
+}
 
 /**
  * Owns the "Big Picture" diagram's node/edge state (React Flow's own state
@@ -22,12 +50,48 @@ import { randomId } from "@/lib/uuid";
  * hits Save.
  */
 export function useMonitoringDiagram() {
-  const [nodes, setNodes, onNodesChange] = useNodesState<DiagramNode>([]);
+  const [nodes, setNodes, applyNodesChange] = useNodesState<DiagramNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [mode, setMode] = useState<EditorMode>("edit");
   const [selectedNodeId, setSelectedNodeId] = useState("");
   const [selectedEdgeId, setSelectedEdgeId] = useState("");
   const [savedMessage, setSavedMessage] = useState("");
+  const [guidesEnabled, setGuidesEnabled] = useState(true);
+  const [snapToGrid, setSnapToGrid] = useState(false);
+  const [helperLines, setHelperLines] = useState<HelperLines>({});
+  const [tool, setTool] = useState<CanvasTool>("select");
+  const [selectedCount, setSelectedCount] = useState(0);
+
+  // The Properties panel edits one item, so it only follows a single selection;
+  // a multi-selection is for moving/deleting a group together.
+  const onSelectionChange = useCallback((selNodes: DiagramNode[], selEdges: Edge[]) => {
+    setSelectedCount(selNodes.length + selEdges.length);
+    const single = selNodes.length + selEdges.length === 1;
+    setSelectedNodeId(single ? selNodes[0]?.id || "" : "");
+    setSelectedEdgeId(single ? selEdges[0]?.id || "" : "");
+  }, []);
+
+  // While a single node is dragged, snap it onto other nodes' edges/centers
+  // and expose the guide lines to draw; clear them when the drag ends.
+  const onNodesChange = useCallback(
+    (changes: NodeChange<DiagramNode>[]) => {
+      const drag = changes.length === 1 ? changes[0] : undefined;
+      if (guidesEnabled && drag?.type === "position" && drag.dragging && drag.position) {
+        const moving = nodes.find((n) => n.id === drag.id);
+        // Positions here are absolute; a parented node's are relative, so skip it.
+        if (moving && !moving.parentId) {
+          const others = nodes.filter((n) => n.id !== drag.id && !n.parentId).map(rectOf);
+          const snap = snapToGuides({ ...rectOf(moving), ...drag.position }, others);
+          setHelperLines({ vertical: snap.vertical, horizontal: snap.horizontal });
+          applyNodesChange([{ ...drag, position: { x: snap.x, y: snap.y } }]);
+          return;
+        }
+      }
+      if (changes.some((c) => c.type === "position" && !c.dragging)) setHelperLines({});
+      applyNodesChange(changes);
+    },
+    [guidesEnabled, nodes, applyNodesChange]
+  );
 
   useEffect(() => {
     Promise.resolve().then(() => {
@@ -38,7 +102,7 @@ export function useMonitoringDiagram() {
   }, [setNodes, setEdges]);
 
   const addAsset = useCallback(
-    (assetType: AssetType, position?: { x: number; y: number }) => {
+    (assetType: AssetType, position?: { x: number; y: number }, extra: Record<string, unknown> = {}) => {
       const count = nodes.filter((n) => n.type === "asset" && n.data.assetType === assetType).length + 1;
       const node: DiagramNode = {
         id: `asset:${randomId()}`,
@@ -49,6 +113,7 @@ export function useMonitoringDiagram() {
           label: `${assetCatalog.find((item) => item.type === assetType)?.label || assetType} ${count}`,
           projectId: "",
           resourceId: "",
+          ...extra,
         },
         zIndex: 10,
       };
@@ -182,5 +247,14 @@ export function useMonitoringDiagram() {
     save,
     clear,
     onConnect,
+    tool,
+    setTool,
+    selectedCount,
+    onSelectionChange,
+    guidesEnabled,
+    setGuidesEnabled,
+    snapToGrid,
+    setSnapToGrid,
+    helperLines,
   };
 }

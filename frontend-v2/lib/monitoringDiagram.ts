@@ -4,7 +4,16 @@ import type { Edge, Node } from "@xyflow/react";
 // "Big Picture" editor. Confirmed still the live design (not deprecated like
 // the old Workflow canvas) via `git log` before porting this time.
 export type EditorMode = "edit" | "monitor";
-export type AssetType = "server" | "switch" | "hub" | "ups" | "access_point" | "gateway" | "edge" | "camera";
+export type AssetType =
+  | "server"
+  | "switch"
+  | "hub"
+  | "ups"
+  | "access_point"
+  | "gateway"
+  | "edge"
+  | "camera"
+  | "custom";
 export type DiagramNode = Node<Record<string, unknown>>;
 
 export interface SavedDiagram {
@@ -26,15 +35,35 @@ export const assetCatalog: Array<{ type: AssetType; label: string }> = [
   { type: "gateway", label: "Gateway" },
   { type: "edge", label: "Edge" },
   { type: "camera", label: "Camera" },
+  { type: "custom", label: "Custom" },
 ];
 
 /** CSS custom properties, not literal hex — resolves against whichever daisyUI theme is active. */
+// Camera statuses come from the Edge heartbeat (edge-agent camera.go):
+// streaming (frames flowing) / connected (RTSP port reachable) are healthy;
+// connecting / reconnecting / stalled are transient trouble; no_signal is down.
+// "configured" (GigE known but not yet verified) stays neutral.
 export function statusColor(status?: unknown): string {
   const value = String(status || "").toLowerCase();
-  if (["online", "connected"].includes(value)) return "var(--color-success)";
-  if (["degraded", "warning"].includes(value)) return "var(--color-warning)";
+  if (["online", "connected", "streaming"].includes(value)) return "var(--color-success)";
+  if (["degraded", "warning", "connecting", "reconnecting", "stalled"].includes(value)) return "var(--color-warning)";
   if (["offline", "disabled", "no_signal"].includes(value)) return "var(--color-error)";
   return "var(--color-base-content)";
+}
+
+/**
+ * Status to show for a camera node. A camera's stored status is only as fresh
+ * as its Edge's last heartbeat, so an offline Edge makes its cameras offline
+ * rather than showing whatever they last reported.
+ */
+export function cameraLiveStatus(
+  camera: { enabled: boolean; status?: string } | undefined,
+  edgeStatus: string | undefined
+): string | undefined {
+  if (!camera) return undefined;
+  if (!camera.enabled) return "disabled";
+  if (String(edgeStatus || "").toLowerCase() !== "online") return "offline";
+  return camera.status;
 }
 
 export function defaultEdgeData() {

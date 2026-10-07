@@ -46,6 +46,19 @@ export function PropertiesPanel({
             />
           </label>
 
+          {node.type === "asset" && node.data.assetType === "custom" && (
+            <label className="input input-sm w-full">
+              <span className="label">Type</span>
+              <input
+                type="text"
+                value={String(node.data.typeName || "")}
+                placeholder="Custom"
+                maxLength={30}
+                onChange={(e) => onUpdateNode({ typeName: e.target.value })}
+              />
+            </label>
+          )}
+
           <fieldset className="fieldset">
             <legend className="fieldset-legend">Project</legend>
             <select

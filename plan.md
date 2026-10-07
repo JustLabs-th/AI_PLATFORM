@@ -5262,3 +5262,103 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
 - **Not verified:** no logged-in browser run against the real backend. The handler's 403/404
   paths are not covered by an automated test (no media-handler test harness exists yet).
 - **Version:** `frontend` 0.1.12→0.1.13, `ai_service` 0.1.13→0.1.14, `platform_version` 0.1.40→0.1.41.
+
+### 2026-10-07 (frontend-v2 — Monitoring: camera assets never turned green) — Completed
+
+- **Report:** "page /monitoring asset camera ไม่ได้รับ status มา มันไม่เขียว".
+- **Cause:** the Edge heartbeat reports camera status from edge-agent `camera.go` —
+  `streaming` / `connected` / `connecting` / `reconnecting` / `stalled` / `no_signal` / `configured`
+  (native ingest status since 2026-09-23). `statusColor` in `lib/monitoringDiagram.ts` only knew
+  `online`/`connected`, so every live camera (`streaming`) rendered neutral. Production DB
+  (read-only, 2026-10-07): 2 cameras `streaming`, 2 `configured`, 3 `connected` last updated
+  2026-09-14 — those three would have shown green from a heartbeat three weeks old.
+- **Fix (frontend only):** `streaming` is green; `connecting`/`reconnecting`/`stalled` amber;
+  `no_signal`/`offline`/`disabled` red; `configured` stays neutral. New `cameraLiveStatus`: a disabled
+  camera is "disabled"; a camera whose Edge is not `online` (the registry list already marks an Edge
+  offline after 90 s without heartbeat) is "offline" instead of its stale last report.
+- **Verification:** `lib/monitoringDiagram.test.ts` (4 new; dropping `streaming` from the green set
+  fails one), `npm test` 28/28, `tsc --noEmit`, eslint, `npm run build`.
+- **Not verified:** not deployed yet; not checked in a browser.
+- **Version:** `frontend` 0.1.13→0.1.14, `platform_version` 0.1.41→0.1.42.
+
+### 2026-10-07 (frontend-v2 — Monitoring: placement guides and a nameable Custom node) — Completed
+
+- **Request:** "เพิ่ม guide ให้วาง node ง่ายๆ ด้วย และ เพิ่ม node custom ให้ตั้งชื่อได้".
+- **Alignment guides:** while one node is dragged in Edit mode, its left/center/right and
+  top/middle/bottom snap onto any other node's within 8 flow units, and dashed primary-color guide
+  lines show the match (`lib/monitoringHelperLines.ts` pure `snapToGuides`;
+  `useMonitoringDiagram.onNodesChange` applies it; `components/monitoring/HelperLinesOverlay.tsx`
+  draws through the viewport transform). Toggle "Alignment guides" (on) and "Snap to grid" (off,
+  14 px) in the palette. Parented nodes are skipped (their positions are relative).
+- **How-to:** five short steps in the palette (add/drag, guides, connect handles, map, delete/save).
+- **Custom node:** new `custom` asset type (Box icon). The palette's "Custom node" form takes a name
+  and an optional type (e.g. "PLC"); the type replaces "CUSTOM" as the node subtitle and is editable
+  in Properties next to the display name. Saved with the layout like every other node.
+- **Verification:** `lib/monitoringHelperLines.test.ts` (5 new), `npm test` 33/33, `tsc --noEmit`,
+  eslint, `npm run build`. Not checked in a browser (the page is admin-only and no login is
+  available in this session); not deployed.
+- **Version:** `frontend` 0.1.14→0.1.15, `platform_version` 0.1.42→0.1.43. Image
+  `ai-frontend-v2:1.0.16-monitoring-guides` also contains the camera-status fix above.
+
+### 2026-10-07 (frontend-v2 — Monitoring: Select tool and group move) — Completed
+
+- **Request:** "เพิ่ม tool select ให้หน่อยตอนนี้มีแต่ move เราจะย้ายตำแหน่งแบบ group ไม่ได้".
+- **Delivered:** a Select / Pan toolbar at the top of the canvas in Edit mode (keys V / H, ignored
+  while typing in a field). Select (default): dragging on empty canvas draws a selection box
+  (`selectionOnDrag`, nodes must be fully inside — so a large Project Zone is not grabbed by
+  accident), Ctrl+click adds nodes, and dragging any selected node moves the whole group; the view
+  pans with middle/right drag (React Flow suppresses the context menu for that). Pan: left drag pans,
+  as before. A "N selected" badge shows multi-selections; the Properties panel only opens for a single
+  item. Alignment guides stay single-node only. Monitor mode is unchanged.
+- **Verification:** `npm test` 33/33, `tsc --noEmit`, eslint, `npm run build`. Browser run (Playwright
+  + Chromium against `next dev` with a mocked API and a seeded admin session and diagram): box-select
+  over two of three nodes → "2 selected", Properties hidden; dragging one moved both by the same
+  (140, 84) px while the third stayed at (0, 0); Pan tool drag shifted all nodes equally (-100, -50)
+  and selected nothing; V/H switch the tool; a typed "h" in a text field went into the field; a Custom
+  node "PLC Line 3" / type "PLC" rendered with its subtitle. No page errors.
+- **Not verified:** against the real backend/production data; not deployed.
+- **Version:** `frontend` 0.1.15→0.1.16, `platform_version` 0.1.43→0.1.44. Image
+  `ai-frontend-v2:1.0.17-monitoring-select` (includes the camera-status and guides work above);
+  superseded before deploy by `1.0.18-edge-resources` below.
+
+### 2026-10-07 (frontend-v2 — Monitoring: Edge CPU/GPU/RAM on the node) — Completed
+
+- **Request:** "เอาข้อมูล CPU GPU RAM AND OTHER มาแสดงที่ node edge ด้วยสิ หรือของ server ด้วยก็ดี".
+- **Delivered:** a mapped, online Edge node now shows CPU, GPU (when reported), RAM used/total, disk
+  usage as bars (green <75 %, amber 75–89 %, red ≥90 %), temperature (amber ≥80 °C, red ≥90 °C) and
+  uptime. Source: the heartbeat `resources` block edge-agent `edge_health.go` already sends every
+  30 s, already returned by `GET /admin/edges` as `last_heartbeat_meta` (base64 JSON) — no backend
+  change. New pure `lib/edgeResources.ts` (+ test), `components/monitoring/nodes/EdgeResourceStats.tsx`.
+  An offline Edge shows no numbers (they would be stale); an Edge reporting all zeros shows none.
+  Values refresh when the fleet list reloads (page load), not live.
+- **GPU gap (edge-agent, not done):** production heartbeats (read-only DB check 2026-10-07) carry no
+  `gpu_percent`: edge-agent only reads `/sys/devices/gpu.0/load` and drops the field when 0
+  (`omitempty`). Jetson Orin/JetPack 6 exposes the load elsewhere (e.g. under
+  `/sys/devices/platform/`). Needs an edge-agent change verified on a Jetson.
+- **Server nodes:** not done — no data source exists; diagram "Server" nodes are drawings, and no
+  agent reports host stats for the platform servers.
+- **Verification:** `lib/edgeResources.test.ts` (5 new, fixture copied from a production heartbeat),
+  `npm test` 38/38, `tsc --noEmit`, eslint, `npm run build`. Browser (Playwright, `next dev`, mocked
+  `/admin/edges` with base64 meta): online Edge shows "CPU 51% · GPU 82% · RAM 2.4/15.3 GB · Disk
+  21% · Temp 80°C · Up 8d 10h"; all-zero Edge and offline Edge show only status; light and dark theme
+  screenshots checked; no page errors.
+- **Deployed 2026-10-07:** `ai-frontend-v2:1.0.18-edge-resources` on 192.168.100.6 (carries the
+  camera-status, guides/Custom node and Select tool entries above too). Checked: container healthy,
+  compose tag updated, gateway `/` 200, new code present in the served chunks. Rollback:
+  `docker-compose.yml.bak-1.0.14`.
+- **Not verified:** a logged-in browser run against production data.
+- **Version:** `frontend` 0.1.16→0.1.17, `platform_version` 0.1.44→0.1.45. Image
+  `ai-frontend-v2:1.0.18-edge-resources` (includes camera status, guides, Select tool).
+
+### 2026-10-07 (host resource metrics: Edge GPU, live refresh, Server nodes) — Planned
+
+- **Plan:** `docs/plans/host-resource-metrics.md`. Status: Planned. Nothing implemented beyond the
+  Edge resource display above.
+- **Phase A (edge-agent):** read the Jetson GPU load from the JetPack 6 path, and use `nvidia-smi` on
+  x86. Report 0 as 0 (`*float64`). Checked read-only on `edge-8gb-tl5` (L4T R36.4.4): the load is at
+  `/sys/devices/platform/gpu.0/load` (976 = 97.6 % at check time). The agent reads
+  `/sys/devices/gpu.0/load`, which does not exist there.
+- **Phase B (frontend):** refresh `/admin/edges` every 30 s in Monitor mode.
+- **Phase C (Server nodes):** needs the user's decision. The recommendation is node-exporter on
+  each VM plus an admin-only ai-service proxy with a server-side allowlist. There are three open
+  questions in the plan.

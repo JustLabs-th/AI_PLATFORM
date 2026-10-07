@@ -1,4 +1,5 @@
 import {
+  Box,
   Camera,
   Cpu,
   MonitorSmartphone,
@@ -20,6 +21,7 @@ const ICONS: Record<AssetType, typeof Server> = {
   gateway: Router,
   edge: Cpu,
   camera: Camera,
+  custom: Box,
 };
 
 export function assetIcon(type: AssetType, size = 16) {
