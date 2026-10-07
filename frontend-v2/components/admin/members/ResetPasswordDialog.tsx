@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { Dialog } from "@/components/ui/Dialog";
 import type { AiUser } from "@/lib/aiAuth";
+import { MIN_PASSWORD_LENGTH, isPasswordLongEnough } from "@/lib/usersApi";
 
 interface ResetPasswordDialogProps {
   user: AiUser | null;
@@ -30,7 +31,7 @@ export function ResetPasswordDialog({ user, open, onClose, onReset }: ResetPassw
   }, [open]);
 
   const submit = async () => {
-    if (!user || password.length < 6) return;
+    if (!user || !isPasswordLongEnough(password)) return;
     setSaving(true);
     setError(null);
     try {
@@ -62,7 +63,7 @@ export function ResetPasswordDialog({ user, open, onClose, onReset }: ResetPassw
             <button
               type="button"
               onClick={() => void submit()}
-              disabled={password.length < 6 || saving}
+              disabled={!isPasswordLongEnough(password) || saving}
               className="btn btn-primary btn-sm"
             >
               {saving && <span className="loading loading-spinner loading-xs" />}
@@ -95,7 +96,7 @@ export function ResetPasswordDialog({ user, open, onClose, onReset }: ResetPassw
               {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
             </button>
           </label>
-          <p className="-mt-2 text-xs text-base-content/50">At least 6 characters.</p>
+          <p className="-mt-2 text-xs text-base-content/50">At least {MIN_PASSWORD_LENGTH} characters.</p>
           {error && <p className="text-sm text-error">{error}</p>}
         </div>
       )}

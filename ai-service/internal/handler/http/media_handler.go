@@ -92,6 +92,16 @@ type ListImagesOutput struct {
 	}
 }
 
+type DatasetIDInput struct {
+	DatasetID string `path:"dataset_id"`
+}
+
+type DatasetLabelStatsOutput struct {
+	Body struct {
+		Data *domain.DatasetLabelStats `json:"data"`
+	}
+}
+
 type ImagePathInput struct {
 	ImageID string `path:"image_id"`
 }
@@ -238,6 +248,16 @@ func NewMediaHandler(
 		Description: `Lists images within one dataset with pagination (` + "`?limit=&offset=`" + `, default limit 50, max 100). Returns metadata only (filename, dimensions, annotation count) — not the image bytes themselves; fetch those separately via the raw ` + "`GET /v1/images/{imageId}/data`" + ` route once you have an image's ID from this list.`,
 		Middlewares: huma.Middlewares{requireAuth},
 	}, h.listImages)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "get-dataset-label-stats",
+		Method:      http.MethodGet,
+		Path:        "/v1/datasets/{dataset_id}/label-stats",
+		Summary:     "Count annotations per label in a dataset",
+		Tags:        []string{"Images"},
+		Description: `Labeling progress for one dataset: total images, images with at least one annotation, total annotations (objects), and per label the number of annotations and of distinct images carrying it, most-used first. Annotations without a label are reported with ` + "`label_id: null`" + `. Requires read access to the dataset's project.`,
+		Middlewares: huma.Middlewares{requireAuth},
+	}, h.datasetLabelStats)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "get-image",
@@ -469,6 +489,27 @@ func (h *MediaHandler) listImages(ctx context.Context, input *ListImagesInput) (
 	out := &ListImagesOutput{}
 	out.Body.Data = images
 	out.Body.Total = total
+	return out, nil
+}
+
+func (h *MediaHandler) datasetLabelStats(ctx context.Context, input *DatasetIDInput) (*DatasetLabelStatsOutput, error) {
+	_, caller, err := h.callerFromCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dataset, err := h.mediaUC.GetDataset(ctx, input.DatasetID)
+	if err != nil {
+		return nil, huma.Error404NotFound("dataset not found")
+	}
+	if err := h.projectUC.Authorize(ctx, dataset.ProjectID, caller, domain.ProjectActionRead); err != nil {
+		return nil, huma.Error403Forbidden("access denied")
+	}
+	stats, err := h.mediaUC.DatasetLabelStats(ctx, input.DatasetID)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("failed to count annotations")
+	}
+	out := &DatasetLabelStatsOutput{}
+	out.Body.Data = stats
 	return out, nil
 }
 

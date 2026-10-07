@@ -2,8 +2,19 @@
 
 import { aiFetch } from "@/lib/aiAuth";
 
-export type WidgetType = "kpi" | "line" | "bar" | "pie" | "table" | "latest_evidence";
+export type WidgetType = "kpi" | "line" | "bar" | "pie" | "table" | "latest_evidence" | "live";
 export type Measure = "count" | "sum" | "avg" | "min" | "max" | "distinct_count";
+
+export type EvidenceKind = "snapshot" | "object_crop" | "video";
+
+/** Built-in table columns; anything else is an Event payload path ("payload.text"). */
+export const TABLE_BUILTIN_COLUMNS = { edge: "Edge", camera_key: "Camera" } as const;
+export const DEFAULT_TABLE_COLUMNS = ["edge", "camera_key"];
+export const DEFAULT_TABLE_ROWS = 10;
+
+export function tableColumnLabel(column: string): string {
+  return TABLE_BUILTIN_COLUMNS[column as keyof typeof TABLE_BUILTIN_COLUMNS] ?? column.replace(/^payload\./, "");
+}
 
 export interface WidgetFilter {
   field: string;
@@ -22,13 +33,30 @@ export interface DashboardWidget {
   dimension?: string;
   time_bucket?: "hour" | "day" | "week" | "month";
   filters?: WidgetFilter[];
+  /** table: columns after Time, in order (built-in keys or payload paths). */
+  columns?: string[];
+  /** table: evidence shown per row. */
+  evidence?: EvidenceKind[];
+  /** table: how many recent Events to list. */
+  rows?: number;
+  /** live: the camera to play, and whether to draw AI boxes. Plays only on the Edge display. */
+  camera_key?: string;
+  live_mode?: "raw" | "ai";
   width: 3 | 4 | 6 | 8 | 12;
+}
+
+/** "Show on Edge": the Edge renders this dashboard from its own last 3 h of Events. */
+export interface EdgeDisplaySettings {
+  enabled: boolean;
+  /** empty = every Edge of the project */
+  edge_ids?: string[];
 }
 
 export interface DashboardDefinition {
   schema_version: 1;
   global_filters: { time_range: string };
   widgets: DashboardWidget[];
+  edge_display?: EdgeDisplaySettings;
 }
 
 export interface ProjectDashboard {

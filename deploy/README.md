@@ -7,13 +7,15 @@
 3. Edge Agent ARM64 artifact build (manual device deployment)
 4. Frontend
 
-Frontend's Docker build previously hung indefinitely inside `npm ci` — `package-lock.json` had a
-mix of `registry.npmjs.org` and `registry.npmmirror.com` "resolved" URLs, and the build network can
-reach `npmmirror.com` but not `npmjs.org` (2026-07-30: confirmed live, `npmjs.org` times out from
-inside the build). Fixed by regenerating the lockfile fully against `npmmirror.com` and adding
-`frontend/.npmrc` (now copied into the Docker build) so this stays consistent going forward — a full
-multi-stage build now completes in under two minutes. `-Component frontend` (and `-Component all`)
-are safe to use for production releases again.
+The frontend is `frontend-v2/` (the MUI `frontend/` was retired and deleted on 2026-09-30).
+`-Component frontend` builds `frontend-v2` as `ai-frontend-v2:<version>`, uploads
+`deploy/frontend-v2/docker-compose.yml` to `Frontend.RemoteDir` (`/home/jmadmin/ai-frontend-v2-cd`),
+and restarts the `frontend-v2` service on host port 3002, the gateway's `upstream frontend`.
+
+The build network can reach `registry.npmmirror.com` but not `registry.npmjs.org`, so every
+"resolved" URL in `frontend-v2/package-lock.json` must stay on `npmmirror.com`. While the registry
+push returns 503, ship the image with `docker save <image> | ssh jmadmin@192.168.100.6 docker load`,
+then run the compose step by hand with `FRONTEND_IMAGE=<image>`.
 
 It is a dry-run by default. Remote mutation and registry push require `-Execute`.
 

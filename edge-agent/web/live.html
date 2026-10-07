@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Edge Live</title>
+<style>
+  :root { --bg:#0b1020; --panel:#141a2e; --line:#26304d; --text:#e6e9f2; --muted:#8a93ad;
+          --primary:#7692ff; --box:#67e8f9; --zone:#8b5cf6; --ok:#34d399; --err:#f87171; }
+  * { box-sizing:border-box; }
+  /* Author display rules (e.g. .empty's grid) would otherwise override the
+     hidden attribute and leave the placeholder above the video. */
+  [hidden] { display:none !important; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 14px; background:var(--panel); border-bottom:1px solid var(--line); }
+  header h1 { font-size:15px; margin:0 12px 0 0; }
+  header a { color:var(--muted); font-size:12px; margin-left:auto; }
+  select, button { background:#0f1528; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 10px; font:inherit; }
+  button { cursor:pointer; }
+  button.primary { background:var(--primary); border-color:var(--primary); color:#081033; font-weight:600; }
+  button.stop { border-color:var(--err); color:var(--err); }
+  button:disabled { opacity:.5; cursor:default; }
+  .seg { display:inline-flex; }
+  .seg button { border-radius:0; }
+  .seg button:first-child { border-radius:6px 0 0 6px; }
+  .seg button:last-child { border-radius:0 6px 6px 0; }
+  .seg button.on { background:var(--line); }
+  .badge { font-size:12px; padding:2px 8px; border-radius:999px; background:var(--line); color:var(--muted); }
+  .badge.live { background:rgba(52,211,153,.15); color:var(--ok); }
+  .badge.error { background:rgba(248,113,113,.15); color:var(--err); }
+  main { padding:12px; }
+  .stage { position:relative; margin:0 auto; background:#000; border-radius:8px; overflow:hidden; max-height:calc(100vh - 110px); }
+  .stage video { display:block; width:100%; height:100%; object-fit:fill; }
+  .stage svg { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+  .empty { display:grid; place-items:center; height:60vh; color:var(--muted); border:1px dashed var(--line); border-radius:8px; }
+  .msg { margin:8px 0; font-size:13px; color:var(--muted); }
+  .msg.err { color:var(--err); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Edge Live</h1>
+  <select id="camera" aria-label="Camera"></select>
+  <div class="seg" role="group" aria-label="Mode">
+    <button id="modeRaw" class="on">Raw</button>
+    <button id="modeAi">AI overlay</button>
+  </div>
+  <select id="deployment" aria-label="Deployment" hidden></select>
+  <button id="start" class="primary">Start</button>
+  <button id="stop" class="stop" hidden>Stop</button>
+  <span id="state" class="badge">idle</span>
+  <span id="objects" class="badge" hidden></span>
+  <a href="/display">Display</a>
+  <a href="/" style="margin-left:12px">Agent settings</a>
+</header>
+<main>
+  <p id="msg" class="msg"></p>
+  <div id="empty" class="empty">Select a camera and press Start.</div>
+  <div id="stage" class="stage" hidden>
+    <video id="video" autoplay muted playsinline></video>
+    <svg id="overlay"></svg>
+  </div>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const SVG = "http://www.w3.org/2000/svg";
+let cameras = [], mode = "raw", source = null, peer = null, sessionId = "";
+
+function setState(text, kind) {
+  $("state").textContent = text;
+  $("state").className = "badge" + (kind ? " " + kind : "");
+}
+function setMsg(text, isError) {
+  $("msg").textContent = text || "";
+  $("msg").className = "msg" + (isError ? " err" : "");
+}
+
+async function loadCameras() {
+  try {
+    const res = await fetch("/api/live/cameras", { cache: "no-store" });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || res.statusText);
+    cameras = body.cameras || [];
+    const sel = $("camera"), keep = sel.value;
+    sel.innerHTML = "";
+    for (const c of cameras) {
+      const o = document.createElement("option");
+      o.value = c.key;
+      o.textContent = c.key + (c.state ? " · " + c.state : "") + (c.fps ? " · " + c.fps.toFixed(0) + " fps" : "");
+      sel.appendChild(o);
+    }
+    if (keep && cameras.some((c) => c.key === keep)) sel.value = keep;
+    if (!cameras.length) setMsg("No cameras are configured on this Edge.", true);
+    refreshDeployments();
+  } catch (e) {
+    setMsg("Could not load cameras: " + e.message, true);
+  }
+}
+
+function refreshDeployments() {
+  const cam = cameras.find((c) => c.key === $("camera").value);
+  const sel = $("deployment");
+  sel.innerHTML = "";
+  for (const id of (cam && cam.deployments) || []) {
+    const o = document.createElement("option");
+    o.value = id;
+    o.textContent = "Deployment " + id.slice(0, 8);
+    sel.appendChild(o);
+  }
+  sel.hidden = mode !== "ai" || sel.options.length < 2;
+  const noBranch = mode === "ai" && sel.options.length === 0;
+  $("start").disabled = !cam || noBranch || !!source;
+  if (noBranch && !source) setMsg("No Workflow is running on this camera, so there is no AI overlay. Use Raw.");
+  else if (!source) setMsg("");
+}
+
+function setMode(next) {
+  if (source) return;
+  mode = next;
+  $("modeRaw").classList.toggle("on", mode === "raw");
+  $("modeAi").classList.toggle("on", mode === "ai");
+  refreshDeployments();
+}
+
+function post(kind, body) {
+  return fetch("/api/live/sessions/" + encodeURIComponent(sessionId) + "/signals", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(Object.assign({ kind }, body)),
+  }).then((res) => { if (!res.ok) throw new Error("signal " + kind + " failed: " + res.status); });
+}
+
+function start() {
+  const camera = $("camera").value;
+  if (!camera || source) return;
+  const params = new URLSearchParams({ camera, mode });
+  if (mode === "ai") params.set("deployment", $("deployment").value);
+  setMsg("");
+  setState("connecting");
+  $("start").hidden = true; $("stop").hidden = false;
+  $("camera").disabled = true;
+
+  peer = new RTCPeerConnection({ bundlePolicy: "max-bundle" });
+  const pending = [];
+  let answered = false;
+  peer.ontrack = (e) => {
+    $("video").srcObject = e.streams[0] || new MediaStream([e.track]);
+    $("empty").hidden = true; $("stage").hidden = false;
+  };
+  peer.onicecandidate = (e) => {
+    if (!sessionId) return;
+    post("ice", { candidate: e.candidate ? e.candidate.candidate : "", mline: e.candidate ? e.candidate.sdpMLineIndex || 0 : 0 })
+      .catch(() => {});
+  };
+  peer.onconnectionstatechange = () => {
+    const s = peer && peer.connectionState;
+    if (s === "connected") setState("live", "live");
+    else if (s === "disconnected") setState("reconnecting");
+    else if (s === "failed") { stop("The browser could not reach the Edge's media port (ICE failed)."); }
+  };
+
+  source = new EventSource("/api/live/stream?" + params);
+  source.addEventListener("session", (e) => { sessionId = JSON.parse(e.data).id; });
+  source.addEventListener("offer", async (e) => {
+    if (answered) return; // one offer per session; never renegotiate
+    answered = true;
+    try {
+      await peer.setRemoteDescription({ type: "offer", sdp: JSON.parse(e.data).sdp });
+      for (const c of pending.splice(0)) await peer.addIceCandidate(c).catch(() => {});
+      const answer = await peer.createAnswer();
+      await peer.setLocalDescription(answer);
+      await post("answer", { sdp: answer.sdp });
+    } catch (err) {
+      stop("Negotiation failed: " + err.message);
+    }
+  });
+  source.addEventListener("ice", (e) => {
+    const d = JSON.parse(e.data);
+    const c = d.candidate ? { candidate: d.candidate, sdpMLineIndex: d.mline || 0 } : null;
+    if (peer.remoteDescription) peer.addIceCandidate(c).catch(() => {});
+    else pending.push(c);
+  });
+  source.addEventListener("overlay", (e) => drawOverlay(JSON.parse(e.data)));
+  source.addEventListener("state", (e) => {
+    const d = JSON.parse(e.data);
+    if (d.state === "failed" || d.state === "closed") stop(d.reason || "Live view ended on the Edge.");
+  });
+  source.addEventListener("failure", (e) => stop(JSON.parse(e.data).error || "Live view failed."));
+  // EventSource would silently reconnect and start a new session; a dropped
+  // stream ends this view instead.
+  source.onerror = () => {
+    if (source) stop(sessionId ? "Lost the connection to the Edge." : "Could not start the live view.");
+  };
+}
+
+function stop(error) {
+  if (source) { source.close(); source = null; }
+  if (peer) { peer.close(); peer = null; }
+  sessionId = "";
+  $("video").srcObject = null;
+  $("overlay").innerHTML = "";
+  $("stage").hidden = true; $("empty").hidden = false;
+  $("start").hidden = false; $("stop").hidden = true;
+  $("camera").disabled = false;
+  $("objects").hidden = true;
+  setState(error ? "error" : "idle", error ? "error" : "");
+  setMsg(error || "", !!error);
+  refreshDeployments();
+}
+
+function el(name, attrs, text) {
+  const n = document.createElementNS(SVG, name);
+  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+
+// Corner-bracket boxes in video pixel space, the same style as the frontend.
+function drawOverlay(meta) {
+  if (mode !== "ai") return;
+  const v = $("video"), W = v.videoWidth || 1280, H = v.videoHeight || 720, u = W / 1000, fs = 16 * u;
+  const svg = $("overlay");
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+  svg.innerHTML = "";
+  for (const z of meta.zones || []) {
+    svg.appendChild(el("polygon", { points: (z.polygon || []).map((p) => p.x * W + "," + p.y * H).join(" "),
+      fill: "var(--zone)", "fill-opacity": .08, stroke: "var(--zone)", "stroke-width": 1.5 * u }));
+  }
+  const objects = meta.objects || [];
+  for (const o of objects) {
+    const [nx, ny, nw, nh] = o.bbox || [0, 0, 0, 0];
+    const x = nx * W, y = ny * H, w = nw * W, h = nh * H;
+    const c = Math.min(Math.max(Math.min(w, h) * .22, 4 * u), 30 * u);
+    svg.appendChild(el("rect", { x, y, width: w, height: h, fill: "var(--box)", "fill-opacity": .06,
+      stroke: "var(--box)", "stroke-opacity": .55, "stroke-width": 1.2 * u }));
+    svg.appendChild(el("path", { fill: "none", stroke: "var(--box)", "stroke-width": 3 * u, "stroke-linecap": "square",
+      d: `M${x},${y + c}V${y}H${x + c}M${x + w - c},${y}H${x + w}V${y + c}M${x + w},${y + h - c}V${y + h}H${x + w - c}M${x + c},${y + h}H${x}V${y + h - c}` }));
+    const wide = w > fs * 6;
+    const label = wide ? `${o.class_name}${o.track_id >= 0 ? " " + o.track_id : ""} · ${Math.round((o.confidence || 0) * 100)}%` : o.class_name;
+    const size = wide ? fs : Math.min(fs, Math.max(w * 1.1, fs * .7));
+    const above = y - size * .45;
+    svg.appendChild(el("text", { x: wide ? x + w : x + w / 2, y: above - size < 0 ? y + h + size * 1.1 : above,
+      "text-anchor": wide ? "end" : "middle", "font-size": size, "font-weight": 600, fill: "#fff",
+      stroke: "rgba(0,0,0,.65)", "stroke-width": 3 * u, "paint-order": "stroke" }, label));
+  }
+  $("objects").hidden = false;
+  $("objects").textContent = objects.length + " objects";
+}
+
+$("video").addEventListener("loadedmetadata", () => {
+  const v = $("video");
+  $("stage").style.aspectRatio = v.videoWidth + " / " + v.videoHeight;
+  $("stage").style.maxWidth = "calc((100vh - 110px) * " + (v.videoWidth / v.videoHeight) + ")";
+});
+$("camera").addEventListener("change", refreshDeployments);
+$("modeRaw").addEventListener("click", () => setMode("raw"));
+$("modeAi").addEventListener("click", () => setMode("ai"));
+$("start").addEventListener("click", start);
+$("stop").addEventListener("click", () => stop());
+window.addEventListener("pagehide", () => stop());
+loadCameras();
+setInterval(() => { if (!source) loadCameras(); }, 10000);
+</script>
+</body>
+</html>

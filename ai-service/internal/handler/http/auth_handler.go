@@ -5,6 +5,7 @@ import (
 	authuc "ai-service/internal/usecase/auth"
 	"ai-service/pkg/middleware"
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -281,8 +282,8 @@ func (h *AuthHandler) listUsers(ctx context.Context, input *struct {
 
 type CreateUserInput struct {
 	Body struct {
-		EmployeeID string `json:"employee_id"`
-		Name       string `json:"name"`
+		EmployeeID string `json:"employee_id" minLength:"1"`
+		Name       string `json:"name" minLength:"1"`
 		Password   string `json:"password" minLength:"12"`
 		IsAdmin    bool   `json:"is_system_admin"`
 	}
@@ -290,7 +291,12 @@ type CreateUserInput struct {
 
 func (h *AuthHandler) createUser(ctx context.Context, input *CreateUserInput) (*UserOutput, error) {
 	user, err := h.uc.CreateUser(ctx, input.Body.EmployeeID, input.Body.Name, input.Body.Password, input.Body.IsAdmin)
-	if err != nil {
+	switch {
+	case errors.Is(err, authuc.ErrPasswordTooShort):
+		return nil, huma.Error422UnprocessableEntity(err.Error())
+	case errors.Is(err, authuc.ErrEmployeeIDTaken):
+		return nil, huma.Error409Conflict(err.Error())
+	case err != nil:
 		return nil, huma.Error500InternalServerError("failed to create user")
 	}
 	return &UserOutput{Body: user}, nil
@@ -321,6 +327,9 @@ type ResetPasswordInput struct {
 
 func (h *AuthHandler) resetPassword(ctx context.Context, input *ResetPasswordInput) (*struct{}, error) {
 	if err := h.uc.ResetPassword(ctx, input.ID, input.Body.Password); err != nil {
+		if errors.Is(err, authuc.ErrPasswordTooShort) {
+			return nil, huma.Error422UnprocessableEntity(err.Error())
+		}
 		return nil, huma.Error404NotFound("user not found")
 	}
 	return nil, nil

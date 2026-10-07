@@ -40,3 +40,31 @@ type EventAnalyticsPoint struct {
 	Key   string  `db:"key" json:"key"`
 	Value float64 `db:"value" json:"value"`
 }
+
+// DashboardEdgeDisplay is the optional "show on Edge" part of a dashboard
+// definition (definition.edge_display). EdgeIDs empty means every Edge of
+// the project.
+type DashboardEdgeDisplay struct {
+	Enabled bool     `json:"enabled"`
+	EdgeIDs []string `json:"edge_ids,omitempty"`
+}
+
+// ShownOnEdge reports whether a dashboard definition asks to be rendered on
+// the given Edge.
+func ShownOnEdge(definition json.RawMessage, edgeID string) bool {
+	var def struct {
+		EdgeDisplay *DashboardEdgeDisplay `json:"edge_display"`
+	}
+	if json.Unmarshal(definition, &def) != nil || def.EdgeDisplay == nil || !def.EdgeDisplay.Enabled {
+		return false
+	}
+	if len(def.EdgeDisplay.EdgeIDs) == 0 {
+		return true
+	}
+	for _, id := range def.EdgeDisplay.EdgeIDs {
+		if id == edgeID {
+			return true
+		}
+	}
+	return false
+}

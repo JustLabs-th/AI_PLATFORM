@@ -180,6 +180,8 @@ type MediaRepository interface {
 	ListImages(ctx context.Context, datasetID string, limit, offset int) ([]domain.ImageWithCount, int, error)
 	DeleteImage(ctx context.Context, id string) error
 	CountImagesByDataset(ctx context.Context, datasetIDs []string) (map[string]int, error)
+	// DatasetLabelStats counts a dataset's images, labeled images, and annotations per label.
+	DatasetLabelStats(ctx context.Context, datasetID string) (*domain.DatasetLabelStats, error)
 
 	CreateAnnotation(ctx context.Context, a *domain.Annotation) error
 	ListAnnotations(ctx context.Context, imageID string) ([]domain.Annotation, error)
@@ -263,6 +265,9 @@ type WorkflowRepository interface {
 	// ── Deployments ────────────────────────────────────────────────────────────
 	CreateDeployment(ctx context.Context, d *domain.WorkflowDeployment) error
 	GetDeployment(ctx context.Context, id string) (*domain.WorkflowDeployment, error)
+	// GetDeploymentSecretBindings returns the deployment identity plus its
+	// sealed secret_bindings — the only read that selects that column.
+	GetDeploymentSecretBindings(ctx context.Context, id string) (*domain.WorkflowDeployment, error)
 	ListDeployments(ctx context.Context, projectID string) ([]domain.WorkflowDeployment, error)
 	// ListDeploymentsByEdge returns every non-removed deployment desired for
 	// edgeID — includes stopped/remove_pending so the Edge can discover it

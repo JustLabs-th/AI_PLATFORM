@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"net/url"
+	"path"
 	"strings"
 	"time"
 )
@@ -19,6 +21,10 @@ import (
 // device's controls to the LAN.
 func requireWebAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isPublicMonitorPath(r.URL) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		cfg := gConfig.Load()
 		if cfg.WebPassword == "" {
 			writeError(w, "web UI is locked: WEB_PASSWORD is not set", http.StatusServiceUnavailable)
@@ -37,6 +43,24 @@ func requireWebAuth(next http.Handler) http.Handler {
 	})
 }
 
+// isPublicMonitorPath lists the operator monitor, which needs no login (user
+// decision 2026-09-29): the live view and the Edge display, with their own
+// APIs only. They expose video, camera/deployment keys and this Edge's recent
+// Events (payloads only where the Workflow retains them), never credentials
+// or configuration, and cannot change anything on the device. Every other
+// route stays behind auth.
+func isPublicMonitorPath(u *url.URL) bool {
+	// Only plain, already-clean paths qualify: "/api/live/%2e%2e/config" or
+	// "/api/live/../config" would otherwise pass the prefix check and then be
+	// routed by the mux to a protected handler (it matched GET / in a test).
+	p := u.Path
+	if u.RawPath != "" || path.Clean(p) != p {
+		return false
+	}
+	return p == "/live" || p == "/display" ||
+		strings.HasPrefix(p, "/api/live/") || strings.HasPrefix(p, "/api/display/")
+}
+
 func StartWebServer(port string) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", handleUI)
@@ -46,6 +70,8 @@ func StartWebServer(port string) {
 	mux.HandleFunc("POST /api/config", handleSaveConfig)
 	mux.HandleFunc("POST /api/token", handleSaveToken)
 	mux.HandleFunc("POST /api/register", handleRegister)
+	registerLocalLiveRoutes(mux)
+	registerLocalDisplayRoutes(mux)
 
 	addr := ":" + port
 	if gConfig.Load().WebPassword == "" {
@@ -317,6 +343,8 @@ input:focus,select:focus{border-color:#1A1A1A}
   <h1>&#x25CF; Edge Agent</h1>
   <span id="hdrBadge" class="badge unknown">Connecting&#x2026;</span>
   <span style="flex:1"></span>
+  <a href="/display" style="color:#fff;font-size:13px;margin-right:12px">&#x25A6; Display</a>
+  <a href="/live" style="color:#fff;font-size:13px;margin-right:12px">&#x25B6; Live view</a>
   <span style="font-size:11px;color:#aaa" id="hdrEdgeKey"></span>
 </header>
 

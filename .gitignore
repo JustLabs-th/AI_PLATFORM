@@ -71,5 +71,3 @@ SESSION_CHECKPOINT_*.md
 *_CHECKPOINT_*.md
 CHECKPOINT_*.md
 artifacts/
-frontend/frontend-dev.stdout.log
-frontend/frontend-dev.stderr.log

@@ -95,14 +95,25 @@ func validateDashboardDefinition(raw json.RawMessage) error {
 		return errors.New("definition must be valid JSON up to 256 KiB")
 	}
 	var def struct {
-		SchemaVersion int               `json:"schema_version"`
-		Widgets       []json.RawMessage `json:"widgets"`
+		SchemaVersion int                          `json:"schema_version"`
+		Widgets       []json.RawMessage            `json:"widgets"`
+		EdgeDisplay   *domain.DashboardEdgeDisplay `json:"edge_display"`
 	}
 	if json.Unmarshal(raw, &def) != nil || def.SchemaVersion != 1 {
 		return errors.New("unsupported dashboard schema version")
 	}
 	if len(def.Widgets) > 50 {
 		return errors.New("a dashboard supports at most 50 widgets")
+	}
+	if def.EdgeDisplay != nil {
+		if len(def.EdgeDisplay.EdgeIDs) > 50 {
+			return errors.New("edge_display supports at most 50 Edges")
+		}
+		for _, id := range def.EdgeDisplay.EdgeIDs {
+			if strings.TrimSpace(id) == "" || len(id) > 64 {
+				return errors.New("edge_display.edge_ids must be Edge IDs")
+			}
+		}
 	}
 	return nil
 }

@@ -1,6 +1,6 @@
 # TIANYAN Industrial Vision & Edge AI Platform — Plan & Status
 
-**Last updated:** 2026-09-25 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
+**Last updated:** 2026-10-07 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
 > **How to use this file**
 > - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
@@ -22,17 +22,17 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 | 1 | Identity & Authorization | 🟡 | JWT + refresh, admin guards, project membership. Left: owner/editor/viewer roles, authz tests, audit events. |
 | 2 | Dataset & Labeling | 🟡 | Labeling loop, AI-assist, job-linked annotations. Left: dataset snapshots, review states, quality reports. |
 | 3 | Model Training & Testing | 🟡 | Train/test/metrics/versions live. Left: reproducibility metadata, version compare, promotion/rollback. |
-| 4 | Workflow Builder | 🟡 | Editor, blocks, publish, optimistic lock. **2026-09-24: logic generation now reads the real Node Setup (model classes, tracking, zones, tools) and every result passes a contract check + sandboxed dry-run — deployed; live generation on the real Workflow not yet checked.** Left: hook extraction, migrations, undo/redo, autosave. |
+| 4 | Workflow Builder | 🟡 | Editor, blocks, publish, optimistic lock. **2026-09-24: logic generation now reads the real Node Setup (model classes, tracking, zones, tools) and every result passes a contract check + sandboxed dry-run — deployed; live generation on the real Workflow not yet checked.** **2026-10-07: undo/redo (buttons + Ctrl+Z/Ctrl+Shift+Z) and opt-in autosave in the editor — build/unit-verified, not yet browser-checked.** Left: hook extraction, migrations. |
 | 5 | Workflow Tool Nodes | 🟡 | Registry + typed editors + Python adapters authored. **2026-07-30: fixed a critical bug where no tool node authored through the real UI could ever publish or bind at runtime (`tool_key`/`toolType` shape mismatch) — live-verified for Event; shipped per-node Model version selection (published-with-workflow, no separate deploy-time step); fixed camera bindings crashing every deployment (`config_overrides` shape mismatch); Model tool: dropped the broken "Execution Device" control, added IoU/max-detections tunables, YOLO object tracking with persistent `track_id`, and track-based stability filtering/confidence smoothing; removed the standalone "Zone / ROI" tool node (duplicated Camera's own zone/ROI system, which is the real one).** Left: live-verify remaining tool types, custom-tool admin. |
 | 6 | Python Runtime & Packages | 🟡 | Admin registry, locks, isolated venvs. **2026-07-30: fixed `ResolveRuntime` never resolving any tool's packages for a real UI-authored workflow, and a malformed pip requirement line for range-constraint packages — both live-verified; shipped an internal PEP 503 package index (admin-uploaded wheels) so local-network-only Edges can install without public PyPI; admin can now fetch a package's wheel(s) directly from PyPI by name instead of downloading/uploading by hand.** Left: full air-gapped wheel bundles (distinct from the local-network case just delivered), install task contract, arch artifacts, scanning. |
 | 7 | Edge Deploy & Execution | ✅ | **Completed on the Jetson 16 GB target.** Edge-owned Single-ingest/DeepStream, persisted desired topology, multi-camera/multi-Workflow isolation, multi-model cascades, TensorRT cache, Python metadata logic, evidence, shared WebRTC preview, recovery, rollback, and outbound control plane are live-verified. `pland.md` + `multimodel.md` contain the detailed proof. |
 | 8 | Interactive Sessions | 🟡 | Slice 8.0 contract/auth foundation started. Must reuse the selected Edge's installed runtime, Tool bindings, model cache, and Single-ingest camera pipeline; no second server-side vision runtime. Left: Edge session control, bounded Python runner, output stream/history, cancellation/expiry, frontend Run/Stop. |
 | 9 | Deploy Ops & Observability | 🟡 | Deployment WebSocket transcript, install progress, structured Edge journal relay, heartbeat resources, ingest/camera/branch/per-model metrics, Event/evidence history, and local Edge health are delivered. Left: durable searchable log retention, alerts, fleet capacity/SLO UI, audit timeline. |
-| 10 | Admin, Governance & Security | 🟡 | Admin nav, member mgmt, package registry, guards, and central admin-owned Edge Registry with project assignment and device-access control. Left: secret vault, broader policies, durable Edge audit browser. |
+| 10 | Admin, Governance & Security | 🟡 | Admin nav, member mgmt, package registry, guards, and central admin-owned Edge Registry with project assignment and device-access control. **2026-09-30: per-deployment `${KEY}` secret bindings (sealed at rest, served to the owning Edge only; ADR 008) + HTTP tool OAuth2 client credentials — source verified, not deployed or device-verified.** Left: secret vault, broader policies, durable Edge audit browser. |
 | 11 | Production Hardening | 🟡 | AI Worker `yolo26n.pt` is bundled and deployed as `1.10.17-yolo26n-bundled`; offline load and production heartbeat discovery pass. A real GPU train smoke remains. Left: platform-wide rollback/DR, signing/SBOM, load/soak tests, SLOs and alerts. |
 | 12 | Advanced Capabilities | ⬜ | Backlog; gated behind production baseline. |
 | 13 | Events, Analytics & Dashboards | 🟡 | Contract + ingestion + Edge delivery (live-proven) + schema catalog/field-discovery + Event History screen + retention cleanup done. Left: analytics, dashboards. |
-| 14 | Frontend UI Migration (`frontend-v2`) | 🟡 | Replace MUI/Emotion with Tailwind CSS 4 + daisyUI in a fresh `frontend-v2/` Next.js 16 app; `frontend/` keeps serving production untouched until parity. Scaffold, theme tokens, `lib/aiAuth.ts` port, Login page (+ 3D vision-scan hero), authenticated shell (Navbar + collapsible/responsive Sidebar) done and build-verified. Left: real pages behind the 9 "soon"-badged nav items, backend-connected auth test, route guard, component/pattern library. |
+| 14 | Frontend UI Migration (`frontend-v2`) | 🟡 | **2026-09-30: `frontend-v2` is the only frontend — the MUI `frontend/` was deleted (production cut over 2026-09-17); CI/deploy/guides retargeted. The v1 container on :3001 is still running pending a decision.** Replace MUI/Emotion with Tailwind CSS 4 + daisyUI in a fresh `frontend-v2/` Next.js 16 app; `frontend/` keeps serving production untouched until parity. Scaffold, theme tokens, `lib/aiAuth.ts` port, Login page (+ 3D vision-scan hero), authenticated shell (Navbar + collapsible/responsive Sidebar) done and build-verified. **2026-10-07: every nav item is built (`lib/navigation.ts` all `built: true`); `DataTable`/`Dialog` shared primitives exist; Model Versions training runs now expand into a per-epoch learning curve.** Left: decide on the v1 :3001 container, CI/CD path for `frontend-v2` (registry 503), live browser click-through of recent features. |
 | 15 | AI Platform MCP Server (`mcp-server/`) | 🟡 | Python/FastMCP server exposing all of `ai-service` (projects, datasets, labels, images/annotations, models, jobs, Workflows, deployments, Edges, Events, dashboards, members, users, package registry, workers) to MCP clients — logs in as a real user account, no new authorization surface. 65 tools across 13 domains shipped, package installs and tool registry verified. Left: provision a real service account, verify a live tool call through an actual MCP client, decide stdio-vs-hosted. |
 
 ---
@@ -4655,3 +4655,610 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
   `ai-service:1.10.18-live-gone`. **Rollout to 100.6/100.5 left to the user.**
 - Version: `platform_version` 0.1.25→0.1.26, `edge_agent` 1.9.25→1.9.26, `ai_service` 0.1.4→0.1.5,
   frontend-v2 0.1.4→0.1.5.
+
+### 2026-09-25 (edge-agent — exact-frame snapshots for GigE cameras; restart no longer stops deployments)
+
+- **Problem:** GigE (MVS) cameras never produced snapshot/object_crop evidence. The JPEG ring was
+  built only for cameras with zones and only when the Agent sent an `evidence_dir`, which it never
+  does for GigE. Frame (`detect`) events never carried a snapshot at all, so OCR-style Workflows
+  without zones had no stills.
+- **Delivered (native):**
+  - The ring is built for a GigE camera feeding an inference branch; zones are not required.
+  - Frames pass through `nvvideoconvert` (compute-hw=GPU, **`disable-passthrough`**) before
+    `nvjpegenc`. With passthrough (same caps in/out) the encoder got the original GPU-uploaded
+    surface and every snapshot was black (0,0). Seen on the first install, fixed and re-verified.
+  - `emit_primary_metadata` attaches `snapshot_path` wherever the camera has a ring.
+  - Snapshots live on tmpfs (`/dev/shm/ai-edge-snapshots/camera-<id>`, override
+    `EDGE_SNAPSHOT_DIR`, bounded by `kSnapshotMaxFiles`), so the per-event JPEGs do not wear the
+    flash. The Agent copies only claimed frames into `evidence/claims` on disk.
+  - RTSP cameras without zones are unchanged.
+- **Delivered (Agent):** `DeploymentSupervisor.exiting` + `reportIntentionalStop`. An Agent that is
+  only exiting no longer posts `stopped`. The status field is both desired and observed, so the post
+  left the deployment stopped after a plain `systemctl restart` (seen 10:40; it had survived earlier
+  restarts only by racing process exit). Test `TestReportIntentionalStopSkipsStatusWhileAgentExits`.
+- **ai-service:** the logic prompt's evidence note for frame/pose events now says stills are
+  captured when the camera keeps exact frames (GigE, or zones) and skipped otherwise, replacing the
+  flat "NOT captured".
+- **Verified on edge-8gb-tl5:** log "exact-frame snapshots ready (/dev/shm/…/camera-0, GPU copy)".
+  Snapshots are uploaded (`kind=snapshot`, ~196 in the first minute). A claimed frame is
+  1600×1120, luma 7–243, readable OCR text. A restart at 10:55 resumed the deployment by itself.
+  Native self-tests and edge-agent `go vet` / `go test ./...` pass; ai-service quicksetup tests pass.
+- **Open:**
+  - Snapshots uploaded 10:52–10:55 (before the passthrough fix) are black.
+  - The deployed logic requests a snapshot on almost every frame event (~5/s ≈ 1 MB/s of evidence).
+    Worth reviewing in the Workflow.
+  - GigE video clips are still not buffered ("camera not buffered").
+  - ai-service/gateway clocks run ~4 min behind the Edges and browsers ("4m ago" right after
+    Start).
+  - Old deployments v1–v4 sit in `remove_pending`.
+  - Version: `platform_version` 0.1.26→0.1.27, `edge_agent` 1.9.26→1.9.27 (the ai-service prompt
+    change was reverted with the rollback).
+- **ROLLED BACK 11:05 (same day) — the GigE snapshot leg crashes CUDA.** With the real GPU copy
+  (`disable-passthrough`), nvinfer hit `cudaErrorIllegalAddress` ("Preprocessor transform input
+  data failed", TRT enqueue error 700) 10 s–2 min after every start. The runtime restart-looped and
+  the redeployed branch timed out ("timed out waiting for single-ingest branch"). Tally: 0 fatal
+  CUDA errors in 1.5 h without the leg (09:16–10:40), 6 in 4 min with it (10:55–10:59). The native
+  runtime is back on `628a1822` (the master build): branch attached, 0 fatal CUDA in the first
+  2 min, detection normal. The bad binary is kept on the Edge as `ai-edge-ingest-manager.bad-snapshot-4bc2b1d4`.
+  The Agent restart fix (`reportIntentionalStop`) stays deployed; it is unrelated.
+  **GigE snapshots are therefore NOT available.** The snapshot-leg source changes remain on branch
+  `feat/gige-evidence-snapshot`, undeployed. Next: find a copy path that does not race the GPU
+  upload. For example, encode from the host BGR frame the MVS thread already holds (CPU JPEG at event
+  rate only), instead of a third GPU consumer on the NVMM tee.
+- **Redone the same day (12:27) — GigE snapshots from host memory, no GPU.**
+  - **Capture:** a probe on the MVS appsrc src pad keeps refs to the last 12 host BGR buffers,
+    keyed by the PTS appsrc stamps. That is the `buf_pts` nvinfer reports, so the match is exact
+    (0 "neighbouring frame" lines).
+  - **Encode:** `write_snapshot_for_pts` encodes the chosen frame on the CPU through a private
+    `appsrc → jpegenc(q90) → appsink` pipeline, separate from ingest and rebuilt on failure.
+    Nothing new consumes the NVMM tee.
+  - **Where it applies:** GigE cameras feeding inference (with or without zones). RTSP keeps the
+    NVMM ring for zone cameras, now on tmpfs. Frame events carry `snapshot_path` wherever a camera
+    has either ring. Teardown releases the probe, refs, caps and encoder
+    (`stop_host_snapshots`, also called from `teardown_mvs_ingest_source`).
+  - **Measured on edge-8gb-tl5:**
+    - encode 39–46 ms per 1600×1120 frame, ~850 KiB;
+    - inference unchanged at 52.1 fps (yolo-parser calls/s before vs after);
+    - 10-min soak: 0 fatal CUDA, 0 branch restarts, 0 encode failures, 41 snapshot uploads with
+      the user's throttled logic;
+    - tmpfs 56 KiB; ingest RSS 585 MB / CPU 150% (was 601 MB / 170%);
+    - a claimed snapshot is the real frame (luma 0–255).
+  - **Build:** sha `0931d20a…`, self-tests pass.
+  - **ai-service prompt:** frame/pose evidence note re-applied — snapshot when the camera keeps
+    exact frames; object_crop not for frame events (they have no single top-level bbox); video
+    only on RTSP.
+  - **Open:** GigE video clips; the prompt change needs an ai-service rollout. Version:
+    `platform_version` 0.1.27→0.1.28, `edge_agent` 1.9.27→1.9.28, `ai_service` 0.1.5→0.1.6.
+
+### 2026-09-25 (dashboards — KPI widget never counted)
+
+- **Problem:** a KPI widget on the Size Mark Detection dashboard always showed 0. Every
+  `POST /v1/projects/{key}/events/analytics` returned 422. With no dimension and no time bucket
+  the SQL was `SELECT 'Total' … GROUP BY 'Total' ORDER BY 'Total'`, which PostgreSQL rejects
+  ("non-integer constant in ORDER BY/GROUP BY", reproduced on postgres:16). The handler maps
+  every repository error to 422, and `AnalyticsWidget` swallowed the error and rendered
+  `points[0]?.value ?? 0`.
+- **Fix:**
+  - **ai-service:** SQL built by `buildEventAnalyticsSQL`. A total is a plain aggregate with no
+    GROUP BY/ORDER BY/LIMIT, one row that is 0 when nothing matches. Tests
+    `TestBuildEventAnalyticsSQLTotalHasNoConstantGroupBy` and
+    `TestBuildEventAnalyticsSQLGroupsByDimensionAndBucket`. The generated KPI and dimension SQL
+    also ran against a postgres:16 migrated from `migrations/`.
+  - **frontend-v2:** the widget shows the query error instead of a silent 0.
+- **Note:** count works for every persistence mode (rows are always stored). Breakdowns/measures
+  on `payload.*` need `full_payload`.
+- **Verification:** ai-service repository, usecase/event and http tests pass; frontend `tsc` +
+  eslint clean. **Not deployed.** Version: `platform_version` 0.1.28→0.1.29, `ai_service`
+  0.1.6→0.1.7, frontend-v2 0.1.5→0.1.6.
+
+### 2026-09-25 (frontend-v2 dashboards — table widget: payload columns and evidence)
+
+- **Problem:** the table widget was a fixed list (event type, edge, camera, time). It could not show
+  payload values (e.g. the OCR `text`) or evidence.
+- **Delivered:**
+  - **Settings:** `DashboardWidget` gains `columns` (built-in `edge`/`camera_key` or `payload.*`
+    paths, in pick order), `evidence` (`snapshot`/`object_crop`/`video`) and `rows` (5–50).
+    `TableWidgetConfig` in the widget dialog picks columns from the Event catalog fields. A custom
+    payload path can be typed (validated `a.b` form) for types whose schema declares none.
+  - **Widget:** `EventTableWidget` renders on the shared `DataTable`: Time + chosen columns
+    (nested payload lookup, objects shown as truncated JSON) + evidence columns. Evidence is
+    fetched per Event only when an evidence column is selected. `EvidenceCell` shows a thumbnail
+    or a Play button that opens full size in the shared `Dialog` (`<img>` / `<video controls>`).
+  - **Errors** are shown instead of an empty table. `EventFeedWidget` now only renders
+    `latest_evidence`. Old table widgets default to the previous Edge/Camera columns.
+  - No backend change: `validateDashboardDefinition` accepts free-form widgets.
+- **Limits:**
+  - Payload columns need the Event node's `full_payload` persistence (with `none` the payload is
+    not stored and the cells show "—").
+  - Presigned evidence URLs expire; a reload refreshes them.
+  - Video exists only for RTSP cameras for now.
+- **Verification:** `tsc --noEmit` and eslint clean; production image builds
+  (`ai-frontend-v2:1.0.9-table-widget`). Not yet exercised in a browser. Version: frontend-v2
+  0.1.6→0.1.7, `platform_version` 0.1.29→0.1.30.
+
+### 2026-09-25 (members — "Failed to create user")
+
+- **Problem:** creating a member from frontend-v2 `/manage-member` failed (`POST /v1/users` → 422).
+  The UI allowed a password of 6+ characters, but ai-service requires 12+ (`minLength:"12"` and
+  `validatePassword`, which trims). The UI showed only the generic message. The legacy
+  `frontend/` manage-member page had the same 6-character rule.
+- **Fix:**
+  - **frontend-v2:** `MIN_PASSWORD_LENGTH`/`isPasswordLongEnough` in `lib/usersApi.ts` (trimmed,
+    12), used by `MemberDialog` and `ResetPasswordDialog` (hint "At least 12 characters").
+    `readErrorMessage` appends huma's per-field validation messages.
+  - **frontend (legacy):** the same 12-character rule and texts on `/index/manage-member`.
+  - **ai-service:** `createUser` maps `ErrPasswordTooShort`→422 and a duplicate employee ID
+    (`ErrEmployeeIDTaken`, unique violation)→409 instead of 500. `employee_id`/`name` get
+    `minLength:"1"`. `resetPassword` maps a short password to 422 instead of "user not found"
+    (404). Test `TestIsUniqueViolation`.
+- **Verification:** ai-service auth + http tests pass; frontend-v2 and frontend `tsc` clean,
+  frontend-v2 eslint clean. Images built: `ai-service:1.10.21-user-errors`,
+  `ai-frontend-v2:1.0.10-users-table` (also carries the table widget); legacy frontend not built.
+  Version: `platform_version` 0.1.30→0.1.31, `ai_service` 0.1.7→0.1.8, `frontend` 0.1.2→0.1.3,
+  frontend-v2 0.1.7→0.1.8.
+
+### 2026-09-29 (edge-agent — Edge-local live view over WebRTC) — In Progress
+
+- **Direction (user, 2026-09-29):** the dashboard in the frontend stays layout/analytics only (no
+  live stream there). Operators get a smooth live view on the Edge itself at `:9090/live`.
+  Later steps planned: an Edge display that pulls a dashboard layout from the backend and renders
+  it from a local event store kept 3 h (events still delivered to the backend as before).
+- **Delivered (step 1):**
+  - **Page:** `GET /live` (`web/live.html`, embedded) with camera, Raw / AI overlay, deployment
+    (from running branches), Start/Stop. Corner-bracket boxes drawn in video pixel space, the same
+    style as the frontend. Linked from the settings page header.
+  - **Signalling:** over this server, not the backend. `GET /api/live/stream` is an SSE stream
+    that owns one session: it starts the native preview (RTSP or MVS, raw/ai) and relays
+    `offer`/`ice`/`overlay`/`state`. The session stops when the request ends (tab closed, reload,
+    network drop). Start-up errors arrive as a `failure` event, because EventSource cannot read
+    error bodies and would otherwise auto-reconnect into a new session.
+  - **Browser → Edge:** `POST /api/live/sessions/{id}/signals` (answer / ice). Chromium mDNS host
+    candidates are rewritten to the client's LAN address; loopback, i.e. a tunnelled page, is left
+    alone.
+  - **Media:** runtime → browser directly (WebRTC), unchanged native path, one offer per session.
+  - **Access (user decision, same day):** the monitor needs no login; only configuration does.
+    `isPublicMonitorPath` exempts only clean `/live` and `/api/live/*` paths. The monitor exposes
+    video and camera/deployment keys, never credentials, and cannot change the device. At most 2
+    views at once. An encoded traversal (`/api/live/%2e%2e/config`) passed a plain prefix check
+    and reached `GET /` (settings shell) in a test. Now exempt paths must have no `RawPath` and be
+    already clean. `TestWebAuthExemptsOnlyTheLiveMonitor` covers public vs protected routes and
+    both traversal forms. Checked on the Edge: `/live` and `/api/live/cameras` → 200;
+    `/`, `/api/config`, `/api/status` and the traversal → 401.
+- **Verification:** `go vet`, `go test ./...` pass. New tests
+  `TestReplaceMDNSCandidateUsesClientAddress`, `TestLocalLiveRegistryLimitsConcurrentViews`,
+  `TestLocalLiveStreamReportsStartupFailureAsEvent` (mutation-checked: returning a JSON error
+  turns it red) and `TestLocalLiveSignalRejectsUnknownSession`. Installed on edge-8gb-tl5 (agent
+  `25c965b6…`); the deployment resumed after restart. **Not yet verified in a browser** (needs
+  the local UI password).
+- **Browser check (user, same day):** smooth stream, AI boxes active. The video sat below a
+  leftover "Select a camera" placeholder, because `.empty{display:grid}` overrode the `hidden`
+  attribute. Fixed with `[hidden]{display:none !important}`. Confirmed by rendering the page with
+  and without the rule (headless Chrome).
+- Version: `platform_version` 0.1.31→0.1.33, `edge_agent` 1.9.28→1.9.30 (agent `44e857e4…`).
+
+### 2026-09-29 (Edge display — dashboards rendered on the Edge from a 3 h local store) — In Progress
+
+- **Direction (user, 2026-09-29):** the frontend dashboard is designed as usual, and a
+  dashboard can be shown on the Edge. The Edge renders it from its own events, kept **3 hours**
+  and then deleted. Events are still delivered to the backend unchanged. Defaults taken: a normal
+  dashboard with a "Show on Edge" option; snapshots kept on the Edge as thumbnails.
+- **Plan:**
+  1. Edge local event store — every spool record the dispatcher reads (DeepStream and Python,
+     also while offline); 3 h retention on disk + memory; query API (count/sum/avg/min/max/
+     distinct, group by field or minute buckets, latest N); thumbnails of claimed snapshots.
+     `persistence_mode=none` events keep no payload locally either (counts only), matching the
+     backend.
+  2. ai-service: `definition.edge_display` (enabled + edge ids) and `GET /v1/edge/dashboards` for
+     the authenticated Edge's project. frontend-v2: a "Show on Edge" toggle and a `live` widget
+     type (placeholder in the frontend).
+  3. Edge `/display`: pulls and caches the layout, renders widgets from the local store; `live`
+     reuses the local WebRTC view. Public like `/live`.
+- **Delivered 2026-09-29 (steps 1–3, pending backend/frontend rollout):**
+  1. **Local store:** `local_events.go` keeps 1-min JSONL segments + memory, 3 h, ≤100k events,
+     payload ≤16 KiB. It is fed by `dispatchEventBatch` before any delivery decision, so
+     undelivered events show while offline. `persistence_mode=none` keeps no payload (checked on
+     disk). 320 px thumbnails of claimed snapshots. Analytics mirrors the backend semantics
+     (event_type/camera_key/payload.* fields, eq/ne/contains, count/sum/avg/min/max/distinct,
+     group by field or minute/5min/15min/hour). Verified on edge-8gb-tl5 with real OCR events
+     (payload `text`, thumbnails written).
+  2. **ai-service:** `domain.ShownOnEdge`, `definition.edge_display` validation (≤50 edge ids)
+     and `GET /v1/edge/dashboards` (Edge token; the Edge's assigned project only; filtered to
+     dashboards marked for it). **frontend-v2:** "Show on Edge" dropdown (toggle + Edge picks)
+     and a `live` widget type (camera + Raw/AI; placeholder in the frontend).
+  3. **Edge `/display` (public):**
+     - **Layouts:** pulled every 30 s and cached to `local-events/dashboards.json`; the last good
+       layout is kept on outage ("offline — last layout" badge).
+     - **Widgets:** kpi/line/bar/pie (SVG), table (payload columns + snapshot thumbnails),
+       latest_evidence, and live (local WebRTC, AI when a branch runs, auto-reconnect), refreshed
+       every 5 s.
+     - **Ranges:** longer ranges and day/week/month buckets collapse to the 3 h window / hour.
+     - **Viewers:** the local viewer limit is raised to 4.
+  - **Verification:**
+    - Tests: edge-agent `go test ./...` with new store/dispatcher/display/auth tests. The
+      offline-record, persistence-none and outage-cache tests are mutation-checked. ai-service
+      `go test ./...` passes, including `TestShownOnEdge` and edge_display validation.
+      frontend-v2 `tsc`, eslint and `npm run build` pass.
+    - On the Edge: `/display` and `/api/display/*` → 200 without login, `/api/config` → 401;
+      analytics KPI 13 over real events.
+  - **Pending:** ai-service/frontend images (Docker Desktop was not running) and rollout, then an
+    end-to-end check with a dashboard marked "Show on Edge". Thumbnails are 320 px, so zoom shows
+    the thumbnail. Object crop/video are not kept locally.
+- **Widget check 2026-09-29 (all widget types on `/display`, real Edge data):**
+  - **Data:** 19 checks compare every widget query in the frontend's saved format against
+    ground truth computed from the raw segment files on the Edge (230 events). All pass:
+    kpi count/sum/avg/min/max/distinct; filters contains/eq/ne (incl. a number field vs a
+    string value); a missing event type = 0; bar/pie group by payload field; line by hour; the
+    day bucket collapses to hour; 1 h range; table newest-first with payload columns;
+    thumbnails are JPEG. Encoded thumbnail traversal is refused (401).
+  - **Rendering:** headless Chrome with a dashboard holding every type showed all correct.
+    Fixed: the line chart's end labels were clipped; first/last now anchor inward.
+  - **Live widget:** confirmed from the user's session (AI mode, 2 min, stopped when the page
+    closed).
+  - **Limits:** latest_evidence upscales the 320 px thumbnail (readable, not sharp).
+
+### 2026-09-30 (Workflow secret bindings + HTTP tool OAuth2 client credentials) — In Progress
+
+- **Direction (user, 2026-09-30):** implement `docs/prompts/http-tool-oauth2-client-credentials.md`.
+  Tracing found a contract conflict: `${KEY}` secret bindings were **never resolved anywhere**. The
+  Deploy dialog sent `secret_bindings: {}`, AI Service stored the column without using it, and the
+  Edge had no substitution step. So `auth_header: "Bearer ${X}"` reached APIs as literal text.
+  The user chose to build real secret-binding resolution first (option 1).
+- **Delivered (source):** design in `docs/decisions/008-workflow-secret-bindings.md`.
+  - **ai-service:** `pkg/secretbox` seals bindings with AES-256-GCM (`WORKFLOW_SECRET_KEY`, AAD =
+    project/Edge/version). `createDeployment` requires exactly the version's referenced keys and the
+    Edge capability `workflow_secret_bindings_v1`. New `GET /v1/edge/deployments/{id}/secrets` serves
+    values to the owning Edge only (`no-store`). Draft save/publish reject a plaintext
+    `oauth_client_secret` or unknown `auth_type`. The HTTP tool schema lists the auth fields.
+  - **edge-agent:** reports the feature and fetches secrets only when the merged definition
+    references `${KEY}`. Values are passed to the Python process (plain and DeepStream metadata)
+    via `AI_WORKFLOW_SECRETS`, never to the on-disk script, the manifest, or the native child. The
+    values survive rollback relaunch. A missing value fails with `secret_binding_failed`, naming
+    the key.
+  - **python_tools:** `configure_workflow()` substitutes `${KEY}` and removes the variable from
+    `os.environ`. The HTTP tool adds `auth_type: oauth2_client_credentials`: an in-memory
+    per-tool token cache, single-flight renewal, renewal at `min(60 s, expires_in/2)` before
+    expiry, one retry on 401 only, and a 5 s failure cooldown against the IAM rate limit. Token
+    errors carry the tool key and HTTP status or error type only. The urllib fallback reuses the
+    POST TLS/proxy policy (moved into `_urllib_open`). Header mode is unchanged.
+  - **frontend:** first built in the MUI `frontend/`, then (same day, user direction: "v1 is no
+    longer used — do it in v2 and delete v1") moved to **`frontend-v2`**:
+    - new `HttpConfig` node editor with an auth-type select and OAuth fields;
+    - `lib/workflowEditor/httpAuth.ts` for mode switching and inline validation;
+    - `lib/workflowEditor/secretBindings.ts` for `${KEY}` detection;
+    - `DeployDialog` asks for one masked value per referenced key and clears the values when the
+      dialog closes (Cancel, Esc, backdrop) or the deploy succeeds.
+  - **ai-service follow-up:** v2 relies on server validation. `validateWorkflowGraph` therefore now
+    also requires complete OAuth fields at validate/publish (`validateHTTPToolConfig`). The
+    `auth_type` schema default was dropped, since v2 seeds schema defaults and every existing HTTP
+    node would otherwise show as unsaved.
+- **Verification:**
+  - ai-service `go build`/`go vet`/`go test ./...` pass, incl. new secretbox, usecase and handler
+    tests.
+  - edge-agent `go vet`, `go build`, linux/arm64 build pass. `go test ./...` passes except the
+    pre-existing `TestLocalEventStoreKeepsOnlyTheWindowInMemoryAndOnDisk`, which fails identically
+    on an untouched HEAD worktree on Windows.
+  - python_tools `pytest` 49 passed. Mutation checks each turned a test red: no single-flight lock,
+    retrying 403, and no renewal margin.
+  - frontend-v2: `tsc`, eslint (changed files), `npm run build` pass. `npm test` (new script, `tsx`
+    dev dependency resolved from npmmirror): 6/6 `httpAuth.test.ts` pass. ai-service handler tests
+    incl. `TestValidateHTTPToolConfigRequiresCompleteOAuthAtPublish` pass.
+- **Deployed 2026-09-30 (user: "commit, push and deploy frontend"; order ai-service → frontend
+  chosen by the user):**
+  - **ai-service** `ai-service:1.10.23-secret-bindings` on 192.168.100.5, via `docker save | ssh
+    docker load` (registry push still 503).
+    - `.env` backed up to `.env.bak-1.10.22`. `WORKFLOW_SECRET_KEY` was generated on the host
+      (`/dev/urandom`) and never left it. **Losing it makes sealed bindings unreadable, so keep
+      `.env` backups.**
+    - Only the `ai-service` container was recreated. No migration.
+    - Checks: running, 0 restarts, no "WORKFLOW_SECRET_KEY is not set" log line. Gateway `/health`
+      200. `GET /v1/edge/deployments/{id}/secrets` returns 401 without a token and with a bad token.
+  - **frontend-v2** `ai-frontend-v2:1.0.12-secret-bindings` on 192.168.100.6:3002.
+    - Compose backed up to `docker-compose.yml.bak-1.0.11`.
+    - Checks: healthy after 7 s, local `/` 200, gateway `/` 200, and the gateway serves the chunk
+      containing the new HTTP editor ("OAuth2 client credentials").
+  - **edge-agent 1.9.32 on `edge-8gb-tl5` (192.168.98.245)**, 2026-09-30 15:30.
+    - Built with the `deploy.ps1` flags (sha256 `e81f2d4a…`) and uploaded over the `edge` SSH key.
+      The user ran `deploy/install-edge-1.9.32.sh` with sudo; it checks the checksum, backs up to
+      `edge-agent.bak.20260930153020`, and rolls back if unhealthy.
+    - Checks: service active, NRestarts 0. The single-ingest branch reattached. One MVS "camera open
+      failed; retrying" while the old process released the camera, then parser calls resumed. DB:
+      `app_version=1.9.32`, `features=["workflow_secret_bindings_v1"]`, deployment `running` 2/2 with
+      no `last_error`.
+    - Separately, events had stopped at 11:58, before any of this work. The Edge log shows the
+      detector's last object at 11:55:55 and `objects=0` in every frame since 12:00 (max_conf ≤ 0.26),
+      with the camera healthy at 52 fps. The pipeline is alive but sees nothing; the line or camera
+      view needs checking on site.
+- **Not verified / left:**
+  - No real-device or real-IAM run yet: the Threadline check (`GET
+    /api/v1/machines/01/sizemark-ocr` 200, >15 min without action, wrong secret → clear error) is
+    for a human. It needs `WORKFLOW_SECRET_KEY` on AI Service, edge-agent 1.9.32 on the Edge, and a
+    redeploy with the binding.
+  - `mcp-server` still sends no secret values; the API rejects its deploys of secret-using
+    Workflows, naming the missing keys.
+  - The v2 HTTP editor and secret fields have not been clicked through in a browser.
+  - Values must be re-entered on every deploy. There is no key rotation or re-encryption tool yet.
+  - Published versions that already hold a literal `${KEY}` fail on an upgraded Edge until
+    redeployed with a value.
+- Version: `platform_version` 0.1.34→0.1.35, `ai_service` 0.1.9→0.1.10, `edge_agent`
+  1.9.31→1.9.32, `frontend` 0.1.3→0.1.10. `components.frontend` now tracks
+  `frontend-v2/package.json`, which was 0.1.9.
+
+### 2026-10-02 (Image Measure node: center-line distance) — Planned
+
+- **Direction (user, 2026-10-02):**
+  - measure the distance from the white center line to the sizemark text, using the **center** of
+    the text;
+  - pass/fail tolerance lives in Workflow logic;
+  - the node takes the inputs it needs and **outputs the computed distance in metadata**;
+  - it lets the user select the reference model node, with multi-model support;
+  - it is a general OpenCV-backed node with more operations later;
+  - no camera-to-object distance input (scale comes from the reference height).
+- **Design:** `docs/decisions/009-image-measure-node.md`.
+  - A `measure` tool node runs in the native runtime with fixed operations, never user OpenCV code.
+  - The first operation is `line_distance`.
+  - Output goes to `event.measurements["<node_key>"]`.
+- **Evidence:** prototype on 40 real snapshots (`docs/prototypes/center-line/`). The line was found
+  39/40 with a fit residual of 0.1–0.3 px. Tilt is 0.6–1.1°, so distances are perpendicular. The
+  line moves ±20 px between tyres. A blue-cast image must yield `found=false`.
+- **Phases:**
+  1. **Native `line_distance`** (`edge-agent/deepstream-runtime`):
+     - link OpenCV 4.8 core/imgproc (CPU);
+     - run on GigE host BGR frames (`camera_types.ipp`, `evidence_snapshot.ipp`) within the ROI;
+     - use the selected model's boxes from the same frame (`inference_pose.ipp`);
+     - add `every_n_frames` and a per-frame time budget;
+     - self-tests driven by the prototype images' expectations.
+  2. **Contract:** manifest `measures[]` (`deepstream_manifest.go`) and the frame NDJSON
+     `measurements` (`ingest_manager.go`, `python_metadata_filter.go`, Python event access).
+     Heartbeat capability `image_measure_v1`.
+  3. **ai-service:**
+     - `measure` in `toolRegistry`;
+     - config validation (camera, ROI, reference model exists, class subset, scale method);
+     - capability gate at deploy;
+     - LogicContext/prompt describes `measurements` (`quicksetup/context.go`, `prompt.go`,
+       `contract.go`);
+     - the dry-run harness emits synthetic measurements (`dryrun_harness.py`).
+  4. **frontend-v2:** `MeasureConfig` editor (operation select, ROI via `ZoneEditor`, model + class
+     select, scale inputs).
+  5. **On the device:** run on `edge-8gb-tl5`. Compare `distance_mm` with 5–10 tyres measured
+     physically, calibrate `H_mm`, and target about ±0.3 mm. Measure CPU time per frame at 52 fps.
+  6. **Later:** RTSP/NVMM cameras (CPU copy of ROI); more operations (gap width, edge position,
+     colour check, blob, template match, circle, angle, QR, image quality).
+- **User inputs are node fields, not blockers** (user, 2026-10-02: nothing is measured yet):
+  - `reference_height_mm` has no default. While it is empty, the node emits `distance_px` and
+    sets `distance_mm` to null.
+  - `center_mode` is `row` (default) or `groups` with `group_count` (split at the widest gaps,
+    per-group results).
+  - The OK tolerance goes in Workflow logic later.
+- **Handoff prompt for a fresh session:** `docs/prompts/image-measure-node.md`.
+
+### 2026-10-01 (sizemark Workflow end to end on edge-8gb-tl5) — In Progress
+
+- **Working end to end (version 9, edge-agent 1.9.34):** OCR read → 3 groups → `GET
+  /api/v1/machines/05/sizemark-ocr` 200 → compare → IoT gateway write → Event with snapshot. A
+  correct reading (`5D1 / Q7 / 2702` = spec) was recorded at 16:05:54.
+- **IoT gateway findings:**
+  - The sizemark KEPServer is `Sizemark_OCR` on `10.88.63.4:39320` (host `SRT88DELL7020`).
+    `10.88.54.2` (`SRT88HP400G9`, used by `chemical-out`) is a different server.
+  - It is HTTPS-only with a self-signed, weak-key certificate. This Edge sets
+    `AI_HTTP_TOOL_ALLOW_INSECURE_TLS=1` in `/etc/edge-agent/edge-agent.env`; every insecure send
+    is logged.
+  - Write Endpoint and anonymous access were enabled, then the user granted tag permissions.
+  - A test write of 1 (user-approved) returned `s: true`, and five reads returned `v = 1`.
+  - KEPServer answers HTTP 200 even when a tag write fails (`writeResults[].s=false,
+    "Unauthorized."`). The generated `gateway_ok` checks only the HTTP status, so it reported true
+    while writes were unauthorized.
+- **Known issue, owner's decision (user, 2026-10-01: fix in the model):** OCR confuses `5`/`3` and
+  misses `Q`. A correct tyre logged NG three times before the correct reading (`3D1 / 7 / 2702`).
+  Now that writes land in the PLC, those become real NG signals until the model is retrained.
+- **Left:**
+  - retrain the OCR model (5/3/Q);
+  - optionally make `gateway_ok` require `writeResults[].s` (prompt line drafted in chat);
+  - IT DNS records for `*.dxfa.srt`;
+  - a proper certificate for the KEPServer REST server;
+  - rotate the `fk_` API key, which appeared in chat.
+
+### 2026-10-01 (sizemark Workflow live on edge-8gb-tl5: 401s traced) — In Progress
+
+- **State:** the user installed edge-agent 1.9.33 and deployed the generated Workflow (version 7,
+  then 8). The logic ran but every API call ended UNKNOWN.
+- **Causes, in order:**
+  1. **DNS:** the Edge had no DNS for `backend.dxfa.srt`; only `ai.dxfa.srt` was in `/etc/hosts`.
+     The user added `192.168.100.9  backend.dxfa.srt`. TLS verifies and `/health/live` returns 200.
+  2. **Scheme:** the gateway (`nginx.gateway.prod.conf`, `map $http_authorization $is_apikey`)
+     exchanges an `fk_` key with IAM only when it is sent as `Authorization: ApiKey fk_…`. `Bearer`
+     forwards it to Threadline, which rejects it. Tested from the Edge, key passed on stdin:
+     `ApiKey` → 200 with group1..3, `Bearer` → 401. The user changed `http-1` to
+     `ApiKey ${BACKEND_API_KEY}` (version 8).
+  3. **`tools.http.get` without httpx sent no Authorization header in header mode** (a pre-existing
+     fallback bug; POST was fine). The gateway logged 401 with 174-byte bodies, which matches
+     `AUTH_TOKEN_MISSING` by length. Fixed in edge-agent **1.9.34**: the GET fallback goes through
+     `_send_with_auth`. `test_header_mode_get_and_post_send_auth_header` fails against 1.9.33
+     (`[None, 'ApiKey fk_test']`). 55 Python tests pass.
+- **Note:** the gateway clock runs about 3 min 20 s behind the Edge. Correlate gateway logs with
+  that offset.
+- **Left:**
+  - the user installs 1.9.34 (`/tmp/install-edge-1.9.34.sh`, sha256 `edfffa03…`);
+  - verify a 200 GET, an OK/NG result and the gateway POST in the logs;
+  - IT should add DNS records for `*.dxfa.srt` instead of per-Edge `/etc/hosts` entries;
+  - the API key appeared in chat in full and should be rotated.
+
+### 2026-10-01 (Logic Generator still failing; tools.http fallback contract) — In Progress
+
+- **Problem (user, after 1.10.24):** Generate Code still failed.
+- **Reproduced:** ran the service's own generation loop against qwen3.8 with the real
+  `sizemark-ocr-tl5` draft and the sandbox dry run, via a test binary on 192.168.100.5 so the API
+  key stayed on the host. Every failure was a code check, not JSON:
+  - `range(cut1 + 1)` index slicing, and `range(3)`;
+  - `getattr(resp, "status_code", None)`;
+  - the generic repair message made qwen return the same code.
+- **Found on the Edge:** the metadata runner's system `python3` has **no httpx**. The `tools.http`
+  urllib fallback returned raw `bytes`, while the system prompt and the dry run promise a response
+  with `status_code`/`json()`. Generated code that passes every check would therefore crash on the
+  Edge. qwen's `getattr` was defending against exactly this.
+- **Changes:**
+  - **ai-service** (`ai_service` 0.1.12):
+    - per-failure repair instructions (`repairInstruction`), e.g. slices instead of
+      `range(cut1 + 1)`, `resp.status_code` instead of `getattr`, nested def → module level;
+    - the system prompt states the HTTP response contract;
+    - `range` with integer literals ≤ 999 is allowed.
+  - **edge-agent** (`edge_agent` 1.9.33): without httpx, `tools.http.get/post` return
+    `HTTPResponse` — a `bytes` subclass, so old callers keep working — with `status_code`,
+    `headers`, `content`, `text`, `json()` and `raise_for_status()`. HTTP error statuses are
+    returned, not raised, as in httpx. Network and TLS errors still raise; OAuth 401 renewal works
+    on this path. `chemical-out` only calls `post` and ignores the result, so it is unaffected.
+  - **Prompt 3:** `gateway_ok` only on 2xx; the 10 s window applies only to the same reading; no
+    confidence filter in code.
+- **Verification:**
+  - ai-service `go test ./...` pass, with new tests for the repair hints, the HTTP contract line
+    and literal ranges.
+  - python_tools 54 pass, including 5 new fallback tests. Mutation check: the old bytes-returning
+    fallback fails 4 of them.
+  - edge-agent: only the known pre-existing local-events failure.
+  - Live (real loop, real draft, dry run): updated prompt 3 → **3/3 pass on the first attempt**,
+    ~20 s each. Read against the criteria, runs 2 and 3 are correct on every point. Run 1 never
+    re-checks an identical reading. Since consecutive tyres of the same spec share a sizemark, the
+    open question is how the logic should tell that a new tyre has arrived.
+- **Left:**
+  - deploy ai-service 1.10.25;
+  - install edge-agent 1.9.33 on 192.168.98.245 (uploaded, sha256 `d817be1d…`, needs the user's
+    sudo);
+  - a Generate Code run in the UI.
+
+### 2026-10-01 (Logic Generator: helper functions and bounded range) — In Progress
+
+- **Problem (user, 2026-10-01):** Generate Code with the sizemark prompt
+  (`docs/prompts/logic-generator-qwen-test.md`, test 3) failed with "model response was not a JSON
+  object". Replaying the request against qwen3.8 (same settings: max_tokens 2048, JSON mode,
+  thinking off) showed the replies were **not** truncated (1.1–1.5k tokens, `finish_reason=stop`).
+  qwen kept breaking two code rules: helper functions (5/5 replies) and, after repair, `range`
+  index loops (3/3). With only 2 attempts that never passes. The exact production "not a JSON
+  object" reply was not reproduced; the service does not log raw replies.
+- **Change (user: "allow functions, but main(event) must exist"):**
+  - `functionDefinitionError` allows up to 8 module-level plain `def` helpers next to the required
+    `def main(event):`. It rejects `class`, `async def`, nested `def` (the old column-0 check never
+    caught those), duplicate names, and direct or mutual recursion.
+  - `range` is allowed only as `range(len(x))`, `range(len(x) - N)`, `range(N, len(x))` or
+    `range(N, len(x) - N)`, all bounded by the list length. Any other `range` stays rejected.
+  - The system prompt rules say both.
+- **Verification:**
+  - `go build`/`go vet`/`go test ./...` pass. New tests for helpers, the forbidden definitions,
+    recursion and the range forms. Mutation-checked: disabling cycle detection, or the range
+    allowance, turns them red.
+  - Live: the unchanged test-3 prompt with the new rules → **4/4 qwen replies pass the code
+    check**, versus 0/8 before.
+- **Deployed 2026-10-01:** `ai-service:1.10.24-logic-helpers` on 192.168.100.5.
+  - `.env` backed up as `.env.bak-1.10.23`; only the image changed.
+  - Checks: running, 0 restarts, local and gateway `/health` 200, `WORKFLOW_SECRET_KEY` still
+    loaded.
+  - Commit `20e4d99` is pushed to `origin`. The gitea push failed on authentication, so it must be
+    pushed by the user.
+- **Left:** a full Generate Code run in the UI. The contract check and sandbox dry run of these
+  replies only run in the service. Raw replies are still not logged on failure.
+
+### 2026-09-30 (retire and delete the MUI `frontend/`) — Completed
+
+- **Direction (user, 2026-09-30):** "We don't use v1 anymore. Do it in v2 and delete v1."
+  Production has served `frontend-v2` since the 2026-09-17 cutover. This supersedes the Phase 14
+  note that v1 is kept as a fallback, and answers the open "delete or archive `frontend/`"
+  question: delete. Git history keeps it.
+- **Checked before deleting (read-only):**
+  - Gateway `upstream frontend` → `192.168.100.6:3002`; nothing routes to v1.
+  - On the host, `ai-frontend-v2:1.0.11-edge-display` is healthy on 3002 and the v1
+    `ai-frontend:1.11.3-stop-deployment` still runs on 3001.
+- **Delivered:**
+  - **Removed:** `frontend/` (187 files); `.gitea/workflows/deploy-frontend.yml` and
+    `deploy/frontend-cd/`, which only built v1's `Dockerfile.runtime`/`server.ts`; the v1
+    `frontend` service in `ai-service/docker-compose.prod.yml`; v1 `.gitignore` lines.
+  - **Retargeted to `frontend-v2`:**
+    - CI: Node 22; build → `tsc` → lint → `npm test`; version check against
+      `frontend-v2/package.json`.
+    - Dependabot.
+    - `deploy.ps1`: image `ai-frontend-v2`, context `frontend-v2`, uploads the new
+      `deploy/frontend-v2/docker-compose.yml`, which mirrors the host file with an
+      `FRONTEND_IMAGE` variable. Health check on :3002.
+    - `config.example.psd1` and local `config.psd1` → `/home/jmadmin/ai-frontend-v2-cd`.
+  - **Docs:** `CLAUDE.md`, `AGENTS.md`, `ARCHITECTURE.md`, `README.md`, `frontend-v2/CLAUDE.md`
+    (now the only frontend guide, with the Workflow secret rules carried over), `frontend-v2/README.md`,
+    `deploy/README.md`.
+- **Verification:**
+  - `deploy.ps1` parses. The dry run `-Component frontend -SkipBuild -SkipPush` prints the scp to
+    `ai-frontend-v2-cd` and `compose up frontend-v2` with `ai-frontend-v2:0.1.10`.
+  - frontend-v2 `npm run build`, `tsc`, and `npm test` pass.
+- **Not done (needs a decision):** the v1 `ai-frontend` container on `192.168.100.6:3001` is still
+  running. Stopping it is a production change and was not done. Historical plan entries that mention
+  `frontend/` paths are left as history.
+
+### 2026-10-07 (frontend-v2 — per-epoch learning curve; Workflow editor undo/redo + autosave) — Completed (browser check pending)
+
+- **Request:** "ปิดข้อ 2" — the frontend-only items from the frontend-v2 gap summary (user picked
+  frontend-only over AL-01, Phase 8 Run/Stop and Phase 9 alerts, which need backend/Edge work).
+- **Shared data table:** already delivered 2026-09-15 (`components/ui/DataTable.tsx`); the
+  "still deferred" note in the Project Members entry was stale. No change.
+- **Per-epoch learning curve (Model Versions):** each row in "Training runs" has a Curve button
+  that expands two charts from `GET /v1/jobs/{id}/metrics` — validation quality (mAP50, mAP50-95,
+  precision, recall, 0–100 %) and loss (train loss, val box loss). Keys match what
+  `ai-worker` `train_yolo.on_train_epoch_end` reports. Polls every 5 s while the job is
+  queued/running, one fetch otherwise; loading, error and "no metrics / waiting for first epoch"
+  states. Colors are theme tokens (`var(--color-*)`). New: `lib/metrics.ts` (pure
+  `decodeMetrics` moved out of `modelsApi.ts`, which re-exports it; `toLearningCurve` normalizes
+  rows — epoch from the row or the snapshot, sort, last-wins on a repeated epoch, drop rows with no
+  plottable number), `hooks/useJobMetrics.ts`, `components/projects/models/LearningCurveChart.tsx`.
+- **Workflow editor undo/redo:** toolbar Undo/Redo buttons plus Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z and
+  Ctrl+Y (shortcuts skipped inside inputs/textarea/select and Monaco, which keep native undo).
+  Covers node add/remove/config, `main.py`, and the extra-logic text; same-target edits within
+  1 s collapse into one step; 100 steps max; history resets on load. Saving is not an undo step.
+  New pure `lib/workflowEditor/editHistory.ts`; wired into `useWorkflowEditor` through a
+  `checkpoint(key)` call in each mutator; `hooks/useUndoRedoShortcuts.ts`.
+- **Autosave:** toolbar toggle, **off by default** (per-node Save deliberately leaves other nodes'
+  edits unsaved; autosave saves the whole draft), remembered per browser. Saves 3 s after the last
+  edit through the normal optimistic-lock `save()`. A failed save (e.g. 409) is not retried for the
+  same draft, only after another edit. `hooks/useAutosave.ts`.
+- **Verification:** `npm test` 20/20 (8 new: `lib/metrics.test.ts`,
+  `lib/workflowEditor/editHistory.test.ts`); each new test file was made to fail on purpose
+  (dropping the empty-row filter; disabling coalescing; not pushing to redo on undo) and reported
+  the failure. `npx tsc --noEmit`, `eslint` on touched paths, and `npm run build` pass.
+- **Not verified:** no browser run against the real backend (no login available in this session) —
+  chart rendering in both themes, Monaco/undo interaction, and autosave against a real 409 are
+  unchecked. Deployed 2026-10-07 in `ai-frontend-v2:1.0.14-label-stats` (see the label-counts entry).
+- **Version:** `frontend` 0.1.11→0.1.12, `platform_version` 0.1.39→0.1.40.
+
+### 2026-10-07 (annotation page — object counts per label) — Completed (browser check pending)
+
+- **Request:** "หน้า Annotation ให้เพิ่ม จำนวนของ object ที่เรา label แล้ว" — user chose dataset-wide
+  plus open-image counts (needs a backend endpoint) over open-image only.
+- **ai-service:** new `GET /v1/datasets/{dataset_id}/label-stats` →
+  `{data: {total_images, labeled_images, total_objects, labels: [{label_id|null, label_name, count, image_count}]}}`,
+  most-used first. Read access to the dataset's project is checked the same way as
+  `list-images` (404 unknown dataset, 403 no access). Layers: `domain.DatasetLabelStats`/`LabelCount`,
+  `MediaRepository.DatasetLabelStats` (two parameterized queries: image totals with an `EXISTS`
+  filter; `GROUP BY label_id` over `annotations JOIN images LEFT JOIN labels`), usecase pass-through,
+  handler. Uses the existing `idx_annotations_image_id`/`idx_images_dataset_id` indexes; no migration.
+- **frontend-v2:** "Labeled objects" card under the Annotations panel on the dataset annotation page —
+  *This image* (per-label counts of the open image) and *Dataset* (`N objects · labeled/total images`,
+  then every project label in palette order with object count, image count and a bar; zero-count
+  labels are shown dimmed so missing classes stand out; labels deleted from the palette and
+  "Unlabeled" are appended). Re-fetched after every annotation save, auto-label run, upload and
+  delete. New: `lib/labelCounts.ts` (+ test), `hooks/useDatasetLabelStats.ts`,
+  `components/projects/datasets/LabelCountsCard.tsx`, `getDatasetLabelStats` in `lib/imagesApi.ts`.
+- **Verification:**
+  - ai-service `go build ./...`, `go vet ./internal/...` pass; `go test ./...` passes except
+    `usecase/quicksetup` (`TestDryRunCatchesRuntimeFailures`, `TestGenerateLogicCodeRunsTheDryRun`),
+    which fail before reaching any changed code — the local sandbox Python cannot start
+    (`ModuleNotFoundError: No module named 'encodings'`). Pre-existing, unrelated to this change.
+  - Real SQL: a throwaway `postgres:16-alpine` with every migration applied, seeded with two datasets
+    (D1: 3 images — 3 screw + 1 nut, 1 screw + 1 unlabeled, 1 empty; D2: 5 nut) and driven through the
+    real `NewPostgresMediaRepo(...).DatasetLabelStats`: D1 → `total_images 3, labeled_images 2,
+    total_objects 6`, screw 4/2 images, unlabeled 1/1, nut 1/1 (D2's nuts not counted); an empty
+    dataset → zeros and `labels: []` (not `null`). The temporary test and container were removed.
+  - frontend-v2 `npm test` 24/24 (4 new; breaking the missing-label filter made 3 fail),
+    `tsc --noEmit`, eslint on touched paths, `npm run build` pass.
+- **Deployed 2026-10-07:** `ai-service:1.10.27-label-stats` on 192.168.100.5 and
+  `ai-frontend-v2:1.0.14-label-stats` on 192.168.100.6 (the frontend image also carries the
+  learning-curve and undo/redo/autosave work above). Checked: ai-service `/health` healthy, no
+  panics/errors in its log, `get-dataset-label-stats` present in `/openapi.json`, the route answers 401
+  without a token both directly and via the gateway (404 would mean missing); frontend container
+  healthy, gateway `/` and `/api/ai/health` 200, the new code (`label-stats`, "Hide curve") present in
+  the served chunks. Rollback: `.env.bak-1.10.26` on .5, `docker-compose.yml.bak-1.0.13` on .6.
+- **Not verified:** no logged-in browser run against the real backend. The handler's 403/404
+  paths are not covered by an automated test (no media-handler test harness exists yet).
+- **Version:** `frontend` 0.1.12→0.1.13, `ai_service` 0.1.13→0.1.14, `platform_version` 0.1.40→0.1.41.

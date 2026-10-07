@@ -324,6 +324,13 @@ void emit_primary_metadata(WorkflowBranch& branch, const NvDsFrameMeta* frame) {
   if (now - branch.last_primary_metadata_emit_us[source_id] < 200000) return;
   branch.last_primary_metadata_emit_us[source_id] = now;
 
+  // Same exact-frame handoff as zone events, where this camera has a ring.
+  std::string snapshot_path;
+  auto snapshot_source = branch.snapshot_sources.find(source_id);
+  if (snapshot_source != branch.snapshot_sources.end() && snapshot_source->second) {
+    snapshot_path = write_snapshot_for_pts(*snapshot_source->second, frame->buf_pts);
+  }
+
   JsonBuilder* b = json_builder_new();
   json_builder_begin_object(b);
   json_builder_set_member_name(b, "type");
@@ -332,6 +339,10 @@ void emit_primary_metadata(WorkflowBranch& branch, const NvDsFrameMeta* frame) {
   json_builder_add_string_value(b, branch.deployment_id.c_str());
   json_builder_set_member_name(b, "source_id");
   json_builder_add_int_value(b, source_id);
+  if (!snapshot_path.empty()) {
+    json_builder_set_member_name(b, "snapshot_path");
+    json_builder_add_string_value(b, snapshot_path.c_str());
+  }
   json_builder_set_member_name(b, "payload");
   json_builder_begin_object(b);
   json_builder_set_member_name(b, "camera_key");

@@ -14,7 +14,7 @@
     Frontend = @{
         Host       = "192.168.100.6"
         User       = "jmadmin"
-        RemoteDir  = "/home/jmadmin/ai-frontend-cd"
+        RemoteDir  = "/home/jmadmin/ai-frontend-v2-cd"
         FrontendUrl = "https://ai.dxfa.srt/"
     }
 

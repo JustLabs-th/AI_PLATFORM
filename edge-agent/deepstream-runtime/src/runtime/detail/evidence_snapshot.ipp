@@ -200,11 +200,16 @@ void prune_snapshot_dir(const std::string& dir, guint max_files) {
 // through unchanged, so an exact hit is the normal case. Nearest-frame is
 // accepted as a fallback rather than dropping the snapshot entirely, but the
 // distance is reported so a systematic mismatch cannot hide.
+bool encode_host_snapshot(CameraSource& source, GstClockTime target_pts,
+                          std::vector<guint8>& jpeg, GstClockTime& chosen);
+
 std::string write_snapshot_for_pts(CameraSource& source, GstClockTime target_pts) {
   if (source.snapshot_dir.empty()) return "";
   std::vector<guint8> jpeg;
   GstClockTime chosen = GST_CLOCK_TIME_NONE;
-  {
+  if (source.host_snapshots.load()) {
+    if (!encode_host_snapshot(source, target_pts, jpeg, chosen)) return "";
+  } else {
     std::lock_guard<std::mutex> lock(source.snapshot_mutex);
     if (source.snapshot_ring.empty()) return "";
     const std::pair<GstClockTime, std::vector<guint8>>* best = nullptr;
@@ -261,6 +266,17 @@ std::string write_snapshot_for_pts(CameraSource& source, GstClockTime target_pts
                  " ms)");
   }
   return result;
+}
+
+// snapshot_dir_for places a camera's exact-frame JPEGs on tmpfs. Frame events
+// can carry one up to five times a second and most are never claimed, so
+// writing them to the Edge's flash would wear it for nothing; the Agent copies
+// the few it claims into its on-disk evidence area. Bounded by
+// prune_snapshot_dir (kSnapshotMaxFiles).
+std::string snapshot_dir_for(const CameraSource& source) {
+  const char* root = g_getenv("EDGE_SNAPSHOT_DIR");
+  return std::string(root && *root ? root : "/dev/shm/ai-edge-snapshots") + "/camera-" +
+         std::to_string(source.spec.source_id);
 }
 
 // ensure_snapshot_leg attaches the JPEG ring to the camera's decoded output.
@@ -328,12 +344,15 @@ bool ensure_snapshot_leg(Manager& manager, CameraSource& source) {
   source.snapshot_encoder = encoder;
   source.snapshot_sink = sink;
   source.snapshot_tee_pad = tee_pad;
-  source.snapshot_dir = source.evidence_dir + "/frames";
-  log_line(source.spec.camera_key, "exact-frame snapshots ready");
+  source.snapshot_dir = snapshot_dir_for(source);
+  log_line(source.spec.camera_key, "exact-frame snapshots ready (" + source.snapshot_dir + ")");
   return true;
 }
 
+void stop_host_snapshots(CameraSource& source);
+
 void teardown_snapshot_leg(Manager& manager, CameraSource& source) {
+  stop_host_snapshots(source);
   if (!source.snapshot_sink) return;
   if (source.snapshot_tee_pad) {
     GstPad* queue_sink = gst_element_get_static_pad(source.snapshot_queue, "sink");
@@ -354,6 +373,197 @@ void teardown_snapshot_leg(Manager& manager, CameraSource& source) {
     source.snapshot_ring.clear();
   }
   log_line(source.spec.camera_key, "exact-frame snapshots stopped");
+}
+
+// --- GigE exact-frame snapshots (host memory, CPU JPEG) ----------------------
+//
+// A GigE frame starts life as the host BGR buffer the MVS thread pushes into
+// appsrc; the pipeline uploads it to NVMM on the GPU. Encoding snapshots from
+// the NVMM tee needs another GPU consumer of those uploaded surfaces, and on
+// 2026-09-25 that consumer (nvvideoconvert GPU copy -> nvjpegenc) made nvinfer
+// fail with cudaErrorIllegalAddress within minutes. The host buffer already
+// holds the same pixels, so keep references to the last few (keyed by the PTS
+// appsrc stamped, which is the buf_pts nvinfer reports) and encode on the CPU
+// only when an event asks: no GPU work, no NVMM consumer.
+
+constexpr size_t kHostSnapshotFrames = 12;
+
+GstPadProbeReturn host_frame_probe(GstPad* pad, GstPadProbeInfo* info, gpointer user_data) {
+  if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER)) return GST_PAD_PROBE_OK;
+  auto* source = static_cast<CameraSource*>(user_data);
+  GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+  if (!source->host_snapshots.load() || !buffer || !GST_BUFFER_PTS_IS_VALID(buffer))
+    return GST_PAD_PROBE_OK;
+  GstCaps* caps = gst_pad_get_current_caps(pad);
+  std::lock_guard<std::mutex> lock(source->host_frames_mutex);
+  // Re-check under the lock: stop_host_snapshots clears the ring under it, and
+  // a buffer added after that clear would never be released.
+  if (!source->host_snapshots.load()) {
+    if (caps) gst_caps_unref(caps);
+    return GST_PAD_PROBE_OK;
+  }
+  if (caps) {
+    gst_caps_replace(&source->host_frame_caps, caps);
+    gst_caps_unref(caps);
+  }
+  source->host_frames.emplace_back(GST_BUFFER_PTS(buffer), gst_buffer_ref(buffer));
+  while (source->host_frames.size() > kHostSnapshotFrames) {
+    gst_buffer_unref(source->host_frames.front().second);
+    source->host_frames.pop_front();
+  }
+  return GST_PAD_PROBE_OK;
+}
+
+// ensure_host_jpeg_encoder builds the private appsrc -> jpegenc -> appsink
+// pipeline. Separate from the ingest pipeline so a slow or failed encode can
+// never stall ingest; the caller holds host_jpeg_mutex.
+bool ensure_host_jpeg_encoder(CameraSource& source) {
+  if (source.host_jpeg_pipeline) return true;
+  const std::string name = "camera-" + std::to_string(source.spec.source_id) + "-host-jpeg";
+  GstElement* pipeline = gst_pipeline_new(name.c_str());
+  GstElement* src = gst_element_factory_make("appsrc", nullptr);
+  GstElement* encoder = gst_element_factory_make("jpegenc", nullptr);
+  GstElement* sink = gst_element_factory_make("appsink", nullptr);
+  if (!pipeline || !src || !encoder || !sink) {
+    log_line(source.spec.camera_key, "missing GStreamer elements for GigE snapshots (appsrc/jpegenc/appsink)");
+    for (GstElement* e : {pipeline, src, encoder, sink}) if (e) gst_object_unref(e);
+    return false;
+  }
+  g_object_set(src, "format", GST_FORMAT_TIME, "is-live", FALSE, "block", FALSE, nullptr);
+  g_object_set(encoder, "quality", 90, nullptr);
+  g_object_set(sink, "sync", FALSE, "max-buffers", 1, "drop", FALSE, "emit-signals", FALSE, nullptr);
+  gst_bin_add_many(GST_BIN(pipeline), src, encoder, sink, nullptr);
+  if (!gst_element_link_many(src, encoder, sink, nullptr) ||
+      gst_element_set_state(pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
+    log_line(source.spec.camera_key, "could not start the GigE snapshot encoder");
+    gst_element_set_state(pipeline, GST_STATE_NULL);
+    gst_object_unref(pipeline);
+    return false;
+  }
+  source.host_jpeg_pipeline = pipeline;
+  source.host_jpeg_src = src;
+  source.host_jpeg_sink = sink;
+  return true;
+}
+
+void destroy_host_jpeg_encoder(CameraSource& source) {
+  std::lock_guard<std::mutex> lock(source.host_jpeg_mutex);
+  if (!source.host_jpeg_pipeline) return;
+  gst_element_set_state(source.host_jpeg_pipeline, GST_STATE_NULL);
+  gst_object_unref(source.host_jpeg_pipeline);
+  source.host_jpeg_pipeline = source.host_jpeg_src = source.host_jpeg_sink = nullptr;
+}
+
+// encode_host_snapshot picks the buffered host frame nearest target_pts and
+// encodes it. Runs on the branch's streaming thread; one 1600x1120 encode is a
+// few milliseconds, and frame events are rate-limited to 5/s per camera.
+bool encode_host_snapshot(CameraSource& source, GstClockTime target_pts,
+                          std::vector<guint8>& jpeg, GstClockTime& chosen) {
+  GstBuffer* frame = nullptr;
+  GstCaps* caps = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(source.host_frames_mutex);
+    if (source.host_frames.empty() || !source.host_frame_caps) return false;
+    const std::pair<GstClockTime, GstBuffer*>* best = nullptr;
+    GstClockTime best_delta = GST_CLOCK_TIME_NONE;
+    for (const auto& entry : source.host_frames) {
+      const GstClockTime delta =
+          entry.first > target_pts ? entry.first - target_pts : target_pts - entry.first;
+      if (!best || delta < best_delta) {
+        best = &entry;
+        best_delta = delta;
+      }
+    }
+    chosen = best->first;
+    frame = gst_buffer_ref(best->second);
+    caps = gst_caps_ref(source.host_frame_caps);
+  }
+
+  const gint64 started = g_get_monotonic_time();
+  bool ok = false;
+  {
+    std::lock_guard<std::mutex> lock(source.host_jpeg_mutex);
+    if (ensure_host_jpeg_encoder(source)) {
+      gst_app_src_set_caps(GST_APP_SRC(source.host_jpeg_src), caps);
+      // Shallow copy (shares the pixel memory) so the ingest buffer's own
+      // timestamps never reach the encoder's segment.
+      GstBuffer* input = gst_buffer_copy(frame);
+      GST_BUFFER_PTS(input) = GST_BUFFER_DTS(input) = GST_CLOCK_TIME_NONE;
+      if (gst_app_src_push_buffer(GST_APP_SRC(source.host_jpeg_src), input) == GST_FLOW_OK) {
+        GstSample* sample =
+            gst_app_sink_try_pull_sample(GST_APP_SINK(source.host_jpeg_sink), 500 * GST_MSECOND);
+        if (sample) {
+          GstBuffer* out = gst_sample_get_buffer(sample);
+          GstMapInfo map;
+          if (out && gst_buffer_map(out, &map, GST_MAP_READ)) {
+            jpeg.assign(map.data, map.data + map.size);
+            gst_buffer_unmap(out, &map);
+            ok = !jpeg.empty();
+          }
+          gst_sample_unref(sample);
+        }
+      }
+      if (!ok) {
+        // A wedged encoder would fail every later snapshot too; rebuild it.
+        gst_element_set_state(source.host_jpeg_pipeline, GST_STATE_NULL);
+        gst_object_unref(source.host_jpeg_pipeline);
+        source.host_jpeg_pipeline = source.host_jpeg_src = source.host_jpeg_sink = nullptr;
+      }
+    }
+  }
+  gst_buffer_unref(frame);
+  gst_caps_unref(caps);
+  if (!ok) {
+    log_line(source.spec.camera_key, "GigE snapshot encode failed");
+    return false;
+  }
+  if (source.host_jpeg_logged < 3) {
+    ++source.host_jpeg_logged;
+    log_line(source.spec.camera_key,
+             "GigE snapshot encoded in " +
+                 std::to_string((g_get_monotonic_time() - started) / 1000) + " ms (" +
+                 std::to_string(jpeg.size() / 1024) + " KiB)");
+  }
+  return true;
+}
+
+// ensure_host_snapshots starts keeping host frames for a GigE camera.
+bool ensure_host_snapshots(CameraSource& source) {
+  if (source.host_snapshots.load()) return true;
+  if (!source.mvs_appsrc) return false;
+  GstPad* pad = gst_element_get_static_pad(source.mvs_appsrc, "src");
+  if (!pad) return false;
+  source.snapshot_dir = snapshot_dir_for(source);
+  source.host_snapshots.store(true);
+  source.host_frame_probe_id =
+      gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, host_frame_probe, &source, nullptr);
+  gst_object_unref(pad);
+  source.host_jpeg_logged = 0;
+  log_line(source.spec.camera_key,
+           "exact-frame snapshots ready (" + source.snapshot_dir + ", host frames, CPU JPEG)");
+  return true;
+}
+
+void stop_host_snapshots(CameraSource& source) {
+  if (!source.host_snapshots.exchange(false)) return;
+  if (source.host_frame_probe_id && source.mvs_appsrc) {
+    if (GstPad* pad = gst_element_get_static_pad(source.mvs_appsrc, "src")) {
+      gst_pad_remove_probe(pad, source.host_frame_probe_id);
+      gst_object_unref(pad);
+    }
+  }
+  source.host_frame_probe_id = 0;
+  {
+    std::lock_guard<std::mutex> lock(source.host_frames_mutex);
+    for (auto& entry : source.host_frames) gst_buffer_unref(entry.second);
+    source.host_frames.clear();
+    if (source.host_frame_caps) {
+      gst_caps_unref(source.host_frame_caps);
+      source.host_frame_caps = nullptr;
+    }
+  }
+  destroy_host_jpeg_encoder(source);
+  log_line(source.spec.camera_key, "exact-frame snapshots stopped (host frames)");
 }
 
 // --- WebRTC preview -----------------------------------------------------------

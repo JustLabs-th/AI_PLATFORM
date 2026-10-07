@@ -52,7 +52,7 @@ var toolRegistry = map[string]domain.ToolManifest{
 	},
 	"http": {
 		Type: "http", Name: "HTTP", Category: "Network", Version: 1, Icon: "globe",
-		ConfigSchema: json.RawMessage(`{"type":"object","required":["base_url"],"properties":{"base_url":{"type":"string"},"timeout_seconds":{"type":"integer","default":30},"headers":{"type":"object"},"health_check_path":{"type":"string"},"health_check_interval_sec":{"type":"integer","minimum":5,"maximum":300,"default":30}}}`),
+		ConfigSchema: json.RawMessage(`{"type":"object","required":["base_url"],"properties":{"base_url":{"type":"string"},"timeout_seconds":{"type":"integer","default":30},"headers":{"type":"object"},"health_check_path":{"type":"string"},"health_check_interval_sec":{"type":"integer","minimum":5,"maximum":300,"default":30},"auth_type":{"type":"string","enum":["header","oauth2_client_credentials"],"description":"absent means header"},"auth_header":{"type":"string"},"oauth_token_url":{"type":"string"},"oauth_client_id":{"type":"string"},"oauth_client_secret":{"type":"string","description":"${KEY} secret binding only"},"oauth_audience":{"type":"string"}}}`),
 		Functions: []domain.ToolFunction{
 			{Name: "get", Label: "GET Request", Signature: "get(tool_key: str, path: str, **kwargs) -> Response", Snippet: `resp = tools.http.get("{{tool_key}}", "/path")`},
 			{Name: "post", Label: "POST Request", Signature: "post(tool_key: str, path: str, json=None, **kwargs) -> Response", Snippet: `resp = tools.http.post("{{tool_key}}", "/path", json={"key": "value"})`},
@@ -486,6 +486,8 @@ func validateWorkflowGraph(defJSON []byte) ValidationResult {
 				res.Errors = append(res.Errors, validateEventToolConfig(n.ID, n.Data.Config)...)
 			} else if nodeType == "camera" {
 				res.Errors = append(res.Errors, validateCameraToolConfig(n.ID, n.Data.Config)...)
+			} else if nodeType == "http" {
+				res.Errors = append(res.Errors, validateHTTPToolConfig(n.ID, n.Data.Config)...)
 			}
 		}
 	}
@@ -693,8 +695,54 @@ func validateDraftSecrets(definition []byte) []ValidationError {
 		if node.Type == "camera" || node.Data.ToolType == "camera" {
 			result = append(result, validateCameraToolConfig(node.ID, node.Data.Config)...)
 		}
+		if node.Type == "http" || node.Data.ToolType == "http" {
+			result = append(result, validateHTTPToolAuthConfig(node.ID, node.Data.Config)...)
+		}
 	}
 	return result
+}
+
+// secretBindingOnlyPattern matches a value that is exactly one ${KEY}
+// reference — the only accepted form for a field that holds a secret.
+var secretBindingOnlyPattern = regexp.MustCompile(`^\$\{[A-Z0-9_]{1,128}\}$`)
+
+// validateHTTPToolAuthConfig runs at draft save and publish, so it enforces
+// only what must never be persisted; completeness of the OAuth fields is the
+// editor's validation and the Edge's runtime error.
+func validateHTTPToolAuthConfig(nodeID string, config map[string]any) []ValidationError {
+	var errs []ValidationError
+	switch authType, _ := config["auth_type"].(string); authType {
+	case "", "header", "oauth2_client_credentials":
+	default:
+		errs = append(errs, ValidationError{NodeID: ptr(nodeID), Field: "data.config.auth_type", Code: "invalid_auth_type",
+			Message: "auth_type must be header or oauth2_client_credentials"})
+	}
+	if secret, _ := config["oauth_client_secret"].(string); secret != "" && !secretBindingOnlyPattern.MatchString(secret) {
+		errs = append(errs, ValidationError{NodeID: ptr(nodeID), Field: "data.config.oauth_client_secret", Code: "plaintext_secret",
+			Message: "oauth_client_secret must be a ${SECRET_KEY} binding; plaintext secrets cannot be saved"})
+	}
+	return errs
+}
+
+// validateHTTPToolConfig is the publish/validate-time check: the draft-save
+// security rules plus completeness of the selected auth mode.
+func validateHTTPToolConfig(nodeID string, config map[string]any) []ValidationError {
+	errs := validateHTTPToolAuthConfig(nodeID, config)
+	if authType, _ := config["auth_type"].(string); authType != "oauth2_client_credentials" {
+		return errs
+	}
+	for _, field := range []string{"oauth_token_url", "oauth_client_id", "oauth_client_secret"} {
+		if value, _ := config[field].(string); strings.TrimSpace(value) == "" {
+			errs = append(errs, ValidationError{NodeID: ptr(nodeID), Field: "data.config." + field, Code: "required",
+				Message: field + " is required for oauth2_client_credentials"})
+		}
+	}
+	if tokenURL, _ := config["oauth_token_url"].(string); tokenURL != "" && !secretBindingOnlyPattern.MatchString(tokenURL) &&
+		!strings.HasPrefix(tokenURL, "http://") && !strings.HasPrefix(tokenURL, "https://") {
+		errs = append(errs, ValidationError{NodeID: ptr(nodeID), Field: "data.config.oauth_token_url", Code: "invalid_url",
+			Message: "oauth_token_url must start with http:// or https://"})
+	}
+	return errs
 }
 
 func validateEventToolConfig(nodeID string, config map[string]any) []ValidationError {
@@ -1193,6 +1241,7 @@ func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.
 	router.Get("/v1/edge/deployments", h.edgePollDeployments)
 	router.Get("/v1/edge/workflow-versions/{id}", h.edgeGetWorkflowVersion)
 	router.Get("/v1/edge/deployments/{deployment_id}/model", h.edgeGetDeploymentModel)
+	router.Get("/v1/edge/deployments/{deployment_id}/secrets", h.edgeGetDeploymentSecrets)
 
 	// ── Browser-facing deployment status stream (raw chi: WebSocket upgrade) ────
 	// Auth: the global Auth middleware already validates the JWT for any path
@@ -2088,6 +2137,39 @@ func (h *WorkflowHandler) edgePollDeployments(w http.ResponseWriter, r *http.Req
 		deployments = []domain.WorkflowDeployment{}
 	}
 	jsonOK(w, map[string]any{"data": deployments, "cursor": cursor})
+}
+
+// edgeGetDeploymentSecrets serves a deployment's decrypted ${KEY} values to
+// the Edge that owns it, for in-memory substitution at launch. Values are
+// never logged, and the response is marked uncacheable.
+func (h *WorkflowHandler) edgeGetDeploymentSecrets(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if token == "" {
+		jsonError(w, "missing authorization", http.StatusUnauthorized)
+		return
+	}
+	edge, err := h.edgeUC.ValidateToken(r.Context(), token)
+	if err != nil {
+		jsonError(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	deploymentID := chi.URLParam(r, "deployment_id")
+	values, err := h.workflowUC.GetDeploymentSecretsForEdge(r.Context(), deploymentID, edge.ID)
+	switch {
+	case errors.Is(err, workflowuc.ErrNotFound):
+		jsonError(w, "not found", http.StatusNotFound)
+		return
+	case errors.Is(err, workflowuc.ErrSecretsUnavailable):
+		jsonError(w, "secret bindings are not enabled on this server", http.StatusServiceUnavailable)
+		return
+	case err != nil:
+		// The error names the deployment only; it never carries values.
+		log.Printf("edgeGetDeploymentSecrets: %v", err)
+		jsonError(w, "failed to read secret bindings", http.StatusInternalServerError)
+		return
+	}
+	jsonOK(w, map[string]any{"data": map[string]any{"bindings": values}})
 }
 
 // edgeGetWorkflowVersion returns a published version's definition + runtime
@@ -3222,6 +3304,22 @@ func (h *WorkflowHandler) createDeployment(ctx context.Context, input *CreateDep
 	if err := h.validateDeploymentModels(ctx, p.ID, version.DefinitionJSON); err != nil {
 		return nil, huma.Error422UnprocessableEntity(err.Error())
 	}
+	secretValues, err := workflowuc.ParseSecretValues(input.Body.SecretBindings)
+	if err != nil {
+		return nil, huma.Error422UnprocessableEntity(err.Error())
+	}
+	secretRefs, err := workflowuc.SecretReferences(version.DefinitionJSON)
+	if err != nil {
+		return nil, huma.Error422UnprocessableEntity("workflow definition is invalid")
+	}
+	if err := workflowuc.ValidateSecretValues(secretRefs, secretValues); err != nil {
+		return nil, huma.Error422UnprocessableEntity(err.Error())
+	}
+	if len(secretRefs) > 0 && !edgeHasFeature(edge, workflowuc.EdgeFeatureSecretBindings) {
+		return nil, huma.Error422UnprocessableEntity(fmt.Sprintf(
+			"Edge %q does not report %s; upgrade its edge-agent before deploying a Workflow that uses secret bindings",
+			edge.Name, workflowuc.EdgeFeatureSecretBindings))
+	}
 	var modelVerID *string
 	if input.Body.ModelVersionID != "" {
 		modelVerID = &input.Body.ModelVersionID
@@ -3232,9 +3330,12 @@ func (h *WorkflowHandler) createDeployment(ctx context.Context, input *CreateDep
 		EdgeID:            input.Body.EdgeID,
 		ModelVersionID:    modelVerID,
 		ConfigOverrides:   nestParameterValues(input.Body.ParameterValues),
-		SecretBindings:    []byte(input.Body.SecretBindings),
+		SecretValues:      secretValues,
 		CreatedBy:         claims.UserID,
 	})
+	if errors.Is(err, workflowuc.ErrSecretsUnavailable) {
+		return nil, huma.Error503ServiceUnavailable("secret bindings are not enabled on this server (WORKFLOW_SECRET_KEY is not configured)")
+	}
 	if err != nil {
 		return nil, huma.Error500InternalServerError("failed to create deployment")
 	}
@@ -3277,6 +3378,29 @@ func (h *WorkflowHandler) validateDeploymentModels(ctx context.Context, projectI
 		}
 	}
 	return nil
+}
+
+// edgeHasFeature reports whether the Edge's latest heartbeat listed feature
+// under capabilities.features. Absence (including an older agent that sends
+// no features) means unsupported — see docs/compatibility.md.
+func edgeHasFeature(edge *domain.Edge, feature string) bool {
+	if edge == nil || edge.LastHeartbeatMeta == nil {
+		return false
+	}
+	var meta struct {
+		Capabilities struct {
+			Features []string `json:"features"`
+		} `json:"capabilities"`
+	}
+	if json.Unmarshal(*edge.LastHeartbeatMeta, &meta) != nil {
+		return false
+	}
+	for _, f := range meta.Capabilities.Features {
+		if f == feature {
+			return true
+		}
+	}
+	return false
 }
 
 func validateDeploymentCameraTarget(definition json.RawMessage, edgeID string) error {

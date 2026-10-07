@@ -125,7 +125,9 @@ _sys.modules.setdefault("python_tools", _python_tools_compat)
 
 `
 
-func startPythonMetadataFilter(ctx context.Context, pythonExecutable, workDir, healthDir, userSource string) (*pythonMetadataFilter, error) {
+// extraEnv is appended to the child environment only (used for the
+// deployment's secret bindings); it is never written to the script file.
+func startPythonMetadataFilter(ctx context.Context, pythonExecutable, workDir, healthDir, userSource string, extraEnv ...string) (*pythonMetadataFilter, error) {
 	if userSource == "" {
 		return nil, fmt.Errorf("Python business logic is empty")
 	}
@@ -143,6 +145,7 @@ func startPythonMetadataFilter(ctx context.Context, pythonExecutable, workDir, h
 		}
 		cmd.Env = append(cmd.Env, "PYTHONPATH="+pythonPath)
 	}
+	cmd.Env = append(cmd.Env, extraEnv...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

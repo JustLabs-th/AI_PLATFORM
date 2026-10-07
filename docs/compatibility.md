@@ -41,6 +41,12 @@ Heartbeat should report component version, runtime API version, architecture, an
 capabilities. New work is gated server-side. Absence means unsupported; version-string comparison
 alone must not be used to infer optional behavior.
 
+Registered features:
+
+| Feature | Reported by | Gates |
+|---|---|---|
+| `workflow_secret_bindings_v1` | Edge Agent ≥ 1.9.32 | deployments whose version references `${KEY}` secret bindings (ADR 008) |
+
 Example:
 
 ```json

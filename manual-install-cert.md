@@ -9,6 +9,8 @@
 | `ai.dxfa.srt` | `192.168.100.9` | AI Platform / API Gateway |
 | `git.dxfa.srt` | `192.168.100.7` | Gitea |
 | `registry.dxfa.srt` | `192.168.100.24` | Docker Registry |
+| `iam.dxfa.srt` | `192.168.100.9` | Factory IAM (via the gateway) |
+| `backend.dxfa.srt` | `192.168.100.9` | Threadline and other factory backend services (via the gateway) |
 
 ไฟล์ที่แจกให้เครื่องผู้ใช้มีเพียงไฟล์เดียว:
 

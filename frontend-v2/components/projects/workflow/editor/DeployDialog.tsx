@@ -12,6 +12,7 @@ import {
 } from "@/lib/workflowApi";
 import { listModelVersions } from "@/lib/modelsApi";
 import { findUnknownClassNames } from "@/lib/workflowEditor/classCheck";
+import { secretReferences } from "@/lib/workflowEditor/secretBindings";
 import type { EdgeWithCameras } from "@/lib/projectEdgesApi";
 import type { FlowData, FlowNode } from "@/lib/workflowEditor/types";
 
@@ -75,6 +76,9 @@ export function DeployDialog({
   const [versionId, setVersionId] = useState("");
   const [edgeId, setEdgeId] = useState("");
   const [bindings, setBindings] = useState<Record<string, string>>({});
+  // Deploy-time secret values: kept only while the dialog is open and cleared
+  // on open/close/success. Never persisted or logged; the API never returns them.
+  const [secretValues, setSecretValues] = useState<Record<string, string>>({});
   // Populated once preparation succeeds — a non-blocking heads-up, not a
   // deploy-blocking validation (see classCheck.ts for why this is a
   // heuristic, not a real Python parse).
@@ -88,12 +92,16 @@ export function DeployDialog({
   );
   const selectedEdge = edges.find((e) => e.id === edgeId);
   const edgeCameras = (selectedEdge?.cameras ?? []).filter((c) => c.enabled !== false);
+  // ${KEY} references in the version being deployed; each needs a value.
+  const secretKeys = secretReferences(versions.find((v) => v.id === versionId)?.definition_json);
+  const missingSecrets = secretKeys.filter((key) => !secretValues[key]);
 
   const open = async () => {
     setStep("review");
     setError(null);
     setEdgeId("");
     setBindings({});
+    setSecretValues({});
     setVersionId("");
     setVersions([]);
     setUnknownClassNames([]);
@@ -144,13 +152,15 @@ export function DeployDialog({
 
   const deploy = async () => {
     const missing = cameraNodes.filter((n) => !bindings[String(n.data.nodeKey)]);
-    if (!versionId || !edgeId || missing.length > 0) {
+    if (!versionId || !edgeId || missing.length > 0 || missingSecrets.length > 0) {
       setError(
         !versionId
           ? "No version ready — reopen this dialog to try preparing it again."
           : !edgeId
             ? "Select an Edge."
-            : "Bind a camera for every Camera node."
+            : missing.length > 0
+              ? "Bind a camera for every Camera node."
+              : `Enter a value for every secret binding: ${missingSecrets.join(", ")}.`
       );
       return;
     }
@@ -164,7 +174,9 @@ export function DeployDialog({
         workflow_version_id: versionId,
         edge_id: edgeId,
         parameter_values,
+        secret_bindings: Object.fromEntries(secretKeys.map((key) => [key, secretValues[key]])),
       });
+      setSecretValues({});
       setStep("done");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Deploy failed.");
@@ -179,7 +191,8 @@ export function DeployDialog({
         <Rocket size={14} /> Review &amp; Deploy
       </button>
 
-      <dialog ref={dialogRef} className="modal">
+      {/* onClose covers Cancel, Esc, and the backdrop: secret values never outlive the dialog. */}
+      <dialog ref={dialogRef} className="modal" onClose={() => setSecretValues({})}>
         <div className="modal-box max-w-lg">
           {step === "done" ? (
             <div className="flex flex-col items-center gap-3 py-6 text-center">
@@ -321,6 +334,37 @@ export function DeployDialog({
                       </div>
                     </div>
                   )}
+
+                  {secretKeys.length > 0 && (
+                    <div className="rounded-box border border-base-300 p-3">
+                      <p className="mb-1 text-xs font-semibold">
+                        {cameraNodes.length > 0 ? "4" : "3"} · Secret bindings
+                      </p>
+                      <p className="mb-2 text-[0.7rem] text-base-content/50">
+                        Stored encrypted and delivered only to the selected Edge. Never shown again —
+                        enter them on every deploy.
+                      </p>
+                      <div className="flex flex-col gap-2">
+                        {secretKeys.map((key) => (
+                          <label key={key} className="flex items-center gap-2">
+                            <span className="w-28 shrink-0 truncate font-mono text-xs" title={key}>
+                              {key}
+                            </span>
+                            <input
+                              type="password"
+                              autoComplete="new-password"
+                              spellCheck={false}
+                              className="input input-sm flex-1"
+                              value={secretValues[key] ?? ""}
+                              onChange={(e) =>
+                                setSecretValues((current) => ({ ...current, [key]: e.target.value }))
+                              }
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -336,7 +380,7 @@ export function DeployDialog({
                 <button
                   type="button"
                   onClick={() => void deploy()}
-                  disabled={preparing || busy || !versionId || !edgeId}
+                  disabled={preparing || busy || !versionId || !edgeId || missingSecrets.length > 0}
                   className="btn btn-primary btn-sm"
                 >
                   {busy && <span className="loading loading-spinner loading-xs" />}

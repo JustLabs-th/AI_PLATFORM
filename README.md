@@ -48,7 +48,7 @@ health, and deployment progress.
 
 | Directory | Runtime | Responsibility |
 |---|---|---|
-| [`frontend`](frontend/README.md) | Next.js / TypeScript | Project UI, Workflow editor, monitoring, Event history, Dashboard Builder |
+| [`frontend-v2`](frontend-v2/README.md) | Next.js / TypeScript / Tailwind + daisyUI | Project UI, Workflow editor, monitoring, Event history, Dashboard Builder |
 | [`ai-service`](ai-service/README.md) | Go / PostgreSQL / MinIO | Authenticated control plane, contracts, deployments, Events, analytics |
 | [`ai-worker`](ai-worker/README.md) | Python / CUDA container | Pull-based training, evaluation, prediction, and model artifacts |
 | [`edge-agent`](edge-agent/README.md) | Go / C++ / DeepStream / Python | Camera ingest, TensorRT inference, tracking, metadata logic, evidence, preview |
@@ -113,7 +113,7 @@ Every widget can drill down to the corresponding Event History view.
 ### Prerequisites
 
 - Git
-- Node.js 20+ and npm
+- Node.js 22+ and npm
 - Go versions declared in the component `go.mod` files
 - Docker Engine with Compose v2
 - Python 3.11+ for AI Worker source checks
@@ -125,7 +125,7 @@ Every widget can drill down to the corresponding Event History view.
 Copy example configuration files and replace every placeholder locally:
 
 ```powershell
-Copy-Item frontend/.env.example frontend/.env.local
+Copy-Item frontend-v2/.env.example frontend-v2/.env.local
 Copy-Item ai-service/.env.example ai-service/.env
 Copy-Item ai-worker/python-worker/.env.example ai-worker/python-worker/.env
 Copy-Item edge-agent/.env.example edge-agent/.env
@@ -146,7 +146,7 @@ The AI Service listens on port `8084`. PostgreSQL and MinIO are provided by the 
 ### Start the frontend
 
 ```powershell
-Set-Location frontend
+Set-Location frontend-v2
 npm ci
 npm run dev
 ```
@@ -159,11 +159,12 @@ started only when their features are under test.
 Run checks from the repository root:
 
 ```powershell
-Set-Location frontend
+Set-Location frontend-v2
 npm ci
-npm run typecheck
-npm run lint
 npm run build
+npx tsc --noEmit
+npm run lint
+npm test
 
 Set-Location ../ai-service
 go test ./...

@@ -73,11 +73,7 @@ func writeEventKinds(b *strings.Builder, lc LogicContext) {
 			}
 			fmt.Fprintf(b, "Fields: camera_key (str), frame_num (int), frame_pts_ns (int), occurred_at (str), models %s.\n", modelsShape)
 			b.WriteString("Detect this kind with event.get(\"models\"). It has NO class_name, confidence, bbox, track_id, zone or transition fields at the top level: those live on each object inside models.\n")
-			if kind.Name == eventKindFrame {
-				b.WriteString("Evidence on this kind: snapshot and object_crop are NOT captured (no exact-frame image travels with it); only video_before_sec/video_after_sec are recorded.\n")
-			} else {
-				b.WriteString("Evidence on this kind: snapshot, object_crop and video are all available.\n")
-			}
+			b.WriteString("Evidence on this kind: snapshot is captured when the camera keeps exact frames (GigE cameras, or cameras with zones) and skipped without error otherwise. object_crop needs a single top-level bbox, which this kind does not have, so do not request it. video_before_sec/video_after_sec are recorded only where the camera buffers video (RTSP cameras).\n")
 		case eventKindZone:
 			b.WriteString("Fields: camera_key (str), track_id (int), class_id (int), class_name (str), confidence (float), zone_id (str), zone_name (str), inside (bool), transition (\"entered\" or \"exited\"), bbox ([x, y, w, h] normalized), occurred_at (str). It has no models field.\n")
 			b.WriteString("Detect this kind with event.get(\"transition\"). An \"exited\" event for a track that vanished carries class_id -1, confidence 0 and a zero bbox.\n")
@@ -200,6 +196,9 @@ func writeTools(b *strings.Builder, lc LogicContext) {
 		}
 	}
 	b.WriteString("- tools.logs.info(message) / tools.logs.warning(message) / tools.logs.error(message)\n")
+	if lc.hasTool("http") {
+		b.WriteString("tools.http.get/post return a response object: resp.status_code (int), resp.json(), resp.text, resp.content. They do not raise for HTTP error statuses (check status_code), but they raise on network errors and timeouts, so wrap each call in try/except. Do not use getattr on the response.\n")
+	}
 	b.WriteString("The global tools object is already bound; do not import it. The first argument is always the exact node key shown above. Call nothing else on tools")
 	if len(tools) == 0 {
 		b.WriteString(": no Variables, HTTP, MQTT or PLC node is connected")
@@ -209,9 +208,10 @@ func writeTools(b *strings.Builder, lc LogicContext) {
 
 func writeRules(b *strings.Builder, lc LogicContext) {
 	b.WriteString("\n## Rules\n")
-	b.WriteString("- Exactly one top-level function: def main(event):. Module-level constants are fine; no other def or class.\n")
+	fmt.Fprintf(b, "- The file must define def main(event):. Module-level constants and up to %d module-level helper functions (plain def) are fine; no class, async def, nested def or recursion.\n", maxHelperFunctions)
 	b.WriteString("- Never capture frames, run inference, poll, sleep, or loop forever. No while, async, threads, subprocess, filesystem, sockets, eval, exec, getattr/setattr or dunder names.\n")
-	b.WriteString("- Bounded for loops over lists already inside the event (objects, people, keypoints) are fine for sorting, grouping, counting and OCR assembly. Never loop over range(...), iter(...) or itertools.count/cycle/repeat.\n")
+	b.WriteString("- Bounded for loops over lists already inside the event (objects, people, keypoints) are fine for sorting, grouping, counting and OCR assembly. Never loop over iter(...) or itertools.count/cycle/repeat.\n")
+	b.WriteString("- range is allowed only as range(len(items)), range(len(items) - N), range(N, len(items)), range(N, len(items) - N), or with integer literals up to 999 such as range(3) or range(1, 3); never with a variable such as range(cut1 + 1). Use slices items[start:end], zip(items, items[1:]) and enumerate(items) instead.\n")
 	b.WriteString("- Do not invent node keys, model keys, class names, zones, fields, functions or packages. If the requirement needs something this Workflow lacks, write safe code without it and name what is missing in warnings.\n")
 	b.WriteString("- A condition like \"<class> >= N\" or \"at least N <class>\" counts distinct objects of that class. It is never a confidence threshold unless the requirement says confidence or ความมั่นใจ; confidence is always between 0 and 1.\n")
 	b.WriteString("- Create an EventLog when the requirement's condition holds (or is newly crossed for stateful rules), not for every event.\n")

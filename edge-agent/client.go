@@ -109,6 +109,9 @@ type EdgeCapabilities struct {
 	PythonVersions      []string `json:"python_versions"`
 	RuntimeAPIVersion   string   `json:"runtime_api_version"`
 	CachedRuntimeHashes []string `json:"cached_runtime_hashes"`
+	// Features lists optional behaviours the backend may rely on; absence
+	// means unsupported (docs/compatibility.md).
+	Features []string `json:"features"`
 }
 
 type HeartbeatResponse struct {
@@ -504,6 +507,23 @@ func (c *Client) PostDeploymentStatus(cfg *Config, deploymentID, status, message
 // every call). Returns (nil, nil) on 404 — a node with no trained model
 // available yet, or the deployment/node not found, is a normal, non-error
 // outcome here rather than an HTTPError.
+// GetDeploymentSecrets fetches the ${KEY} values bound to one of this Edge's
+// deployments. The result lives only in memory; never log or persist it.
+func (c *Client) GetDeploymentSecrets(cfg *Config, deploymentID string) (map[string]string, error) {
+	var resp struct {
+		Data struct {
+			Bindings map[string]string `json:"bindings"`
+		} `json:"data"`
+	}
+	if err := c.get("/v1/edge/deployments/"+url.PathEscape(deploymentID)+"/secrets", cfg.APIToken, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Data.Bindings == nil {
+		return map[string]string{}, nil
+	}
+	return resp.Data.Bindings, nil
+}
+
 func (c *Client) GetDeploymentModel(cfg *Config, deploymentID, nodeKey string) (*ModelDownloadInfo, error) {
 	var resp modelDownloadResponse
 	err := c.get(fmt.Sprintf("/v1/edge/deployments/%s/model?node_key=%s", deploymentID, url.QueryEscape(nodeKey)), cfg.APIToken, &resp)

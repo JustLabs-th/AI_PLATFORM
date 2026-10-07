@@ -104,6 +104,9 @@ func (r *fakeRepo) GetDeployment(ctx context.Context, id string) (*domain.Workfl
 	cp := *d
 	return &cp, nil
 }
+func (r *fakeRepo) GetDeploymentSecretBindings(ctx context.Context, id string) (*domain.WorkflowDeployment, error) {
+	return r.GetDeployment(ctx, id)
+}
 func (r *fakeRepo) ListDeployments(ctx context.Context, projectID string) ([]domain.WorkflowDeployment, error) {
 	return nil, nil
 }

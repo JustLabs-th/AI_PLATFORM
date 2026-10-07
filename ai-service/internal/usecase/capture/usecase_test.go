@@ -164,6 +164,9 @@ func (r *fakeMediaRepo) DeleteImage(context.Context, string) error { panic("not 
 func (r *fakeMediaRepo) CountImagesByDataset(context.Context, []string) (map[string]int, error) {
 	panic("not used")
 }
+func (r *fakeMediaRepo) DatasetLabelStats(context.Context, string) (*domain.DatasetLabelStats, error) {
+	panic("not used")
+}
 func (r *fakeMediaRepo) CreateAnnotation(context.Context, *domain.Annotation) error {
 	panic("not used")
 }

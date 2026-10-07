@@ -2,6 +2,9 @@
 
 import { aiFetch } from "@/lib/aiAuth";
 import { getJobMetrics } from "@/lib/jobsApi";
+import { decodeMetrics } from "@/lib/metrics";
+
+export { decodeMetrics, formatMetricValue } from "@/lib/metrics";
 
 /**
  * A project's model versions — every row is a usable set of weights, either
@@ -90,34 +93,3 @@ export function modelVersionLabel(m: ModelVersion): string {
   return m.is_pretrained ? `${base} · pretrained` : base;
 }
 
-/**
- * `metrics` may arrive as an object, a JSON string, or a base64-encoded JSON
- * string — best-effort decode, `null` if none of those work.
- */
-export function decodeMetrics(raw?: unknown): Record<string, unknown> | null {
-  if (!raw) return null;
-  if (typeof raw === "object" && !Array.isArray(raw)) return raw as Record<string, unknown>;
-  if (typeof raw !== "string") return null;
-  const candidates = [raw];
-  try {
-    candidates.push(atob(raw));
-  } catch {
-    // not base64
-  }
-  for (const candidate of candidates) {
-    try {
-      const parsed = JSON.parse(candidate);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      // try next
-    }
-  }
-  return null;
-}
-
-export function formatMetricValue(v: unknown): string {
-  if (typeof v === "number") return v <= 1 ? `${(v * 100).toFixed(1)}%` : v.toFixed(2);
-  return String(v);
-}

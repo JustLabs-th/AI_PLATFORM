@@ -4,6 +4,8 @@ import { Pencil, Trash2 } from "lucide-react";
 import type { DashboardWidget } from "@/lib/dashboardsApi";
 import { AnalyticsWidget } from "./AnalyticsWidget";
 import { EventFeedWidget } from "./EventFeedWidget";
+import { EventTableWidget } from "./EventTableWidget";
+import { LiveWidgetPlaceholder } from "./LiveWidgetPlaceholder";
 
 const SPAN: Record<number, string> = {
   3: "md:col-span-3",
@@ -30,7 +32,6 @@ export function DashboardWidgetCard({
   onEdit,
   onDelete,
 }: DashboardWidgetCardProps) {
-  const isFeed = widget.type === "table" || widget.type === "latest_evidence";
 
   return (
     <div
@@ -38,7 +39,9 @@ export function DashboardWidgetCard({
     >
       <div className="mb-2 flex items-center gap-2">
         <p className="min-w-0 flex-1 truncate text-sm font-semibold">{widget.title}</p>
-        <span className="badge badge-ghost badge-sm shrink-0">{widget.event_type || "All Events"}</span>
+        <span className="badge badge-ghost badge-sm shrink-0">
+          {widget.type === "live" ? widget.camera_key || "Live" : widget.event_type || "All Events"}
+        </span>
         {editing && (
           <>
             <button type="button" onClick={onEdit} aria-label="Edit widget" className="btn btn-ghost btn-square btn-xs">
@@ -56,7 +59,11 @@ export function DashboardWidgetCard({
         )}
       </div>
 
-      {isFeed ? (
+      {widget.type === "live" ? (
+        <LiveWidgetPlaceholder widget={widget} />
+      ) : widget.type === "table" ? (
+        <EventTableWidget projectKey={projectKey} widget={widget} />
+      ) : widget.type === "latest_evidence" ? (
         <EventFeedWidget projectKey={projectKey} widget={widget} />
       ) : (
         <AnalyticsWidget projectKey={projectKey} widget={widget} timeRange={timeRange} />

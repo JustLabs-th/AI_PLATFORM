@@ -5,6 +5,7 @@ import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Plus, Save, Trash
 import { GenericConfig } from "./GenericConfig";
 import { CameraConfig } from "./CameraConfig";
 import { EventConfig } from "./EventConfig";
+import { HttpConfig } from "./HttpConfig";
 import { ModelConfig } from "./ModelConfig";
 import { toolIcon } from "./toolIcon";
 import type { FlowData, FlowNode, ToolManifest } from "@/lib/workflowEditor/types";
@@ -149,6 +150,8 @@ export function NodeSetupTab({
                         edges={edges}
                         onChange={(next) => onUpdateConfig(node.id, next)}
                       />
+                    ) : node.data.toolType === "http" ? (
+                      <HttpConfig config={config} onChange={(next) => onUpdateConfig(node.id, next)} />
                     ) : node.data.toolType === "event" ? (
                       <EventConfig config={config} onChange={(next) => onUpdateConfig(node.id, next)} />
                     ) : node.data.toolType === "model" ? (

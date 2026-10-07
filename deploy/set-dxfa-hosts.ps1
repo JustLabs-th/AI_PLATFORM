@@ -9,6 +9,9 @@ $records = [ordered]@{
     'ai.dxfa.srt'       = '192.168.100.9'
     'git.dxfa.srt'      = '192.168.100.7'
     'registry.dxfa.srt' = '192.168.100.24'
+    # Factory backend (IAM and Threadline) behind the gateway; DNS records are still pending
+    'iam.dxfa.srt'      = '192.168.100.9'
+    'backend.dxfa.srt'  = '192.168.100.9'
 }
 
 Copy-Item -LiteralPath $hostsPath -Destination $backupPath -Force

@@ -278,10 +278,16 @@ bool attach_branch_leg(Manager& manager, WorkflowBranch& branch, CameraSource& s
                     &branch.legs[source.spec.camera_key], nullptr);
   gst_object_unref(queue_src);
 
-  // Only a branch with zones on this camera can raise an event that needs a
-  // snapshot, so the JPEG ring is built for exactly those cameras rather than
-  // encoding every decoded frame of every camera unconditionally.
-  if (branch.zones.count(source.spec.source_id) > 0 && ensure_snapshot_leg(manager, source)) {
+  // Snapshots are kept only where an event can carry one. RTSP: cameras with
+  // zones on this branch get the NVMM JPEG ring. GigE: any camera feeding
+  // inference keeps host frames instead (frame events on OCR-style Workflows
+  // have no zones) — never an extra NVMM consumer, see ensure_host_snapshots.
+  const bool has_zones = branch.zones.count(source.spec.source_id) > 0;
+  if (source.mvs_appsrc) {
+    if ((has_zones || branch.has_inference) && ensure_host_snapshots(source)) {
+      branch.snapshot_sources[source.spec.source_id] = &source;
+    }
+  } else if (has_zones && ensure_snapshot_leg(manager, source)) {
     branch.snapshot_sources[source.spec.source_id] = &source;
   }
   return true;
@@ -297,7 +303,7 @@ bool camera_needs_snapshots(Manager& manager, int source_id) {
 }
 
 void release_snapshot_if_idle(Manager& manager, CameraSource& source) {
-  if (!source.snapshot_sink) return;
+  if (!source.snapshot_sink && !source.host_snapshots.load()) return;
   if (camera_needs_snapshots(manager, source.spec.source_id)) return;
   teardown_snapshot_leg(manager, source);
 }

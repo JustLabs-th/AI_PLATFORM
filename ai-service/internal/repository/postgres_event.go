@@ -161,6 +161,21 @@ func (r *postgresEventRepo) ListEventEvidence(ctx context.Context, eventID strin
 }
 
 func (r *postgresEventRepo) QueryEventAnalytics(ctx context.Context, projectID string, q domain.EventAnalyticsQuery) ([]domain.EventAnalyticsPoint, error) {
+	query, args, err := buildEventAnalyticsSQL(projectID, q)
+	if err != nil {
+		return nil, err
+	}
+	var out []domain.EventAnalyticsPoint
+	if err := r.db.SelectContext(ctx, &out, query, args...); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// buildEventAnalyticsSQL turns a validated analytics query into SQL. Field
+// names only ever reach the SQL through analyticsFieldExpression; every value
+// is a bind parameter.
+func buildEventAnalyticsSQL(projectID string, q domain.EventAnalyticsQuery) (string, []any, error) {
 	args := []any{projectID, q.Start, q.End}
 	where := "project_id=$1 AND occurred_at >= $2 AND occurred_at < $3"
 	if q.EventType != "" {
@@ -174,7 +189,7 @@ func (r *postgresEventRepo) QueryEventAnalytics(ctx context.Context, projectID s
 	for _, filter := range q.Filters {
 		expr, err := analyticsFieldExpression(filter.Field)
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		args = append(args, fmt.Sprint(filter.Value))
 		pos := strconv.Itoa(len(args))
@@ -186,21 +201,21 @@ func (r *postgresEventRepo) QueryEventAnalytics(ctx context.Context, projectID s
 		case "contains":
 			where += " AND COALESCE(" + expr + ",'') ILIKE '%' || $" + pos + " || '%'"
 		default:
-			return nil, fmt.Errorf("unsupported analytics operator")
+			return "", nil, fmt.Errorf("unsupported analytics operator")
 		}
 	}
 
-	keyExpr := "'Total'"
+	keyExpr := ""
 	if q.TimeBucket != "" {
 		unit := map[string]string{"hour": "hour", "day": "day", "week": "week", "month": "month"}[q.TimeBucket]
 		if unit == "" {
-			return nil, fmt.Errorf("unsupported time bucket")
+			return "", nil, fmt.Errorf("unsupported time bucket")
 		}
 		keyExpr = "to_char(date_trunc('" + unit + "',occurred_at),'YYYY-MM-DD\"T\"HH24:MI:SSOF')"
 	} else if q.Dimension != "" {
 		expr, err := analyticsFieldExpression(q.Dimension)
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		keyExpr = "COALESCE(" + expr + ",'Unknown')"
 	}
@@ -209,7 +224,7 @@ func (r *postgresEventRepo) QueryEventAnalytics(ctx context.Context, projectID s
 	if q.Measure != "count" {
 		expr, err := analyticsFieldExpression(q.MeasureField)
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		switch q.Measure {
 		case "sum", "avg", "min", "max":
@@ -217,21 +232,25 @@ func (r *postgresEventRepo) QueryEventAnalytics(ctx context.Context, projectID s
 		case "distinct_count":
 			valueExpr = "COUNT(DISTINCT " + expr + ")::double precision"
 		default:
-			return nil, fmt.Errorf("unsupported analytics measure")
+			return "", nil, fmt.Errorf("unsupported analytics measure")
 		}
 	}
 	limit := q.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
+	if keyExpr == "" {
+		// A single total (KPI). PostgreSQL rejects GROUP BY/ORDER BY on a
+		// string constant ("non-integer constant"), which made every KPI
+		// widget fail; a plain aggregate returns exactly one row, 0 when no
+		// Event matches.
+		query := "SELECT 'Total' AS key,COALESCE(" + valueExpr + ",0) AS value FROM workflow_events WHERE " + where
+		return query, args, nil
+	}
 	args = append(args, limit)
 	query := "SELECT " + keyExpr + " AS key,COALESCE(" + valueExpr + ",0) AS value FROM workflow_events WHERE " + where +
 		" GROUP BY " + keyExpr + " ORDER BY " + keyExpr + " LIMIT $" + strconv.Itoa(len(args))
-	var out []domain.EventAnalyticsPoint
-	if err := r.db.SelectContext(ctx, &out, query, args...); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return query, args, nil
 }
 
 func nullableJSON(value []byte) any {

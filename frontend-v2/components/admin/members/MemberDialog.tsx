@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { Dialog } from "@/components/ui/Dialog";
 import type { AiUser } from "@/lib/aiAuth";
+import { MIN_PASSWORD_LENGTH, isPasswordLongEnough } from "@/lib/usersApi";
 
 interface MemberDialogProps {
   /** null when adding a new member. */
@@ -39,7 +40,7 @@ export function MemberDialog({ user, open, onClose, onSave }: MemberDialogProps)
     });
   }, [open, user]);
 
-  const valid = employeeId.trim() && name.trim() && (user || password.length >= 6);
+  const valid = employeeId.trim() && name.trim() && (user || isPasswordLongEnough(password));
 
   const submit = async () => {
     if (!valid) return;
@@ -122,7 +123,7 @@ export function MemberDialog({ user, open, onClose, onSave }: MemberDialogProps)
                 {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
               </button>
             </label>
-            <p className="-mt-2 text-xs text-base-content/50">At least 6 characters.</p>
+            <p className="-mt-2 text-xs text-base-content/50">At least {MIN_PASSWORD_LENGTH} characters.</p>
           </>
         )}
 

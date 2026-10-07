@@ -18,6 +18,7 @@ import (
 	workflowuc "ai-service/internal/usecase/workflow"
 	"ai-service/pkg/jwt"
 	apimiddleware "ai-service/pkg/middleware"
+	"ai-service/pkg/secretbox"
 	"ai-service/pkg/storage"
 	"context"
 	"fmt"
@@ -85,6 +86,15 @@ func main() {
 	modelUC := modeluc.New(modelRepo)
 	workflowUC := workflowuc.New(workflowRepo)
 	workflowUC.SetDeploymentHub(hub.NewDeploymentHub())
+	secretBox, err := secretbox.FromEnv("WORKFLOW_SECRET_KEY")
+	if err != nil {
+		log.Fatal(err)
+	}
+	if secretBox != nil {
+		workflowUC.SetSecretSealer(secretBox)
+	} else {
+		log.Printf("WORKFLOW_SECRET_KEY is not set: deployments that use ${KEY} secret bindings will be rejected")
+	}
 	pkgUC := packageuc.New(packageRepo, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
 	quicksetupUC := quicksetupuc.New(
 		getEnv("LOGIC_GENERATOR_BASE_URL", getEnv("OLLAMA_BASE_URL", "")),
@@ -190,6 +200,7 @@ func main() {
 	httphandler.NewWorkflowHandler(api, router, workflowUC, projectUC, edgeUC, pkgUC, modelUC, quicksetupUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"), deployStatusHub, originPolicy.AllowsRequest)
 	httphandler.NewEventHandler(api, router, eventUC, projectUC, edgeUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
 	httphandler.NewProjectDashboardHandler(api, dashboardRepo, eventRepo, projectUC)
+	httphandler.NewEdgeDashboardHandler(router, dashboardRepo, edgeUC)
 	httphandler.NewCaptureHandler(api, router, captureUC, edgeUC, mediaUC, projectUC)
 	httphandler.NewLivePreviewHandler(api, router, livePreviewUC, edgeUC, mediaUC, projectUC)
 

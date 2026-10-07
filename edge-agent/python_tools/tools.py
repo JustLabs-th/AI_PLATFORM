@@ -8,6 +8,8 @@ import os
 import sys
 import time
 import json
+import base64
+import urllib.error
 import logging
 import tempfile
 import threading
@@ -106,8 +108,57 @@ def set_event_context(context: Dict[str, Any]):
     _event_context = dict(context or {})
 
 
+# ── Secret bindings ───────────────────────────────────────────────────────────
+# A tool config may reference a deployment secret as ${KEY}. The Edge Agent
+# passes the bound values in AI_WORKFLOW_SECRETS (base64 JSON) to this
+# process only; they are substituted in memory and never logged or written.
+# The pattern must stay identical to edge-agent/workflow_secrets.go and
+# ai-service usecase/workflow/secret_bindings.go.
+
+_SECRET_REFERENCE = re.compile(r"\$\{([A-Z0-9_]{1,128})\}")
+_WORKFLOW_SECRETS_ENV = "AI_WORKFLOW_SECRETS"
+_workflow_secrets: Optional[Dict[str, str]] = None
+
+
+def _load_workflow_secrets() -> Dict[str, str]:
+    """Read and remove the secrets variable once per process, so user code
+    and its subprocesses do not inherit it through os.environ."""
+    global _workflow_secrets
+    if _workflow_secrets is None:
+        raw = os.environ.pop(_WORKFLOW_SECRETS_ENV, "")
+        secrets: Dict[str, str] = {}
+        if raw:
+            try:
+                decoded = json.loads(base64.b64decode(raw).decode("utf-8"))
+            except Exception:
+                raise RuntimeError(f"{_WORKFLOW_SECRETS_ENV} is malformed") from None
+            if not isinstance(decoded, dict):
+                raise RuntimeError(f"{_WORKFLOW_SECRETS_ENV} is malformed")
+            secrets = {str(key): str(value) for key, value in decoded.items()}
+        _workflow_secrets = secrets
+    return _workflow_secrets
+
+
+def _resolve_secret_refs(value: Any, secrets: Dict[str, str], unresolved: set) -> Any:
+    if isinstance(value, str):
+        def substitute(match):
+            key = match.group(1)
+            if key in secrets:
+                return secrets[key]
+            unresolved.add(key)
+            return match.group(0)
+        return _SECRET_REFERENCE.sub(substitute, value)
+    if isinstance(value, dict):
+        return {key: _resolve_secret_refs(item, secrets, unresolved) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_resolve_secret_refs(item, secrets, unresolved) for item in value]
+    return value
+
+
 def configure_workflow(definition: Dict[str, Any], context: Dict[str, Any]):
     """Bind published node configs and immutable deployment context in one call."""
+    secrets = _load_workflow_secrets()
+    unresolved: set = set()
     configs: Dict[str, Dict[str, Any]] = {}
     for node in (definition or {}).get("nodes", []):
         if not isinstance(node, dict) or node.get("type") == "python_main":
@@ -116,10 +167,14 @@ def configure_workflow(definition: Dict[str, Any], context: Dict[str, Any]):
         tool_key = data.get("tool_key")
         if not tool_key:
             continue
-        config = dict(data.get("config") or {})
+        config = _resolve_secret_refs(dict(data.get("config") or {}), secrets, unresolved)
         config["node_id"] = node.get("id")
         config["tool_type"] = data.get("toolType") or data.get("tool_type") or node.get("type")
         configs[tool_key] = config
+    if unresolved:
+        # The Edge Agent refuses to launch with unbound references; reaching
+        # here means a local/test run. Name the keys only, never values.
+        logger.warning(f"[configure_workflow] unresolved secret bindings: {', '.join(sorted(unresolved))}")
     set_tool_configs(configs)
     set_event_context(context)
     for tool_key, config in configs.items():
@@ -298,6 +353,295 @@ def _point_in_polygon(x: float, y: float, polygon: List[List[float]]) -> bool:
 
 # ── 2. HTTP Tool ──────────────────────────────────────────────────────────────
 
+_AUTH_HEADER = "header"
+_AUTH_OAUTH2_CLIENT_CREDENTIALS = "oauth2_client_credentials"
+_OAUTH_RENEW_MARGIN_SECONDS = 60.0
+# After a failed token request, callers get the same error for this long
+# instead of each hitting the (rate-limited) token endpoint again.
+_OAUTH_FAILURE_COOLDOWN_SECONDS = 5.0
+
+
+def _http_auth_type(tool_key: str, cfg: Dict[str, Any]) -> str:
+    auth_type = str(cfg.get("auth_type") or _AUTH_HEADER)
+    if auth_type not in (_AUTH_HEADER, _AUTH_OAUTH2_CLIENT_CREDENTIALS):
+        raise ValueError(f"tools.http: tool {tool_key!r} has unsupported auth_type {auth_type!r}")
+    return auth_type
+
+
+def _urllib_open(tool_key: str, request: Any, timeout: Any, label: str):
+    """Open a urllib request with the HTTP tool's TLS and proxy policy."""
+    import urllib.request
+    import ssl
+    # Internal platform endpoints currently use a legacy RSA
+    # certificate. Keep normal CA verification, but lower OpenSSL
+    # security level only for this explicitly configured fallback
+    # so Jetson's system OpenSSL can negotiate it.
+    context = ssl.create_default_context()
+    try:
+        context.set_ciphers("DEFAULT:@SECLEVEL=0")
+    except ssl.SSLError:
+        pass
+    # urllib does not understand CIDR entries in NO_PROXY.  Edge
+    # to platform traffic must stay on the LAN, never traverse
+    # the outbound proxy (which presents a different certificate).
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPSHandler(context=context),
+    )
+    try:
+        return opener.open(request, timeout=timeout)
+    except Exception as error:
+        # A certificate that will not verify is NOT retried without
+        # verification by default: doing so silently turns every
+        # POST — including to operator-configured external URLs —
+        # into a MITM-open request, and the downgrade is invisible.
+        # An operator who genuinely faces the platform's legacy
+        # self-signed internal cert must opt in explicitly per Edge
+        # with AI_HTTP_TOOL_ALLOW_INSECURE_TLS=1; even then it is
+        # logged loudly on every use.
+        if "CERTIFICATE_VERIFY_FAILED" not in str(error):
+            raise
+        if os.environ.get("AI_HTTP_TOOL_ALLOW_INSECURE_TLS", "").strip().lower() not in ("1", "true", "yes"):
+            raise RuntimeError(
+                f"[{label}] TLS certificate verification failed for {tool_key}: "
+                f"{error}. Install the endpoint's CA on this Edge, or set "
+                f"AI_HTTP_TOOL_ALLOW_INSECURE_TLS=1 to deliberately disable verification "
+                f"for this Edge (unsafe — exposes this request to interception)."
+            ) from error
+        logger.warning(
+            "[%s] SENDING WITHOUT TLS VERIFICATION to %s "
+            "(AI_HTTP_TOOL_ALLOW_INSECURE_TLS is set) — this request can be intercepted",
+            label, tool_key,
+        )
+        insecure = ssl._create_unverified_context()
+        insecure_opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPSHandler(context=insecure),
+        )
+        return insecure_opener.open(request, timeout=timeout)
+
+
+def _post_token_form(tool_key: str, token_url: str, client_id: str, client_secret: str,
+                     form: Dict[str, str], timeout: Any):
+    """POST the client-credentials form with HTTP Basic auth. Returns
+    (status, body). Raised errors carry only the tool key and error type:
+    exception text can include request details."""
+    try:
+        import httpx
+    except ImportError:
+        httpx = None
+    if httpx is not None:
+        try:
+            # Same client and environment proxy rules as the tool's own
+            # httpx requests; httpx verifies TLS by default.
+            response = httpx.post(token_url, data=form, auth=(client_id, client_secret),
+                                  headers={"Accept": "application/json"}, timeout=timeout)
+        except Exception as error:
+            raise RuntimeError(
+                f"tools.http: OAuth2 token request for {tool_key!r} failed: {type(error).__name__}") from None
+        return int(response.status_code), response.content
+
+    import urllib.parse
+    import urllib.request
+    basic = base64.b64encode(f"{client_id}:{client_secret}".encode("utf-8")).decode("ascii")
+    request = urllib.request.Request(
+        token_url,
+        data=urllib.parse.urlencode(form).encode("utf-8"),
+        headers={"Authorization": f"Basic {basic}", "Accept": "application/json",
+                 "Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        with _urllib_open(tool_key, request, timeout, "tools.http.oauth") as response:
+            return int(getattr(response, "status", 200) or 200), response.read()
+    except urllib.error.HTTPError as error:
+        error.close()
+        return int(error.code), b""
+    except RuntimeError as error:
+        if "TLS certificate verification failed" in str(error):
+            raise
+        raise RuntimeError(
+            f"tools.http: OAuth2 token request for {tool_key!r} failed: {type(error).__name__}") from None
+    except Exception as error:
+        raise RuntimeError(
+            f"tools.http: OAuth2 token request for {tool_key!r} failed: {type(error).__name__}") from None
+
+
+def _request_oauth_token(tool_key: str, cfg: Dict[str, Any]):
+    """Fetch one client-credentials access token. Returns (token, expires_in)."""
+    token_url = str(cfg.get("oauth_token_url") or "").strip()
+    client_id = str(cfg.get("oauth_client_id") or "").strip()
+    client_secret = str(cfg.get("oauth_client_secret") or "")
+    audience = str(cfg.get("oauth_audience") or "").strip()
+    missing = [name for name, value in (("oauth_token_url", token_url), ("oauth_client_id", client_id),
+                                        ("oauth_client_secret", client_secret)) if not value]
+    if missing:
+        raise RuntimeError(f"tools.http: tool {tool_key!r} uses oauth2_client_credentials but has no {', '.join(missing)}")
+    for name, value in (("oauth_token_url", token_url), ("oauth_client_id", client_id),
+                        ("oauth_client_secret", client_secret)):
+        if _SECRET_REFERENCE.search(value):
+            raise RuntimeError(
+                f"tools.http: {name} for tool {tool_key!r} is an unresolved secret binding; "
+                f"deploy it with that secret binding")
+    form = {"grant_type": "client_credentials"}
+    if audience:
+        form["audience"] = audience
+    status, body = _post_token_form(tool_key, token_url, client_id, client_secret, form,
+                                    cfg.get("timeout_seconds", 30))
+    if not 200 <= status < 300:
+        raise RuntimeError(f"tools.http: OAuth2 token request for {tool_key!r} failed with HTTP {status}")
+    try:
+        payload = json.loads(body)
+    except (TypeError, ValueError):
+        payload = None
+    token = payload.get("access_token") if isinstance(payload, dict) else None
+    expires_in = payload.get("expires_in") if isinstance(payload, dict) else None
+    token_type = str(payload.get("token_type") or "Bearer") if isinstance(payload, dict) else ""
+    if not isinstance(token, str) or not token:
+        raise RuntimeError(f"tools.http: OAuth2 token response for {tool_key!r} has no access_token")
+    if token_type.lower() != "bearer":
+        raise RuntimeError(f"tools.http: OAuth2 token response for {tool_key!r} has unsupported token_type {token_type!r}")
+    if isinstance(expires_in, bool) or not isinstance(expires_in, (int, float)) or expires_in <= 0:
+        raise RuntimeError(f"tools.http: OAuth2 token response for {tool_key!r} has no valid expires_in")
+    return token, float(expires_in)
+
+
+class _OAuthTokenCache:
+    """In-memory, per-process, per-tool_key client-credentials tokens.
+
+    Renewal is single-flight: a per-tool lock is held across the token request,
+    so concurrent callers (Workflow code and the health-check thread) wait for
+    one request and share its result. Tokens are never logged or persisted.
+    """
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entries: Dict[str, Dict[str, Any]] = {}
+
+    def _entry(self, tool_key: str, cfg: Dict[str, Any]) -> Dict[str, Any]:
+        fingerprint = tuple(str(cfg.get(key) or "") for key in (
+            "oauth_token_url", "oauth_client_id", "oauth_client_secret", "oauth_audience"))
+        with self._lock:
+            entry = self._entries.get(tool_key)
+            if entry is None or entry["fingerprint"] != fingerprint:
+                entry = {"fingerprint": fingerprint, "lock": threading.Lock(), "token": None,
+                         "renew_at": 0.0, "failed_until": 0.0, "failure": ""}
+                self._entries[tool_key] = entry
+            return entry
+
+    def token(self, tool_key: str, cfg: Dict[str, Any]) -> str:
+        entry = self._entry(tool_key, cfg)
+        with entry["lock"]:
+            now = self._clock()
+            if entry["token"] and now < entry["renew_at"]:
+                return entry["token"]
+            if now < entry["failed_until"]:
+                raise RuntimeError(entry["failure"])
+            try:
+                token, expires_in = _request_oauth_token(tool_key, cfg)
+            except Exception as error:
+                entry["token"] = None
+                entry["failed_until"] = self._clock() + _OAUTH_FAILURE_COOLDOWN_SECONDS
+                entry["failure"] = str(error)
+                raise
+            margin = min(_OAUTH_RENEW_MARGIN_SECONDS, expires_in / 2.0)
+            entry.update(token=token, renew_at=self._clock() + expires_in - margin,
+                         failed_until=0.0, failure="")
+            return token
+
+    def invalidate(self, tool_key: str, rejected_token: str):
+        """Drop rejected_token so the next call renews. A token already
+        replaced by a concurrent caller is left alone (one renewal, not N)."""
+        with self._lock:
+            entry = self._entries.get(tool_key)
+        if entry is None:
+            return
+        with entry["lock"]:
+            if entry["token"] == rejected_token:
+                entry["token"] = None
+
+
+_oauth_tokens = _OAuthTokenCache()
+
+
+class HTTPResponse(bytes):
+    """What tools.http returns when httpx is not installed (the Edge's system
+    Python running DeepStream metadata logic has none).
+
+    It is the raw body as before (a bytes subclass, so callers that decode or
+    compare bytes keep working) plus the httpx-style fields the Logic Generator
+    and its dry-run promise: status_code, headers, content, text, json() and
+    raise_for_status(). Like httpx, an HTTP error status is returned, not raised.
+    """
+
+    def __new__(cls, body: bytes, status_code: int, headers: Any = None):
+        response = super().__new__(cls, body or b"")
+        response.status_code = int(status_code)
+        response.headers = dict(headers.items()) if headers is not None else {}
+        return response
+
+    @property
+    def content(self) -> bytes:
+        return bytes(self)
+
+    @property
+    def text(self) -> str:
+        return bytes(self).decode("utf-8", errors="replace")
+
+    def json(self) -> Any:
+        return json.loads(bytes(self).decode("utf-8"))
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+
+def _urllib_response(open_response) -> HTTPResponse:
+    """Run a urllib open() and wrap the result, turning HTTP error statuses
+    into a response instead of an exception (network/TLS errors still raise)."""
+    try:
+        with open_response() as response:
+            return HTTPResponse(response.read(), getattr(response, "status", 200) or 200,
+                                getattr(response, "headers", None))
+    except urllib.error.HTTPError as error:
+        try:
+            body = error.read() or b""
+        finally:
+            error.close()
+        return HTTPResponse(body, error.code, error.headers)
+
+
+def _send_with_auth(tool_key: str, cfg: Dict[str, Any], headers: Dict[str, Any], send):
+    """Apply the tool's auth to headers and call send(headers).
+
+    header mode keeps the original behaviour: auth_header, when set, is the
+    Authorization header. oauth2_client_credentials sends the cached bearer
+    token and, on HTTP 401 only, renews it and retries exactly once; the
+    second response (or error) is returned as-is.
+    """
+    if _http_auth_type(tool_key, cfg) == _AUTH_HEADER:
+        if cfg.get("auth_header"):
+            headers["Authorization"] = cfg.get("auth_header")
+        return send(headers)
+
+    def attempt(token: str):
+        return send({**headers, "Authorization": f"Bearer {token}"})
+
+    token = _oauth_tokens.token(tool_key, cfg)
+    try:
+        result = attempt(token)
+        if getattr(result, "status_code", None) != 401:
+            return result
+    except urllib.error.HTTPError as error:
+        if error.code != 401:
+            raise
+        error.close()
+    _oauth_tokens.invalidate(tool_key, token)
+    logger.info(f"[tools.http] {tool_key}: access token rejected (401); renewing once")
+    return attempt(_oauth_tokens.token(tool_key, cfg))
+
+
 class HTTPTool:
     def get(self, tool_key: str, path: str, **kwargs) -> Any:
         cfg = _tool_configs.get(tool_key, {})
@@ -309,13 +653,18 @@ class HTTPTool:
         try:
             import httpx
             headers = kwargs.pop("headers", {})
-            if cfg.get("auth_header"):
-                headers["Authorization"] = cfg.get("auth_header")
-            return _health_call("http", tool_key, lambda: httpx.get(url, headers=headers, timeout=timeout, **kwargs))
+            return _health_call("http", tool_key, lambda: _send_with_auth(
+                tool_key, cfg, headers, lambda h: httpx.get(url, headers=h, timeout=timeout, **kwargs)))
         except ImportError:
             import urllib.request
-            req = urllib.request.Request(url, headers=kwargs.get("headers", {}))
-            return _health_call("http", tool_key, lambda: urllib.request.urlopen(req, timeout=timeout).read())
+            # Both auth modes go through _send_with_auth here too. This fallback
+            # used to send header mode without auth_header at all, so every GET
+            # from an Edge without httpx reached the API unauthenticated.
+            headers = dict(kwargs.get("headers") or {})
+            return _health_call("http", tool_key, lambda: _send_with_auth(
+                tool_key, cfg, headers,
+                lambda h: _urllib_response(lambda: urllib.request.urlopen(
+                    urllib.request.Request(url, headers=h), timeout=timeout))))
 
     def post(self, tool_key: str, path: str, json_data: Any = None, **kwargs) -> Any:
         cfg = _tool_configs.get(tool_key, {})
@@ -330,67 +679,21 @@ class HTTPTool:
             if json_data is None and "json" in kwargs:
                 json_data = kwargs.pop("json")
             headers = dict(kwargs.pop("headers", {}) or {})
-            if cfg.get("auth_header"):
-                headers["Authorization"] = cfg.get("auth_header")
             try:
                 import httpx
-                return _health_call("http", tool_key, lambda: httpx.post(
-                    url, json=json_data, headers=headers, timeout=timeout, **kwargs))
+                return _health_call("http", tool_key, lambda: _send_with_auth(
+                    tool_key, cfg, headers,
+                    lambda h: httpx.post(url, json=json_data, headers=h, timeout=timeout, **kwargs)))
             except ImportError:
                 import urllib.request
-                import ssl
                 body = json.dumps(json_data).encode("utf-8") if json_data is not None else None
-                request = urllib.request.Request(url, data=body, headers={
-                    **headers, "Content-Type": "application/json"}, method="POST")
-                # Internal platform endpoints currently use a legacy RSA
-                # certificate. Keep normal CA verification, but lower OpenSSL
-                # security level only for this explicitly configured fallback
-                # so Jetson's system OpenSSL can negotiate it.
-                context = ssl.create_default_context()
-                try:
-                    context.set_ciphers("DEFAULT:@SECLEVEL=0")
-                except ssl.SSLError:
-                    pass
-                # urllib does not understand CIDR entries in NO_PROXY.  Edge
-                # to platform traffic must stay on the LAN, never traverse
-                # the outbound proxy (which presents a different certificate).
-                opener = urllib.request.build_opener(
-                    urllib.request.ProxyHandler({}),
-                    urllib.request.HTTPSHandler(context=context),
-                )
-                try:
-                    return _health_call("http", tool_key, lambda: opener.open(
-                        request, timeout=timeout).read())
-                except Exception as error:
-                    # A certificate that will not verify is NOT retried without
-                    # verification by default: doing so silently turns every
-                    # POST — including to operator-configured external URLs —
-                    # into a MITM-open request, and the downgrade is invisible.
-                    # An operator who genuinely faces the platform's legacy
-                    # self-signed internal cert must opt in explicitly per Edge
-                    # with AI_HTTP_TOOL_ALLOW_INSECURE_TLS=1; even then it is
-                    # logged loudly on every use.
-                    if "CERTIFICATE_VERIFY_FAILED" not in str(error):
-                        raise
-                    if os.environ.get("AI_HTTP_TOOL_ALLOW_INSECURE_TLS", "").strip().lower() not in ("1", "true", "yes"):
-                        raise RuntimeError(
-                            f"[tools.http.post] TLS certificate verification failed for {tool_key}: "
-                            f"{error}. Install the endpoint's CA on this Edge, or set "
-                            f"AI_HTTP_TOOL_ALLOW_INSECURE_TLS=1 to deliberately disable verification "
-                            f"for this Edge (unsafe — exposes this request to interception)."
-                        ) from error
-                    logger.warning(
-                        "[tools.http.post] SENDING WITHOUT TLS VERIFICATION to %s "
-                        "(AI_HTTP_TOOL_ALLOW_INSECURE_TLS is set) — this request can be intercepted",
-                        tool_key,
-                    )
-                    insecure = ssl._create_unverified_context()
-                    insecure_opener = urllib.request.build_opener(
-                        urllib.request.ProxyHandler({}),
-                        urllib.request.HTTPSHandler(context=insecure),
-                    )
-                    return _health_call("http", tool_key, lambda: insecure_opener.open(
-                        request, timeout=timeout).read())
+
+                def send(h):
+                    request = urllib.request.Request(url, data=body, headers={
+                        **h, "Content-Type": "application/json"}, method="POST")
+                    return _urllib_response(lambda: _urllib_open(tool_key, request, timeout, "tools.http.post"))
+
+                return _health_call("http", tool_key, lambda: _send_with_auth(tool_key, cfg, headers, send))
         except Exception as e:
             logger.error(f"[tools.http.post] Request failed: {e}")
             raise

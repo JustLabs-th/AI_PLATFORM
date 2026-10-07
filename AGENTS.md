@@ -12,7 +12,7 @@ on the Edge; the central control plane handles configuration and retained data.
 1. Read this file.
 2. Read `PROJECT_STATUS.md` before significant work.
 3. Read `ARCHITECTURE.md` and the relevant ADR before changing an interface or boundary.
-4. Read the subsystem guide (`frontend/CLAUDE.md`, `ai-service/CLAUDE.md`,
+4. Read the subsystem guide (`frontend-v2/CLAUDE.md`, `ai-service/CLAUDE.md`,
    `ai-worker/CLAUDE.md`, or `edge-agent/CLAUDE.md`).
 5. Check the implementation and tests before assuming a feature is absent. If documentation and
    code disagree, investigate and correct the documentation.
@@ -22,7 +22,8 @@ on the Edge; the central control plane handles configuration and retained data.
 
 ## Stack and repository structure
 
-- `frontend/`: Next.js 16, React 19, TypeScript, MUI, React Flow; UI and a small custom Node server.
+- `frontend-v2/`: Next.js 16, React 19, TypeScript, Tailwind CSS 4 + daisyUI, React Flow; the
+  production UI. (The MUI `frontend/` was deleted on 2026-09-30.)
 - `ai-service/`: Go 1.24 control-plane API using Chi/Huma, PostgreSQL, and S3-compatible storage.
 - `ai-worker/`: Python/CUDA pull worker for training, verification, prediction, and model artifacts.
 - `edge-agent/`: Go device agent plus native C++/GStreamer/DeepStream/TensorRT runtime; optional
@@ -38,11 +39,12 @@ NDJSON, Event, and media/signalling contracts; do not import another component's
 Run from the named component directory.
 
 ```powershell
-# Frontend
+# Frontend (frontend-v2)
 npm ci
-npm run typecheck
+npm run build        # first: generates .next/types that tsc needs
+npx tsc --noEmit
 npm run lint
-npm run build
+npm test
 npm run dev
 
 # AI Service
@@ -76,7 +78,7 @@ tests. CI in `.github/workflows/ci.yml` is the baseline for portable checks.
 ## Development conventions
 
 - Keep changes scoped; do not perform unrelated refactors.
-- Follow existing naming and layering. Frontend calls AI Service through `frontend/lib/aiAuth.ts`
+- Follow existing naming and layering. Frontend calls AI Service through `frontend-v2/lib/aiAuth.ts`
   and typed API modules. Backend dependencies flow handler -> use case -> repository -> domain.
 - Prefer extending existing components and contracts over creating parallel implementations.
 - Add or update tests for behavior changes where practical. Report skipped or failed validation.

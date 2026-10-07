@@ -1,6 +1,9 @@
 package auth
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestValidatePassword(t *testing.T) {
 	tests := []struct {
@@ -20,5 +23,17 @@ func TestValidatePassword(t *testing.T) {
 				t.Fatalf("validatePassword() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestIsUniqueViolation(t *testing.T) {
+	for msg, want := range map[string]bool{
+		`pq: duplicate key value violates unique constraint "users_employee_id_key"`: true,
+		`ERROR: duplicate key value violates unique constraint (SQLSTATE 23505)`:     true,
+		`pq: connection refused`: false,
+	} {
+		if got := isUniqueViolation(errors.New(msg)); got != want {
+			t.Errorf("isUniqueViolation(%q) = %v, want %v", msg, got, want)
+		}
 	}
 }
