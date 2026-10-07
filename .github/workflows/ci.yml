@@ -20,7 +20,7 @@ jobs:
       run:
         working-directory: frontend-v2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -42,7 +42,7 @@ jobs:
       run:
         working-directory: ai-service
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: ai-service/go.mod
@@ -72,7 +72,7 @@ jobs:
     env:
       PGPASSWORD: ci
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install PostgreSQL client
         # runner-images:ubuntu-latest ไม่มี psql ติดมา และ step รันเป็น root อยู่แล้ว
         # ถ้าต้องใช้ sudo ต้องเป็น sudo -E เพราะ sudo ปกติจะตัด http_proxy ทิ้ง
@@ -105,7 +105,7 @@ jobs:
       run:
         working-directory: edge-agent
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: edge-agent/go.mod
@@ -124,7 +124,7 @@ jobs:
     name: AI Worker source and image build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -147,7 +147,7 @@ jobs:
     name: Release manifest and documentation
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -192,7 +192,7 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: gitleaks/gitleaks-action@v2
