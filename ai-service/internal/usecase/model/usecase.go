@@ -6,16 +6,34 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
+	"time"
 )
 
 var ErrNotFound = errors.New("not found")
 
+// DefaultJobLease is how long a claimed job stays with its worker without a
+// renewal. Workers heartbeat every 30 s, so this tolerates a few missed beats.
+const DefaultJobLease = 3 * time.Minute
+
+// MaxJobAttempts caps how often an expired job is requeued before it fails.
+const MaxJobAttempts = 3
+
 type UseCase struct {
-	repo repository.ModelRepository
+	repo  repository.ModelRepository
+	lease time.Duration
 }
 
 func New(repo repository.ModelRepository) *UseCase {
-	return &UseCase{repo: repo}
+	return &UseCase{repo: repo, lease: DefaultJobLease}
+}
+
+// SetJobLease overrides the job lease (JOB_LEASE_SECONDS); non-positive is ignored.
+func (uc *UseCase) SetJobLease(d time.Duration) {
+	if d > 0 {
+		uc.lease = d
+	}
 }
 
 type CreateJobParams struct {
@@ -103,12 +121,23 @@ func (uc *UseCase) UpdateWorkerHeartbeat(ctx context.Context, id, status string)
 	return uc.repo.UpdateWorkerHeartbeat(ctx, id, status)
 }
 
-func (uc *UseCase) ClaimNextJobs(ctx context.Context, workerID string, jobTypes []string, maxJobs int) ([]domain.TrainingJob, error) {
-	return uc.repo.ClaimNextJobs(ctx, workerID, jobTypes, maxJobs)
+// ClaimNextJobs claims queued jobs under a lease. requestID should be stable
+// across a worker's retries of the same pull so a lost response is replayed.
+func (uc *UseCase) ClaimNextJobs(ctx context.Context, workerID, requestID string, jobTypes []string, maxJobs int) ([]domain.TrainingJob, error) {
+	return uc.repo.ClaimNextJobs(ctx, workerID, requestID, jobTypes, maxJobs, uc.lease)
 }
 
+// RenewJobLeases keeps a worker's held jobs alive. runningJobIDs nil means an
+// older worker that doesn't report them: renew everything it holds.
+func (uc *UseCase) RenewJobLeases(ctx context.Context, workerID string, runningJobIDs []string) error {
+	return uc.repo.RenewJobLeases(ctx, workerID, runningJobIDs, runningJobIDs == nil, uc.lease)
+}
+
+// UpdateJobProgress records progress (and renews the lease) for a held job.
+// A report for a job that is no longer held is ignored.
 func (uc *UseCase) UpdateJobProgress(ctx context.Context, id string, progress int, message string, metrics []byte) error {
-	if err := uc.repo.UpdateJobStatus(ctx, id, domain.JobStatusRunning, progress, message, metrics); err != nil {
+	held, err := uc.repo.UpdateJobProgress(ctx, id, progress, message, metrics, uc.lease)
+	if err != nil || !held {
 		return err
 	}
 	if len(metrics) > 0 {
@@ -126,8 +155,88 @@ func (uc *UseCase) ListJobMetrics(ctx context.Context, jobID string) ([]domain.J
 	return uc.repo.ListJobMetrics(ctx, jobID)
 }
 
-func (uc *UseCase) FailJob(ctx context.Context, id, errMsg string) error {
+// FailJob ends a non-terminal job (cancelling ones end as cancelled). It
+// reports whether the job changed; a terminal job is left as it is.
+func (uc *UseCase) FailJob(ctx context.Context, id, errMsg string) (bool, error) {
 	return uc.repo.FailJob(ctx, id, errMsg)
+}
+
+// requeueSafe says whether a job can simply be run again after its worker was
+// lost. Jobs that write into a dataset as they go (auto-label predict,
+// augmentation) would duplicate what the lost run already wrote.
+func requeueSafe(j domain.TrainingJob) bool {
+	switch j.JobType {
+	case "train_detect", "train_verify", "infer_test", "predict_video":
+		return true
+	case "predict":
+		var p struct {
+			SaveAnnotations bool `json:"save_annotations"`
+		}
+		if j.Payload != nil {
+			_ = json.Unmarshal(*j.Payload, &p)
+		}
+		return !p.SaveAnnotations
+	default:
+		return false
+	}
+}
+
+// SweepExpiredLeases requeues or closes jobs whose worker stopped renewing.
+func (uc *UseCase) SweepExpiredLeases(ctx context.Context) (requeued, closed int, err error) {
+	jobs, err := uc.repo.ListExpiredJobLeases(ctx, 100)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, j := range jobs {
+		switch {
+		case j.Status == domain.JobStatusRunning && j.Attempts < MaxJobAttempts && requeueSafe(j):
+			ok, err := uc.repo.RequeueExpiredJob(ctx, j.ID,
+				fmt.Sprintf("requeued: worker stopped responding (attempt %d of %d)", j.Attempts, MaxJobAttempts))
+			if err != nil {
+				return requeued, closed, err
+			}
+			if ok {
+				requeued++
+			}
+		default:
+			msg := "worker stopped responding"
+			switch {
+			case j.Status == domain.JobStatusCancelling:
+				msg = "cancelled (worker stopped responding before confirming)"
+			case !requeueSafe(j):
+				msg = "worker stopped responding; not retried automatically because this job writes into the dataset as it runs - check the dataset, then start it again"
+			case j.Attempts >= MaxJobAttempts:
+				msg = fmt.Sprintf("worker stopped responding on %d attempts", j.Attempts)
+			}
+			ok, err := uc.repo.CloseExpiredJob(ctx, j.ID, msg)
+			if err != nil {
+				return requeued, closed, err
+			}
+			if ok {
+				closed++
+			}
+		}
+	}
+	return requeued, closed, nil
+}
+
+// RunLeaseSweeper sweeps expired job leases every interval until ctx ends.
+func (uc *UseCase) RunLeaseSweeper(ctx context.Context, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			requeued, closed, err := uc.SweepExpiredLeases(ctx)
+			if err != nil {
+				log.Printf("job lease sweep failed: %v", err)
+			} else if requeued+closed > 0 {
+				log.Printf("job lease sweep: requeued=%d closed=%d", requeued, closed)
+			}
+		}
+	}
 }
 
 func (uc *UseCase) CancelJob(ctx context.Context, id string) error {
@@ -153,22 +262,16 @@ type CompleteJobParams struct {
 
 // CompleteJobOnly marks a job complete without creating a model version.
 // Used for jobs that don't produce a trained model (e.g. predict/pre-label jobs).
-func (uc *UseCase) CompleteJobOnly(ctx context.Context, jobID string, result []byte, metrics []byte) error {
+// It reports whether the job moved to completed (false = it was not held,
+// e.g. a repeated /complete).
+func (uc *UseCase) CompleteJobOnly(ctx context.Context, jobID string, result []byte, metrics []byte) (bool, error) {
 	return uc.repo.CompleteJob(ctx, jobID, result, metrics)
 }
 
-func (uc *UseCase) CompleteJobWithVersion(ctx context.Context, p CompleteJobParams) error {
-	if err := uc.repo.CompleteJob(ctx, p.JobID, p.Result, p.Metrics); err != nil {
-		return err
-	}
-
-	// Determine next version number
-	existing, err := uc.repo.ListModelVersions(ctx, p.ProjectID)
-	if err != nil {
-		return err
-	}
-	versionNum := len(existing) + 1
-
+// CompleteJobWithVersion completes a held training job and creates its model
+// version atomically. false means the job was not held (already completed,
+// failed or reclaimed) and nothing was created.
+func (uc *UseCase) CompleteJobWithVersion(ctx context.Context, p CompleteJobParams) (bool, error) {
 	var onnxKeyPtr *string
 	if p.OnnxKey != "" {
 		onnxKeyPtr = &p.OnnxKey
@@ -183,11 +286,9 @@ func (uc *UseCase) CompleteJobWithVersion(ctx context.Context, p CompleteJobPara
 	if len(p.Metrics) > 0 {
 		metricsPtr = &p.Metrics
 	}
-
 	mv := &domain.ModelVersion{
 		JobID:          &jobIDPtr,
 		ProjectID:      p.ProjectID,
-		VersionNum:     versionNum,
 		StorageKey:     storageKeyPtr,
 		StorageBucket:  &bucketPtr,
 		OnnxKey:        onnxKeyPtr,
@@ -196,7 +297,7 @@ func (uc *UseCase) CompleteJobWithVersion(ctx context.Context, p CompleteJobPara
 		TaskType:       p.TaskType,
 		OutputMetadata: domain.RawJSON(p.OutputMetadata),
 	}
-	return uc.repo.CreateModelVersion(ctx, mv)
+	return uc.repo.CompleteJobWithVersion(ctx, p.JobID, p.Result, p.Metrics, mv)
 }
 
 // ImportModelParams carries data for importing a pre-trained model.

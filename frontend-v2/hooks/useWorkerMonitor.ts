@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { aiFetch } from "@/lib/aiAuth";
+import { indexDeviceInfo, type WorkerDeviceInfo } from "@/lib/workerGpu";
 
 export interface Worker {
   id: string;
@@ -44,16 +45,25 @@ export function useWorkerMonitor() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Date.now());
+  const [devices, setDevices] = useState<Record<string, WorkerDeviceInfo>>({});
 
   const load = useCallback(async (background = false) => {
     if (background) setRefreshing(true);
     try {
       // A unique URL prevents browser/proxy caches from preserving an old
       // heartbeat while this screen is polling the workers API.
-      const response = await aiFetch(`/workers?_=${Date.now()}`);
+      const [response, deviceResponse] = await Promise.all([
+        aiFetch(`/workers?_=${Date.now()}`),
+        // GPU readings are optional: the worker list must still load without them.
+        aiFetch(`/system/device-info?_=${Date.now()}`).catch(() => null),
+      ]);
       if (!response.ok) throw new Error(`Worker API returned ${response.status}`);
       const body = await response.json();
       setWorkers(Array.isArray(body?.data) ? body.data : []);
+      if (deviceResponse?.ok) {
+        const deviceBody = await deviceResponse.json().catch(() => null);
+        setDevices(indexDeviceInfo(deviceBody?.data));
+      }
       setError("");
       setNow(Date.now());
     } catch (cause) {
@@ -96,5 +106,5 @@ export function useWorkerMonitor() {
     };
   }, [workers, referenceNow]);
 
-  return { workers, loading, refreshing, error, referenceNow, counts, refresh: () => void load(true) };
+  return { workers, devices, loading, refreshing, error, referenceNow, counts, refresh: () => void load(true) };
 }

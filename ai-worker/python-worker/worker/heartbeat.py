@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 from worker.http_client import HttpClient
+from worker.gpu_metrics import collect_gpu_metrics
 from worker.utils import rfc3339_now
 
 
@@ -63,8 +64,11 @@ class HeartbeatLoop:
                     "status": st.get("status", "idle"),
                     "currentJobId": st.get("currentJobId"),
                     "progress": st.get("progress", 0),
+                    "runningJobIds": self._runner.running_job_ids(),
                     "appVersion": os.environ.get("APP_VERSION", "dev"),
-                    "deviceInfo": _DEVICE_INFO,
+                    # Static device facts plus live per-GPU readings (load, VRAM,
+                    # temperature, power) taken at this heartbeat.
+                    "deviceInfo": {**_DEVICE_INFO, "gpus": collect_gpu_metrics()},
                 }
                 resp = self._http.post_json(f"/v1/workers/{self._worker_id}/heartbeat", payload)
                 if isinstance(resp, dict):

@@ -94,29 +94,26 @@ func (r *postgresModelRepo) ListJobs(ctx context.Context, projectID string, stat
 	return rows, err
 }
 
-func (r *postgresModelRepo) UpdateJobStatus(ctx context.Context, id, status string, progress int, message string, metrics []byte) error {
-	if status == domain.JobStatusRunning {
-		if len(metrics) > 0 {
-			_, err := r.db.ExecContext(ctx,
-				`UPDATE training_jobs SET status = $2, progress = $3, progress_msg = $4, metrics = $5, updated_at = NOW(), started_at = COALESCE(started_at, NOW()) WHERE id = $1`,
-				id, status, progress, message, metrics)
-			return err
-		}
-		_, err := r.db.ExecContext(ctx,
-			`UPDATE training_jobs SET status = $2, progress = $3, progress_msg = $4, updated_at = NOW(), started_at = COALESCE(started_at, NOW()) WHERE id = $1`,
-			id, status, progress, message)
-		return err
+// UpdateJobProgress records progress for a job a worker still holds and
+// renews its lease. It never changes status: a late progress report must not
+// turn a cancelling job back into running, or a finished one back into a live one.
+func (r *postgresModelRepo) UpdateJobProgress(ctx context.Context, id string, progress int, message string, metrics []byte, lease time.Duration) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE training_jobs
+		    SET progress = $2, progress_msg = $3, metrics = COALESCE($4, metrics),
+		        lease_expires_at = NOW() + make_interval(secs => $5),
+		        started_at = COALESCE(started_at, NOW()), updated_at = NOW()
+		  WHERE id = $1 AND status IN ('running', 'cancelling')`,
+		id, progress, message, nullableJSON(metrics), lease.Seconds())
+	return affected(res, err)
+}
+
+func affected(res sql.Result, err error) (bool, error) {
+	if err != nil {
+		return false, err
 	}
-	if len(metrics) > 0 {
-		_, err := r.db.ExecContext(ctx,
-			`UPDATE training_jobs SET status = $2, progress = $3, progress_msg = $4, metrics = $5, updated_at = NOW() WHERE id = $1`,
-			id, status, progress, message, metrics)
-		return err
-	}
-	_, err := r.db.ExecContext(ctx,
-		`UPDATE training_jobs SET status = $2, progress = $3, progress_msg = $4, updated_at = NOW() WHERE id = $1`,
-		id, status, progress, message)
-	return err
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func (r *postgresModelRepo) AssignWorker(ctx context.Context, jobID, workerID string) error {
@@ -126,24 +123,29 @@ func (r *postgresModelRepo) AssignWorker(ctx context.Context, jobID, workerID st
 	return err
 }
 
-func (r *postgresModelRepo) CompleteJob(ctx context.Context, id string, result []byte, metrics []byte) error {
-	if len(metrics) > 0 {
-		_, err := r.db.ExecContext(ctx,
-			`UPDATE training_jobs SET status = 'completed', progress = 100, result = $2, metrics = $3, completed_at = NOW(), updated_at = NOW() WHERE id = $1`,
-			id, result, metrics)
-		return err
-	}
-	_, err := r.db.ExecContext(ctx,
-		`UPDATE training_jobs SET status = 'completed', progress = 100, result = $2, completed_at = NOW(), updated_at = NOW() WHERE id = $1`,
-		id, result)
-	return err
+// CompleteJob moves a held job to completed. false means it was no longer
+// running (already finished, failed, or reclaimed) - the caller treats a
+// repeated completion as a no-op.
+func (r *postgresModelRepo) CompleteJob(ctx context.Context, id string, result []byte, metrics []byte) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE training_jobs
+		    SET status = 'completed', progress = 100, result = $2, metrics = COALESCE($3, metrics),
+		        lease_expires_at = NULL, completed_at = NOW(), updated_at = NOW()
+		  WHERE id = $1 AND status IN ('running', 'cancelling')`,
+		id, nullableJSON(result), nullableJSON(metrics))
+	return affected(res, err)
 }
 
-func (r *postgresModelRepo) FailJob(ctx context.Context, id string, errMsg string) error {
-	_, err := r.db.ExecContext(ctx,
-		`UPDATE training_jobs SET status = 'failed', error = $2, completed_at = NOW(), updated_at = NOW() WHERE id = $1`,
+// FailJob ends a non-terminal job: cancelling becomes cancelled, anything else
+// failed. A terminal job is left alone (false).
+func (r *postgresModelRepo) FailJob(ctx context.Context, id string, errMsg string) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE training_jobs
+		    SET status = CASE WHEN status = 'cancelling' THEN 'cancelled' ELSE 'failed' END,
+		        error = $2, lease_expires_at = NULL, completed_at = NOW(), updated_at = NOW()
+		  WHERE id = $1 AND status IN ('queued', 'running', 'cancelling')`,
 		id, errMsg)
-	return err
+	return affected(res, err)
 }
 
 func (r *postgresModelRepo) CancelJob(ctx context.Context, id string) error {
@@ -162,53 +164,173 @@ func (r *postgresModelRepo) ListCancellingJobsForWorker(ctx context.Context, wor
 	return ids, err
 }
 
-func (r *postgresModelRepo) ClaimNextJobs(ctx context.Context, workerID string, jobTypes []string, maxJobs int) ([]domain.TrainingJob, error) {
+// ClaimNextJobs claims up to maxJobs queued jobs for a worker under a lease.
+// requestID (stable across the worker's retries of one pull) makes the call
+// idempotent: if jobs were already claimed under it, those are returned again
+// instead of claiming more.
+func (r *postgresModelRepo) ClaimNextJobs(ctx context.Context, workerID, requestID string, jobTypes []string, maxJobs int, lease time.Duration) ([]domain.TrainingJob, error) {
 	if len(jobTypes) == 0 || maxJobs <= 0 {
 		return nil, nil
 	}
-	// Build a placeholder list for job_type IN ($2, $3, ...)
+	if requestID != "" {
+		var replay []domain.TrainingJob
+		if err := r.db.SelectContext(ctx, &replay,
+			`SELECT * FROM training_jobs
+			  WHERE worker_id = $1 AND claim_request_id = $2 AND status IN ('running', 'cancelling')`,
+			workerID, requestID); err != nil {
+			return nil, err
+		}
+		if len(replay) > 0 {
+			return replay, nil
+		}
+	}
 	placeholders := make([]string, len(jobTypes))
-	args := []any{workerID}
+	args := []any{workerID, nullableString(requestID), lease.Seconds()}
 	for i, jt := range jobTypes {
 		args = append(args, jt)
-		placeholders[i] = fmt.Sprintf("$%d", i+2)
+		placeholders[i] = fmt.Sprintf("$%d", len(args))
 	}
 	args = append(args, maxJobs)
-	maxPlaceholder := fmt.Sprintf("$%d", len(args))
-
-	inClause := strings.Join(placeholders, ", ")
 	q := fmt.Sprintf(`
 		UPDATE training_jobs
-		SET status = 'running', worker_id = $1, started_at = COALESCE(started_at, NOW()), updated_at = NOW()
+		SET status = 'running', worker_id = $1, claim_request_id = $2,
+		    lease_expires_at = NOW() + make_interval(secs => $3), attempts = attempts + 1,
+		    started_at = COALESCE(started_at, NOW()), updated_at = NOW()
 		WHERE id IN (
 			SELECT id FROM training_jobs
 			WHERE status = 'queued' AND job_type IN (%s)
 			ORDER BY created_at ASC
-			LIMIT %s
+			LIMIT $%d
 			FOR UPDATE SKIP LOCKED
 		)
-		RETURNING *`, inClause, maxPlaceholder)
-
+		RETURNING *`, strings.Join(placeholders, ", "), len(args))
 	var jobs []domain.TrainingJob
 	err := r.db.SelectContext(ctx, &jobs, q, args...)
 	return jobs, err
 }
 
+func nullableString(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+// RenewJobLeases extends the leases of a worker's held jobs. With all=false
+// only jobIDs are renewed - a job the worker no longer reports (it restarted,
+// or dropped the job) is left to expire.
+func (r *postgresModelRepo) RenewJobLeases(ctx context.Context, workerID string, jobIDs []string, all bool, lease time.Duration) error {
+	if all {
+		_, err := r.db.ExecContext(ctx,
+			`UPDATE training_jobs SET lease_expires_at = NOW() + make_interval(secs => $2)
+			  WHERE worker_id = $1 AND status IN ('running', 'cancelling')`,
+			workerID, lease.Seconds())
+		return err
+	}
+	if len(jobIDs) == 0 {
+		return nil
+	}
+	query, args, err := sqlx.In(
+		`UPDATE training_jobs SET lease_expires_at = NOW() + make_interval(secs => ?)
+		  WHERE worker_id = ? AND status IN ('running', 'cancelling') AND id::text IN (?)`,
+		lease.Seconds(), workerID, jobIDs)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, r.db.Rebind(query), args...)
+	return err
+}
+
+// ListExpiredJobLeases returns held jobs whose lease has run out.
+func (r *postgresModelRepo) ListExpiredJobLeases(ctx context.Context, limit int) ([]domain.TrainingJob, error) {
+	var jobs []domain.TrainingJob
+	err := r.db.SelectContext(ctx, &jobs,
+		`SELECT * FROM training_jobs
+		  WHERE status IN ('running', 'cancelling') AND lease_expires_at < NOW()
+		  ORDER BY lease_expires_at ASC LIMIT $1`, limit)
+	return jobs, err
+}
+
+// RequeueExpiredJob puts an expired running job back in the queue - only if it
+// is still running with an expired lease (a renewal or completion that raced
+// the sweeper wins).
+func (r *postgresModelRepo) RequeueExpiredJob(ctx context.Context, id, message string) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE training_jobs
+		    SET status = 'queued', worker_id = NULL, claim_request_id = NULL, lease_expires_at = NULL,
+		        progress = 0, progress_msg = $2, updated_at = NOW()
+		  WHERE id = $1 AND status = 'running' AND lease_expires_at < NOW()`,
+		id, message)
+	return affected(res, err)
+}
+
+// CloseExpiredJob ends an expired job: cancelling -> cancelled, running -> failed.
+func (r *postgresModelRepo) CloseExpiredJob(ctx context.Context, id, errMsg string) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE training_jobs
+		    SET status = CASE WHEN status = 'cancelling' THEN 'cancelled' ELSE 'failed' END,
+		        error = $2, lease_expires_at = NULL, completed_at = NOW(), updated_at = NOW()
+		  WHERE id = $1 AND status IN ('running', 'cancelling') AND lease_expires_at < NOW()`,
+		id, errMsg)
+	return affected(res, err)
+}
+
+// CompleteJobWithVersion completes a held training job and creates its model
+// version in one transaction. The version number is the project's next one,
+// serialized per project. false (and no version) when the job was no longer
+// running - a repeated /complete must not create a second version.
+func (r *postgresModelRepo) CompleteJobWithVersion(ctx context.Context, jobID string, result, metrics []byte, mv *domain.ModelVersion) (bool, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx,
+		`UPDATE training_jobs
+		    SET status = 'completed', progress = 100, result = $2, metrics = COALESCE($3, metrics),
+		        lease_expires_at = NULL, completed_at = NOW(), updated_at = NOW()
+		  WHERE id = $1 AND status IN ('running', 'cancelling')`,
+		jobID, nullableJSON(result), nullableJSON(metrics))
+	if ok, err := affected(res, err); err != nil || !ok {
+		return false, err
+	}
+	// Serialize version numbering per project.
+	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM projects WHERE id = $1 FOR UPDATE`, mv.ProjectID); err != nil {
+		return false, err
+	}
+	if err := tx.GetContext(ctx, &mv.VersionNum,
+		`SELECT COALESCE(MAX(version_num), 0) + 1 FROM model_versions WHERE project_id = $1`, mv.ProjectID); err != nil {
+		return false, err
+	}
+	if err := insertModelVersion(ctx, tx, mv); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 // ── Model Versions ────────────────────────────────────────────────────────────
 
 func (r *postgresModelRepo) CreateModelVersion(ctx context.Context, mv *domain.ModelVersion) error {
+	return insertModelVersion(ctx, r.db, mv)
+}
+
+// insertModelVersion writes every artifact key, including onnx_key - it was
+// missing from the insert, so exported ONNX files were uploaded but never
+// recorded on the version.
+func insertModelVersion(ctx context.Context, q sqlx.QueryerContext, mv *domain.ModelVersion) error {
 	if mv.TaskType == "" {
 		mv.TaskType = "detect"
 	}
 	if len(mv.OutputMetadata) == 0 {
 		mv.OutputMetadata = domain.RawJSON(`{}`)
 	}
-	q := `INSERT INTO model_versions (job_id, project_id, version_num, name, storage_key, storage_bucket, metrics, is_pretrained, task_type, output_metadata)
-	      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-	      RETURNING id, created_at`
-	return r.db.QueryRowContext(ctx, q,
+	return q.QueryRowxContext(ctx,
+		`INSERT INTO model_versions (job_id, project_id, version_num, name, storage_key, storage_bucket, onnx_key, metrics, is_pretrained, task_type, output_metadata)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		 RETURNING id, created_at`,
 		mv.JobID, mv.ProjectID, mv.VersionNum, mv.Name,
-		mv.StorageKey, mv.StorageBucket, mv.Metrics, mv.IsPretrained, mv.TaskType, mv.OutputMetadata).
+		mv.StorageKey, mv.StorageBucket, mv.OnnxKey, mv.Metrics, mv.IsPretrained, mv.TaskType, mv.OutputMetadata).
 		Scan(&mv.ID, &mv.CreatedAt)
 }
 

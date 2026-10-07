@@ -61,6 +61,14 @@ type TrainingJob struct {
 	UpdatedAt   time.Time  `db:"updated_at"   json:"updated_at"`
 	StartedAt   *time.Time `db:"started_at"   json:"started_at,omitempty"`
 	CompletedAt *time.Time `db:"completed_at" json:"completed_at,omitempty"`
+	// LeaseExpiresAt is when a claimed job is reclaimed unless its worker
+	// renews it (heartbeat / progress). Nil while queued or terminal.
+	LeaseExpiresAt *time.Time `db:"lease_expires_at" json:"lease_expires_at,omitempty"`
+	// Attempts counts claims; a job is not requeued past MaxJobAttempts.
+	Attempts int `db:"attempts" json:"attempts"`
+	// ClaimRequestID is the worker's pull request id, so a retried pull
+	// replays the jobs it already claimed instead of losing them.
+	ClaimRequestID *string `db:"claim_request_id" json:"-"`
 }
 
 type ModelVersion struct {
@@ -111,6 +119,7 @@ const (
 	JobStatusCancelling = "cancelling"
 	JobStatusCompleted  = "completed"
 	JobStatusFailed     = "failed"
+	JobStatusCancelled  = "cancelled"
 
 	WorkerStatusIdle    = "idle"
 	WorkerStatusBusy    = "busy"

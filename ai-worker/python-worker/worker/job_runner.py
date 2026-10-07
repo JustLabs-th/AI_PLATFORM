@@ -66,6 +66,16 @@ class JobRunner:
                     ev.set()
                     self._log.info("job_cancel_signalled", extra={"jobId": job_id})
 
+    def running_job_ids(self) -> list[str]:
+        """Jobs this process is executing. The heartbeat reports them so the
+        server renews only their leases; anything else it thinks we hold
+        expires and is reclaimed."""
+        with self._lock:
+            return list(self._inflight.keys())
+
+    def handled_job_types(self) -> list[str]:
+        return list(self._handlers.keys())
+
     def status_snapshot(self) -> dict[str, Any]:
         with self._lock:
             if not self._inflight:
@@ -161,6 +171,12 @@ class JobRunner:
                 self._log.info("job_cancelled", extra={"jobId": job_id})
                 self._report_complete(job_id, status="failed", artifacts=[], error="cancelled")
                 return
+            # Several handlers stop early on shutdown by breaking out of their
+            # loop and returning normally - that is a partial run, not a success.
+            # Release it (no report) so the expired lease requeues it.
+            if self._stop_event.is_set():
+                self._log.info("job_released_on_shutdown", extra={"jobId": job_id, "jobType": job_type})
+                return
 
             cleanup_dirs = result.get("cleanup_dirs") or []
             artifacts = result.get("artifacts") or []
@@ -173,6 +189,11 @@ class JobRunner:
             if self._cancel_events.get(job_id, threading.Event()).is_set():
                 self._log.info("job_cancelled", extra={"jobId": job_id})
                 self._report_complete(job_id, status="failed", artifacts=[], error="cancelled")
+            elif self._stop_event.is_set():
+                # This worker is shutting down (deploy/restart), the job did not
+                # fail. Report nothing: its lease expires and the server requeues
+                # it for the next worker instead of recording a failure.
+                self._log.info("job_released_on_shutdown", extra={"jobId": job_id, "jobType": job_type})
             else:
                 self._log.exception("job_failed", extra={"jobId": job_id, "jobType": job_type})
                 self._report_complete(job_id, status="failed", artifacts=[], error=str(e))

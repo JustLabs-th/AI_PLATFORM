@@ -224,14 +224,25 @@ type ModelRepository interface {
 	CreateJob(ctx context.Context, j *domain.TrainingJob) error
 	GetJobByID(ctx context.Context, id string) (*domain.TrainingJob, error)
 	ListJobs(ctx context.Context, projectID string, status string) ([]domain.TrainingJob, error)
-	UpdateJobStatus(ctx context.Context, id, status string, progress int, message string, metrics []byte) error
+	// UpdateJobProgress records progress and renews the lease of a held job;
+	// false when the job is no longer running/cancelling. Never changes status.
+	UpdateJobProgress(ctx context.Context, id string, progress int, message string, metrics []byte, lease time.Duration) (bool, error)
 	AssignWorker(ctx context.Context, jobID, workerID string) error
-	CompleteJob(ctx context.Context, id string, result []byte, metrics []byte) error
-	FailJob(ctx context.Context, id string, errMsg string) error
+	// CompleteJob / FailJob only move non-terminal jobs; false = no-op.
+	CompleteJob(ctx context.Context, id string, result []byte, metrics []byte) (bool, error)
+	FailJob(ctx context.Context, id string, errMsg string) (bool, error)
 	CancelJob(ctx context.Context, id string) error
 	ListCancellingJobsForWorker(ctx context.Context, workerID string) ([]string, error)
-	// ClaimNextJobs atomically claims up to maxJobs queued jobs for a worker.
-	ClaimNextJobs(ctx context.Context, workerID string, jobTypes []string, maxJobs int) ([]domain.TrainingJob, error)
+	// ClaimNextJobs atomically claims up to maxJobs queued jobs for a worker
+	// under a lease; requestID makes a retried pull replay its earlier claim.
+	ClaimNextJobs(ctx context.Context, workerID, requestID string, jobTypes []string, maxJobs int, lease time.Duration) ([]domain.TrainingJob, error)
+	RenewJobLeases(ctx context.Context, workerID string, jobIDs []string, all bool, lease time.Duration) error
+	ListExpiredJobLeases(ctx context.Context, limit int) ([]domain.TrainingJob, error)
+	RequeueExpiredJob(ctx context.Context, id, message string) (bool, error)
+	CloseExpiredJob(ctx context.Context, id, errMsg string) (bool, error)
+	// CompleteJobWithVersion completes a held job and creates its model version
+	// atomically (next version number per project); false = job not held.
+	CompleteJobWithVersion(ctx context.Context, jobID string, result, metrics []byte, mv *domain.ModelVersion) (bool, error)
 
 	CreateModelVersion(ctx context.Context, mv *domain.ModelVersion) error
 	GetModelVersionByID(ctx context.Context, id string) (*domain.ModelVersion, error)

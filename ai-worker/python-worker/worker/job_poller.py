@@ -1,6 +1,7 @@
 import logging
 import threading
 import time
+import uuid
 
 from worker.http_client import HttpClient
 
@@ -18,15 +19,22 @@ class JobPoller:
     def stop(self) -> None:
         self._stopped.set()
 
+    # WorkerType is a hint; the server still decides assignment. Only types
+    # this worker has a handler for are advertised - advertising one it cannot
+    # run (export_onnx) made it claim jobs only to fail them, and leaving one
+    # out (augment_detect) left those jobs queued forever.
+    _TYPE_HINTS = {
+        "training": ["train_detect", "train_verify", "infer_test", "predict", "predict_video", "augment_detect"],
+        "verify": ["train_verify"],
+        "export": [],
+    }
+
     def _supported_job_types(self) -> list[str]:
-        # WorkerType is a hint; the server still decides assignment.
-        if self._cfg.worker_type == "training":
-            return ["train_detect", "train_verify", "infer_test", "predict", "predict_video"]
-        if self._cfg.worker_type == "export":
-            return ["export_onnx"]
-        if self._cfg.worker_type == "verify":
-            return ["train_verify"]
-        return ["train_detect", "train_verify", "export_onnx", "infer_test", "predict", "predict_video"]
+        handled = set(self._runner.handled_job_types())
+        hint = self._TYPE_HINTS.get(self._cfg.worker_type)
+        if hint is None:
+            return sorted(handled)
+        return [t for t in hint if t in handled]
 
     def run(self) -> None:
         interval = max(1, int(self._cfg.job_poll_sec))
@@ -37,9 +45,13 @@ class JobPoller:
                     time.sleep(0.5)
                     continue
 
+                # The request id stays the same across HttpClient's retries of
+                # this one call, so a pull whose response was lost is replayed
+                # by the server instead of claiming (and stranding) more jobs.
                 payload = {
                     "maxJobs": self._runner.available_capacity(),
                     "supportedJobTypes": self._supported_job_types(),
+                    "requestId": str(uuid.uuid4()),
                 }
                 data = self._http.post_json(f"/v1/workers/{self._worker_id}/jobs/pull", payload)
                 jobs = []

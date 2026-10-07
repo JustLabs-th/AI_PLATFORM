@@ -20,6 +20,11 @@ from worker.utils import ensure_dir
 log = logging.getLogger("dataset")
 
 
+# Share of a dataset's images that may fail to download before training is
+# refused (rounded down, so tiny datasets tolerate no failure).
+MAX_DOWNLOAD_FAILURE_RATIO = 0.05
+
+
 def download_dataset(cfg, dataset_id: str, run_id: str, negative_ratio: float = 0.0) -> str:
     """Download dataset and prepare YOLO format.
 
@@ -103,6 +108,7 @@ def download_dataset(cfg, dataset_id: str, run_id: str, negative_ratio: float = 
         ensure_dir(str(base / "labels" / split))
 
     # 6. Download images and write YOLO label files
+    failed_downloads = 0
     for split, split_images in splits.items():
         for img in split_images:
             img_id = img["id"]
@@ -128,6 +134,7 @@ def download_dataset(cfg, dataset_id: str, run_id: str, negative_ratio: float = 
                     "storageKey": storage_key,
                     "error": str(e),
                 })
+                failed_downloads += 1
                 continue
 
             # Write YOLO label file
@@ -151,6 +158,14 @@ def download_dataset(cfg, dataset_id: str, run_id: str, negative_ratio: float = 
                 f.write("\n".join(lines))
                 if lines:
                     f.write("\n")
+
+    # Training on whatever happened to download would report success on a
+    # different dataset than the user labelled. Tolerate a few misses only.
+    if failed_downloads > max(0, int(n * MAX_DOWNLOAD_FAILURE_RATIO)):
+        raise RuntimeError(
+            f"{failed_downloads} of {n} dataset images failed to download — "
+            "check object storage access and try again"
+        )
 
     # 7. Post-download validation — ensure val has at least 1 actual file
     val_images_dir = base / "images" / "val"
