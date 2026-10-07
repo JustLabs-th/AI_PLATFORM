@@ -6,20 +6,25 @@ import {
   Background,
   Controls,
   MiniMap,
+  Panel,
   ReactFlow,
+  SelectionMode,
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { ExternalLink, Fullscreen, Minimize, Save } from "lucide-react";
+import { ExternalLink, Fullscreen, Hand, Minimize, MousePointer2, Save } from "lucide-react";
 import { AdminGuard } from "@/components/auth/AdminGuard";
 import { AssetPalette, readPaletteDrag } from "@/components/monitoring/AssetPalette";
 import { PropertiesPanel } from "@/components/monitoring/PropertiesPanel";
 import { AssetNode } from "@/components/monitoring/nodes/AssetNode";
 import { ZoneNode } from "@/components/monitoring/nodes/ZoneNode";
 import { PipelineEdge } from "@/components/monitoring/edges/PipelineEdge";
+import { HelperLinesOverlay } from "@/components/monitoring/HelperLinesOverlay";
 import { useMonitoringDiagram } from "@/hooks/useMonitoringDiagram";
 import { useMonitoringFleet } from "@/hooks/useMonitoringFleet";
-import { assetCatalog, type AssetType, type DiagramNode } from "@/lib/monitoringDiagram";
+import { assetCatalog, cameraLiveStatus, type AssetType, type DiagramNode } from "@/lib/monitoringDiagram";
+import { parseEdgeResources } from "@/lib/edgeResources";
+import { hostKey, hostLiveStatus, hostResources } from "@/lib/hostMetrics";
 
 const nodeTypes = { asset: AssetNode, zone: ZoneNode };
 const edgeTypes = { pipeline: PipelineEdge };
@@ -50,7 +55,13 @@ export default function ProjectMonitoringPage() {
         const resource = fleet.fleet.find((e) => e.id === resourceId);
         return {
           ...node,
-          data: { ...node.data, liveStatus: resource?.status, label: resource ? resource.name : node.data.label },
+          data: {
+            ...node.data,
+            liveStatus: resource?.status,
+            label: resource ? resource.name : node.data.label,
+            // Stale numbers from an offline Edge would read as live; show them only while online.
+            resources: resource?.status === "online" ? parseEdgeResources(resource.last_heartbeat_meta) : null,
+          },
         };
       }
       if (assetType === "camera") {
@@ -59,10 +70,17 @@ export default function ProjectMonitoringPage() {
           ...node,
           data: {
             ...node.data,
-            liveStatus: match?.camera.enabled ? match.camera.status : match ? "disabled" : undefined,
+            liveStatus: cameraLiveStatus(match?.camera, match?.edge.status),
             label: match ? match.camera.camera_key : node.data.label,
           },
         };
+      }
+      if (node.data.hostKey) {
+        const host = fleet.hosts.find((h) => hostKey(h) === node.data.hostKey);
+        // No source (not configured / unreachable) is not the same as "this VM is gone".
+        const hasSource = fleet.hostsConfigured && !fleet.hostsError;
+        const liveStatus = !hasSource ? "no metrics" : host ? hostLiveStatus(host) : "not found";
+        return { ...node, data: { ...node.data, liveStatus, resources: hasSource ? hostResources(host) : null } };
       }
       return node;
     })
@@ -72,6 +90,22 @@ export default function ProjectMonitoringPage() {
       selectable: diagram.mode === "edit",
       data: { ...node.data, editorMode: diagram.mode },
     }));
+
+  // V = Select tool, H = Pan tool (Edit mode, not while typing in a field).
+  const { mode, setTool } = diagram;
+  useEffect(() => {
+    if (mode !== "edit") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))) return;
+      const key = e.key.toLowerCase();
+      if (key === "v") setTool("select");
+      else if (key === "h") setTool("pan");
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mode, setTool]);
 
   const selectedNode = diagram.nodes.find((n) => n.id === diagram.selectedNodeId);
   const selectedEdge = diagram.edges.find((e) => e.id === diagram.selectedEdgeId);
@@ -145,7 +179,15 @@ export default function ProjectMonitoringPage() {
           style={{ top: isFullscreen ? 12 : 82, bottom: 12, left: 12, right: 12 }}
         >
           {diagram.mode === "edit" ? (
-            <AssetPalette onAddAsset={diagram.addAsset} onAddZone={() => diagram.addZone()} onClear={diagram.clear} />
+            <AssetPalette
+              onAddAsset={diagram.addAsset}
+              onAddZone={() => diagram.addZone()}
+              onClear={diagram.clear}
+              guidesEnabled={diagram.guidesEnabled}
+              onGuidesChange={diagram.setGuidesEnabled}
+              snapToGrid={diagram.snapToGrid}
+              onSnapToGridChange={diagram.setSnapToGrid}
+            />
           ) : (
             <div />
           )}
@@ -156,6 +198,9 @@ export default function ProjectMonitoringPage() {
               projects={fleet.projects}
               fleet={fleet.fleet}
               allCameras={fleet.allCameras}
+              hosts={fleet.hosts}
+              hostsConfigured={fleet.hostsConfigured}
+              hostsError={fleet.hostsError}
               onUpdateNode={diagram.updateSelectedNode}
               onMapProject={diagram.mapProject}
               onUpdateEdge={diagram.updateSelectedEdge}
@@ -195,10 +240,12 @@ export default function ProjectMonitoringPage() {
               e.dataTransfer.dropEffect = "copy";
             }}
             onDrop={handleCanvasDrop}
-            onSelectionChange={({ nodes: selNodes, edges: selEdges }) => {
-              diagram.setSelectedNodeId(selNodes[0]?.id || "");
-              diagram.setSelectedEdgeId(selEdges[0]?.id || "");
-            }}
+            onSelectionChange={({ nodes: selNodes, edges: selEdges }) =>
+              diagram.onSelectionChange(selNodes as DiagramNode[], selEdges)
+            }
+            selectionOnDrag={diagram.mode === "edit" && diagram.tool === "select"}
+            selectionMode={SelectionMode.Full}
+            panOnDrag={diagram.mode === "edit" && diagram.tool === "select" ? [1, 2] : true}
             onNodeContextMenu={(event, node) => {
               if (node.type !== "asset" || node.data.assetType !== "edge") return;
               const mapped = fleet.fleet.find((e) => e.id === node.data.resourceId);
@@ -217,6 +264,8 @@ export default function ProjectMonitoringPage() {
             nodesConnectable={diagram.mode === "edit"}
             elementsSelectable={diagram.mode === "edit"}
             deleteKeyCode={diagram.mode === "edit" ? ["Backspace", "Delete"] : null}
+            snapToGrid={diagram.mode === "edit" && diagram.snapToGrid}
+            snapGrid={[14, 14]}
             minZoom={0.05}
             maxZoom={2}
             fitView
@@ -225,6 +274,36 @@ export default function ProjectMonitoringPage() {
             proOptions={{ hideAttribution: true }}
           >
             <Background color="var(--color-base-300)" gap={28} />
+            {diagram.mode === "edit" && <HelperLinesOverlay lines={diagram.helperLines} />}
+            {diagram.mode === "edit" && (
+              <Panel position="top-center">
+                <div className="flex items-center gap-2 rounded-box border border-base-300 bg-base-100/95 p-1 shadow-md">
+                  <div className="join">
+                    <button
+                      type="button"
+                      onClick={() => diagram.setTool("select")}
+                      className={`btn btn-sm join-item ${diagram.tool === "select" ? "btn-primary" : "btn-ghost"}`}
+                      title="Select (V) — drag on empty canvas to box-select, then drag any selected node to move the group"
+                      aria-pressed={diagram.tool === "select"}
+                    >
+                      <MousePointer2 size={14} /> Select
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => diagram.setTool("pan")}
+                      className={`btn btn-sm join-item ${diagram.tool === "pan" ? "btn-primary" : "btn-ghost"}`}
+                      title="Pan (H) — drag to move the view"
+                      aria-pressed={diagram.tool === "pan"}
+                    >
+                      <Hand size={14} /> Pan
+                    </button>
+                  </div>
+                  {diagram.selectedCount > 1 && (
+                    <span className="badge badge-primary badge-sm mr-1">{diagram.selectedCount} selected</span>
+                  )}
+                </div>
+              </Panel>
+            )}
             <Controls />
             <MiniMap pannable zoomable nodeColor={(node) => (node.type === "zone" ? "var(--color-info)" : "var(--color-neutral)")} />
             <div className="absolute right-3 bottom-3 z-[5] pointer-events-none">

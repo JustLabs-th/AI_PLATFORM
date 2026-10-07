@@ -196,6 +196,23 @@ type MediaRepository interface {
 	ExportDatasetAnnotations(ctx context.Context, datasetID string) ([]ExportAnnotation, error)
 }
 
+// HostRepository reads platform host metrics from the hypervisor (read-only).
+type HostRepository interface {
+	// ListHosts returns the hypervisor node(s) and every non-template VM. VM disk
+	// fields are left nil; use GuestRootDisk for them.
+	ListHosts(ctx context.Context) ([]domain.HostMetrics, error)
+	// GuestRootDisk returns the VM root filesystem usage via its guest agent.
+	GuestRootDisk(ctx context.Context, node string, vmid int) (*domain.DiskUsage, error)
+	// GuestIPv4s returns the VM's IPv4 addresses via its guest agent.
+	GuestIPv4s(ctx context.Context, node string, vmid int) ([]string, error)
+}
+
+// HostExporterRepository scrapes a host's node-exporter. addr is host:port and
+// must already be checked against the configured allowlist.
+type HostExporterRepository interface {
+	Scrape(ctx context.Context, addr string) (*domain.ExporterSample, error)
+}
+
 // ModelRepository handles workers, training jobs, and model versions.
 type ModelRepository interface {
 	RegisterWorker(ctx context.Context, w *domain.Worker) error

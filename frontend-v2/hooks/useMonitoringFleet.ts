@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { listRegistryEdges, type RegistryEdge } from "@/lib/edgeRegistryApi";
+import { listHosts, type HostMetrics } from "@/lib/hostsApi";
 
 /**
  * Cross-project fleet data for the monitoring "Big Picture" diagram — reuses
@@ -13,17 +14,25 @@ export function useMonitoringFleet() {
   const [fleet, setFleet] = useState<RegistryEdge[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [hosts, setHosts] = useState<HostMetrics[]>([]);
+  const [hostsConfigured, setHostsConfigured] = useState(false);
+  const [hostsError, setHostsError] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
-    try {
-      setFleet(await listRegistryEdges());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to load project resources.");
-    } finally {
-      setLoading(false);
+    // Host metrics are optional: a failure there must not hide the Edge fleet.
+    const [edgesResult, hostsResult] = await Promise.allSettled([listRegistryEdges(), listHosts()]);
+    if (edgesResult.status === "fulfilled") setFleet(edgesResult.value);
+    else setError(edgesResult.reason instanceof Error ? edgesResult.reason.message : "Unable to load project resources.");
+    if (hostsResult.status === "fulfilled") {
+      setHosts(hostsResult.value.hosts);
+      setHostsConfigured(hostsResult.value.configured);
+      setHostsError("");
+    } else {
+      setHostsError(hostsResult.reason instanceof Error ? hostsResult.reason.message : "Unable to load host metrics.");
     }
+    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -43,5 +52,5 @@ export function useMonitoringFleet() {
     [fleet]
   );
 
-  return { fleet, projects, allCameras, loading, error, refresh: load };
+  return { fleet, projects, allCameras, hosts, hostsConfigured, hostsError, loading, error, refresh: load };
 }

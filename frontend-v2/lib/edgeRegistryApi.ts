@@ -20,6 +20,8 @@ export interface RegistryEdge {
   last_heartbeat_at?: string;
   platform?: string;
   app_version?: string;
+  /** Last heartbeat body (object or base64 JSON) — read it with `parseEdgeResources`. */
+  last_heartbeat_meta?: unknown;
   cameras?: Array<{ id: string; camera_key: string; enabled: boolean; status?: string }>;
 }
 
