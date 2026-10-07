@@ -24,6 +24,7 @@ import { useMonitoringDiagram } from "@/hooks/useMonitoringDiagram";
 import { useMonitoringFleet } from "@/hooks/useMonitoringFleet";
 import { assetCatalog, cameraLiveStatus, type AssetType, type DiagramNode } from "@/lib/monitoringDiagram";
 import { parseEdgeResources } from "@/lib/edgeResources";
+import { hostKey, hostLiveStatus, hostResources } from "@/lib/hostMetrics";
 
 const nodeTypes = { asset: AssetNode, zone: ZoneNode };
 const edgeTypes = { pipeline: PipelineEdge };
@@ -73,6 +74,13 @@ export default function ProjectMonitoringPage() {
             label: match ? match.camera.camera_key : node.data.label,
           },
         };
+      }
+      if (node.data.hostKey) {
+        const host = fleet.hosts.find((h) => hostKey(h) === node.data.hostKey);
+        // No source (not configured / unreachable) is not the same as "this VM is gone".
+        const hasSource = fleet.hostsConfigured && !fleet.hostsError;
+        const liveStatus = !hasSource ? "no metrics" : host ? hostLiveStatus(host) : "not found";
+        return { ...node, data: { ...node.data, liveStatus, resources: hasSource ? hostResources(host) : null } };
       }
       return node;
     })
@@ -190,6 +198,9 @@ export default function ProjectMonitoringPage() {
               projects={fleet.projects}
               fleet={fleet.fleet}
               allCameras={fleet.allCameras}
+              hosts={fleet.hosts}
+              hostsConfigured={fleet.hostsConfigured}
+              hostsError={fleet.hostsError}
               onUpdateNode={diagram.updateSelectedNode}
               onMapProject={diagram.mapProject}
               onUpdateEdge={diagram.updateSelectedEdge}

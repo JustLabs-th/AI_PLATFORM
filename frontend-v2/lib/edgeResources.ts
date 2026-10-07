@@ -9,6 +9,8 @@ export interface EdgeResources {
   gpuPercent?: number;
   ramUsedBytes?: number;
   ramTotalBytes?: number;
+  /** RAM "used" counts page cache (a hypervisor's view of a guest) — label it so. */
+  ramIncludesCache?: boolean;
   diskUsedPercent?: number;
   temperatureC?: number;
   uptimeSec?: number;
@@ -38,6 +40,11 @@ export function parseEdgeResources(meta: unknown): EdgeResources | null {
   };
   const hasData = Boolean(out.ramTotalBytes || out.cpuPercent || out.uptimeSec || out.diskUsedPercent);
   return hasData ? out : null;
+}
+
+/** Whole percent, or one decimal below 10 % so a near-idle host doesn't read "0%". */
+export function formatPercent(value: number): string {
+  return value < 10 ? `${value.toFixed(1)}%` : `${Math.round(value)}%`;
 }
 
 export function formatBytesGB(bytes: number): string {

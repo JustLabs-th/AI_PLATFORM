@@ -4,7 +4,7 @@ How the Monitoring "Big Picture" gets complete, current host numbers: GPU on Edg
 refresh while the page is open, and CPU/RAM for the platform servers. The workspace `plan.md`
 tracks this item and points here.
 
-- Status: Planned (nothing in this file is implemented)
+- Status: Phase C delivered for Proxmox VMs (2026-10-07); Phases A and B planned; bare-metal workers planned
 - Date: 2026-10-07
 - Requested: "เอาข้อมูล CPU GPU RAM AND OTHER มาแสดงที่ node edge ด้วยสิ หรือของ server ด้วยก็ดี",
   then "เขียนเป็นแผนไว้ก่อน".
@@ -97,3 +97,34 @@ Then:
 1. Phase A (fixes the visible gap; edge-agent only, verified on .245 and the x86 Edge).
 2. Phase B (small, frontend only).
 3. Phase C after the questions above are answered.
+
+## Phase C — what was built (2026-10-07, supersedes the options table above)
+
+The user chose **Proxmox** ("proxmax"). Nothing is installed on the VMs except the QEMU guest agent.
+
+- **Source:** Proxmox VE 9.1.1 on `jm-server` (192.168.100.8). A read-only API token
+  `monitor@pve!tianyan` with role `PVEAuditor` is in `~/.env` on 100.5 (`PROXMOX_API_URL`,
+  `PROXMOX_TOKEN_ID`, `PROXMOX_TOKEN_SECRET`). `PROXMOX_TLS_FINGERPRINT` pins Proxmox's self-signed
+  certificate (SHA-256 `78:9D:CE:...:07:29`, expires 2028-02-29). Without the pin the client uses
+  normal CA checks, which a self-signed certificate fails. TLS verification is never turned off.
+- **Guest agent:** `qemu-guest-agent` is installed and active on VMs 100.4/.5/.6/.7/.9/.11/.13/.24.
+  It was installed offline: the VMs have no internet access. The packages were downloaded on the
+  dev machine and their SHA-256 checked against each target's apt index. 100.14 (`jm-lot`, VM 108)
+  is not done yet (its host key is unverified), so its disk reads n/a.
+- **ai-service:** `GET /v1/admin/hosts`, system admins only. `pkg/proxmox` is a read-only client
+  with the TLS pin, and its errors never carry the token. `repository.HostRepository` is backed by
+  `proxmox_hosts.go`. `cluster/resources` gives the hypervisor node and the non-template VMs. A
+  VM's `maxdisk` is the image size, not usage, so it is never reported as disk. VM disk comes from
+  the guest agent `get-fsinfo`: the `/` filesystem, else the largest one. The usecase
+  (`usecase/hostmetrics`) caches for 15 s, asks guest agents 4 at a time with a 1.5 s timeout each,
+  and a failing agent leaves only that VM's disk empty. The status codes are 503 when not
+  configured and 502 when the source fails (the detail is logged, not returned).
+- **Frontend:** the Properties panel of any non-Edge/Camera asset has a "Map host (Proxmox)"
+  select. The mapping is stored as `hostKey`: `vm:<vmid>` (VMs share hostnames, e.g. two
+  `jm-frontend`) or `node:<name>`. The node shows status plus CPU/RAM/disk bars and uptime with the
+  same component as Edge nodes. A node shows "no metrics" when the source is unconfigured or
+  unreachable, and "not found" when the VM is gone.
+- **RAM caveat:** Proxmox's VM `mem` includes the guest page cache, so RAM reads high. For example,
+  jm-core-01 shows 15.3/16.0 GB.
+- **Still open:** bare-metal workers 100.25/100.26 are not in Proxmox. They need node-exporter (plus
+  `nvidia-smi` for GPU), installed offline. Phases A and B are unchanged.

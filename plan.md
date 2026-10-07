@@ -5362,3 +5362,95 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
 - **Phase C (Server nodes):** needs the user's decision. The recommendation is node-exporter on
   each VM plus an admin-only ai-service proxy with a server-side allowlist. There are three open
   questions in the plan.
+
+### 2026-10-07 (Monitoring: Proxmox host metrics on Server nodes) — Completed
+
+- **Request:** "แล้วพวก cpu ram ของ proxmax ทำยังไงต่อ" → the user created a read-only Proxmox token
+  and put it in `~/.env` on 100.5. Details are in `docs/plans/host-resource-metrics.md` (Phase C, as
+  built).
+- **Delivered:**
+  - ai-service `GET /v1/admin/hosts`, admin only, read through `pkg/proxmox` with a pinned TLS
+    certificate. It returns the hypervisor and every VM with CPU/RAM/uptime/status, and VM disk
+    from the QEMU guest agent. It caches for 15 s.
+  - frontend: "Map host (Proxmox)" on Server/other asset nodes, with CPU/RAM/disk/uptime bars.
+  - QEMU guest agent installed offline on 8 VMs.
+- **Verification:**
+  - ai-service: `go build`, `go vet`, and `go test ./...` pass except the two known
+    `usecase/quicksetup` dry-run tests (pre-existing; the local sandbox Python cannot start).
+  - The new tests: client (pin accepted/rejected, an unpinned self-signed certificate rejected, no
+    token in errors, node name path-escaped), repository (production-shaped data; templates and
+    containers skipped; VM image size never used as disk; root filesystem preferred), usecase
+    (not-configured; one guest-agent failure does not fail the list; stopped VMs are not queried;
+    TTL cache; errors not cached) and handler (unauthenticated 401, member 403, admin 200, 503,
+    502, no upstream detail leaked).
+  - Three invariants were broken on purpose (pin check, VM disk source, admin check). Each made its
+    test fail.
+  - **Real Proxmox:** a temporary probe binary, built from the same client, repository and
+    usecase, ran on 100.5 with the real token. It listed jm-server and 9 VMs with real CPU/RAM. Disk
+    came from the guest agent for 8 VMs (jm-lot: n/a, no agent). A wrong pin was rejected by the
+    real server. The probe was removed from the repo and the host.
+  - frontend: `npm test` 43/43, `tsc`, eslint and `npm run build` pass. Playwright with a mocked
+    `/admin/hosts`: a mapped VM node shows "CPU 0.3% · RAM 3.2/8.0 GB · Disk 13% · Up 46d 21h";
+    mapping through the select works; with 503 the panel says "not configured" and the nodes show
+    "no metrics".
+- **Deployed 2026-10-07:** `ai-service:1.10.28-host-metrics` and `ai-frontend-v2:1.0.19-host-metrics`
+  (`PROXMOX_TLS_FINGERPRINT` added to `~/.env`). Checked: health, `PROXMOX_*` present in the
+  container, no "host metrics disabled" log, route registered, 401 unauthenticated via the gateway.
+- **Version:** `ai_service` 0.1.14→0.1.15, `frontend` 0.1.17→0.1.18, `platform_version`
+  0.1.45→0.1.46.
+
+### 2026-10-07 (host metrics: real RAM via node-exporter, bare-metal workers) — Completed
+
+- **Why:** the user asked why the "AI server" RAM showed full. On jm-core-01 (100.5) `free` showed
+  1.1 GB used, 14 GB buff/cache and 14 GB available. Nothing was wrong: Proxmox's VM `mem` counts
+  the guest page cache (mostly MinIO's files). The user chose node-exporter on every host, with
+  basic auth.
+- **Exporter install (offline):** `prometheus-node-exporter` 1.7.0-1ubuntu0.3 (24.04) / 1.10.2-1
+  (26.04). The packages were verified against each target's apt index SHA-256. Basic auth uses
+  user `tianyan` and a random password generated on 100.5 into `~/.env` (`NODE_EXPORTER_USER`,
+  `NODE_EXPORTER_PASSWORD`; never printed; backup `~/.env.bak-before-node-exporter`). The hosts
+  hold only the bcrypt hash in `/etc/prometheus/node-exporter-web.yml`. The install script masks
+  the service during `dpkg -i`, so it is never up without auth. The first run failed on 26.04
+  because the package does not create `/etc/prometheus`; the script now does.
+  - **Done:** 100.13. Checked from 100.5: no auth 401, wrong password 401, correct password returns
+    metrics (MemAvailable 7.08/7.76 GB, against Proxmox's 5.6 GB "used").
+  - **Done on all 10 hosts** (100.4/.5/.6/.7/.9/.11/.13/.24 and bare-metal 100.25/.26): active,
+    unauthenticated 401. ufw was enabled on 100.4/.6/.7/.9/.11/.24, so each got
+    `ufw allow from 192.168.100.5 to any port 9100 proto tcp`. 100.13 → 100.4:9100 is still
+    blocked (checked).
+- **ai-service:**
+  - `pkg/nodeexporter` is a basic-auth scraper with a minimal text-format parser, plus
+    `repository.HostExporterRepository`.
+  - Proxmox `GuestIPv4s` comes from the guest agent `network-get-interfaces`.
+  - The usecase picks each VM's first IPv4 inside `NODE_EXPORTER_ALLOWED_CIDR` (default
+    192.168.100.0/24; loopback and docker bridges excluded) and scrapes `:9100`.
+  - **Memory:** total − MemAvailable, with `mem_excludes_cache: true`. When the exporter is
+    missing or down, Proxmox's figure stays, marked as including cache.
+  - **Disk:** the guest agent first, else the exporter's `/` filesystem.
+  - **Bare-metal:** servers come from `NODE_EXPORTER_HOSTS` ("name=ip,..."; entries outside the
+    CIDR are skipped and logged), with kind `server`. CPU % is taken from two samples 1 s apart;
+    an unreachable server shows offline.
+  - Every scrape target is bounded by the server-side CIDR, so a guest cannot steer the server to
+    another address.
+- **frontend:** a "RAM*" label plus tooltip when a VM's RAM is still Proxmox's figure. Bare-metal
+  servers appear in "Map host" as `name (server)` (`hostKey` `server:<name>`).
+- **Verification:**
+  - Go: `go build`, `go vet`, and `go test ./...` pass except the two known `usecase/quicksetup`
+    failures. New tests: the parser (on a real response shape), basic auth and 401, memory from
+    MemAvailable, guest addresses outside the allowlist (loopback, 10/8, link-local, docker,
+    IPv6) never scraped, Proxmox memory kept when the exporter is down, bare-metal CPU 25 % from
+    two samples, unreachable or outside-CIDR servers offline, and env parsing (defaults, bad
+    entries skipped and logged without the password, invalid CIDR/port disable).
+  - Removing the allowlist check made three tests fail.
+  - frontend: 44/44, `tsc`, eslint and build pass.
+- **Deployed 2026-10-07:** `ai-service:1.10.29-node-exporter` (`NODE_EXPORTER_HOSTS` added to
+  `~/.env`) and `ai-frontend-v2:1.0.20-node-exporter`. Checked:
+  - health, and env keys present in the container;
+  - the container reaches the exporters;
+  - from 100.5, an authenticated read of all 10 exporters gives used RAM excluding cache
+    (100.5: 0.9/15.6 GB, where Proxmox said 15.3; VMs 0.6–1.6 GB; workers 10.7/62.2 and 11.2/60.9 GB).
+- **Not verified:** the admin-logged-in page against production (no admin login in this session).
+- **Still open:** GPU on the bare-metal workers (needs an `nvidia-smi` textfile collector); 100.14
+  (`jm-lot`): guest agent + exporter, waiting on its host key.
+- **Version:** `ai_service` 0.1.15→0.1.16, `frontend` 0.1.18→0.1.19, `platform_version`
+  0.1.46→0.1.47.

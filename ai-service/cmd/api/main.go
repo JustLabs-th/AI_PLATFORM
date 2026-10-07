@@ -203,6 +203,7 @@ func main() {
 	httphandler.NewEdgeDashboardHandler(router, dashboardRepo, edgeUC)
 	httphandler.NewCaptureHandler(api, router, captureUC, edgeUC, mediaUC, projectUC)
 	httphandler.NewLivePreviewHandler(api, router, livePreviewUC, edgeUC, mediaUC, projectUC)
+	httphandler.NewHostHandler(api, newHostMetrics())
 
 	router.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 		if err := db.Ping(); err != nil {

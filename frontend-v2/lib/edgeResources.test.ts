@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatUptime, loadTone, parseEdgeResources, temperatureTone } from "./edgeResources";
+import { formatPercent, formatUptime, loadTone, parseEdgeResources, temperatureTone } from "./edgeResources";
 
 // Shape copied from a production heartbeat (edge-8gb-tl5, 2026-10-07).
 const real = {
@@ -59,4 +59,10 @@ test("formatting and tones", () => {
   assert.equal(loadTone(95), "error");
   assert.equal(temperatureTone(80.25), "warning");
   assert.equal(temperatureTone(56), "success");
+});
+
+test("percent formatting keeps one decimal below 10 %", () => {
+  assert.equal(formatPercent(0.3), "0.3%");
+  assert.equal(formatPercent(9.96), "10.0%");
+  assert.equal(formatPercent(50.5), "51%");
 });

@@ -7,8 +7,8 @@ import { EdgeResourceStats } from "@/components/monitoring/nodes/EdgeResourceSta
 export function AssetNode({ data, selected }: NodeProps<DiagramNode>) {
   const type = String(data.assetType || "server") as AssetType;
   const color = statusColor(data.liveStatus);
-  const isMappedResource = type === "edge" || type === "camera";
-  const resources = type === "edge" ? (data.resources as EdgeResources | null | undefined) : null;
+  const isMappedResource = type === "edge" || type === "camera" || Boolean(data.hostKey);
+  const resources = type !== "camera" ? (data.resources as EdgeResources | null | undefined) : null;
 
   return (
     <div

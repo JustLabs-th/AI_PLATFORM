@@ -3,6 +3,8 @@
 import type { Edge } from "@xyflow/react";
 import type { RegistryEdge } from "@/lib/edgeRegistryApi";
 import type { DiagramNode } from "@/lib/monitoringDiagram";
+import type { HostMetrics } from "@/lib/hostsApi";
+import { hostKey, hostOptionLabel } from "@/lib/hostMetrics";
 
 interface PropertiesPanelProps {
   node?: DiagramNode;
@@ -10,6 +12,9 @@ interface PropertiesPanelProps {
   projects: [string, string][];
   fleet: RegistryEdge[];
   allCameras: { camera: NonNullable<RegistryEdge["cameras"]>[number]; edge: RegistryEdge }[];
+  hosts: HostMetrics[];
+  hostsConfigured: boolean;
+  hostsError: string;
   onUpdateNode: (patch: Record<string, unknown>) => void;
   onMapProject: (projectId: string, projectName: string) => void;
   onUpdateEdge: (patch: Partial<Edge>, dataPatch?: Record<string, unknown>) => void;
@@ -23,6 +28,9 @@ export function PropertiesPanel({
   projects,
   fleet,
   allCameras,
+  hosts,
+  hostsConfigured,
+  hostsError,
   onUpdateNode,
   onMapProject,
   onUpdateEdge,
@@ -115,6 +123,30 @@ export function PropertiesPanel({
                     </option>
                   ))}
               </select>
+            </fieldset>
+          )}
+
+          {node.type === "asset" && node.data.assetType !== "edge" && node.data.assetType !== "camera" && (
+            <fieldset className="fieldset">
+              <legend className="fieldset-legend">Map host (Proxmox)</legend>
+              {hostsError ? (
+                <p className="text-xs text-error">{hostsError}</p>
+              ) : !hostsConfigured ? (
+                <p className="text-xs text-base-content/50">Host metrics are not configured on the server.</p>
+              ) : (
+                <select
+                  value={String(node.data.hostKey || "")}
+                  onChange={(e) => onUpdateNode({ hostKey: e.target.value })}
+                  className="select select-sm w-full"
+                >
+                  <option value="">Not mapped</option>
+                  {hosts.map((h) => (
+                    <option key={hostKey(h)} value={hostKey(h)}>
+                      {hostOptionLabel(h)}
+                    </option>
+                  ))}
+                </select>
+              )}
             </fieldset>
           )}
 

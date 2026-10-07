@@ -1,5 +1,6 @@
 import {
   formatBytesGB,
+  formatPercent,
   formatUptime,
   loadTone,
   temperatureTone,
@@ -9,10 +10,10 @@ import {
 const PROGRESS = { success: "progress-success", warning: "progress-warning", error: "progress-error" } as const;
 const TEXT = { success: "text-success", warning: "text-warning", error: "text-error" } as const;
 
-function Meter({ label, percent, value }: { label: string; percent: number; value: string }) {
+function Meter({ label, percent, value, title }: { label: string; percent: number; value: string; title?: string }) {
   const clamped = Math.min(100, Math.max(0, percent));
   return (
-    <div className="grid grid-cols-[2.2rem_1fr_auto] items-center gap-1.5">
+    <div className="grid grid-cols-[2.2rem_1fr_auto] items-center gap-1.5" title={title}>
       <span className="text-[10px] font-semibold text-base-content/60">{label}</span>
       <progress className={`progress h-1.5 ${PROGRESS[loadTone(clamped)]}`} value={clamped} max={100} />
       <span className="font-mono text-[10px] tabular-nums">{value}</span>
@@ -29,20 +30,25 @@ export function EdgeResourceStats({ resources }: { resources: EdgeResources }) {
   return (
     <div className="flex flex-col gap-1 border-t border-base-300 px-2.5 py-2">
       {resources.cpuPercent !== undefined && (
-        <Meter label="CPU" percent={resources.cpuPercent} value={`${Math.round(resources.cpuPercent)}%`} />
+        <Meter label="CPU" percent={resources.cpuPercent} value={formatPercent(resources.cpuPercent)} />
       )}
       {resources.gpuPercent !== undefined && (
-        <Meter label="GPU" percent={resources.gpuPercent} value={`${Math.round(resources.gpuPercent)}%`} />
+        <Meter label="GPU" percent={resources.gpuPercent} value={formatPercent(resources.gpuPercent)} />
       )}
       {ramPercent !== undefined && (
         <Meter
-          label="RAM"
+          label={resources.ramIncludesCache ? "RAM*" : "RAM"}
+          title={
+            resources.ramIncludesCache
+              ? "Hypervisor figure — includes the guest's page cache, so it reads higher than real use. Install node-exporter on this VM for real usage."
+              : undefined
+          }
           percent={ramPercent}
           value={`${formatBytesGB(resources.ramUsedBytes ?? 0)}/${formatBytesGB(resources.ramTotalBytes ?? 0)} GB`}
         />
       )}
       {resources.diskUsedPercent !== undefined && (
-        <Meter label="Disk" percent={resources.diskUsedPercent} value={`${Math.round(resources.diskUsedPercent)}%`} />
+        <Meter label="Disk" percent={resources.diskUsedPercent} value={formatPercent(resources.diskUsedPercent)} />
       )}
       <div className="flex items-center justify-between text-[10px] text-base-content/60">
         {resources.temperatureC !== undefined ? (
