@@ -43,7 +43,7 @@ jobs:
         working-directory: ai-service
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: ai-service/go.mod
           cache-dependency-path: ai-service/go.sum
@@ -106,7 +106,7 @@ jobs:
         working-directory: edge-agent
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: edge-agent/go.mod
       - run: go test -race ./...
