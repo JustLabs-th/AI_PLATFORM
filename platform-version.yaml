@@ -1,12 +1,12 @@
 schema_version: 1
-platform_version: 0.1.58
+platform_version: 0.1.59
 released: false
 
 components:
   frontend: 0.1.27
   ai_service: 0.1.19
   ai_worker: 1.10.19-gpu-metrics
-  edge_agent: 1.9.36
+  edge_agent: 1.9.37
 
 contracts:
   browser_api: v1

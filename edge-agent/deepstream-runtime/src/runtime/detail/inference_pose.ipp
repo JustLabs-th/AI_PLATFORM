@@ -323,14 +323,21 @@ void emit_primary_metadata(WorkflowBranch& branch, const NvDsFrameMeta* frame) {
   const gint64 now = g_get_monotonic_time();
   if (has_objects) {
     branch.last_primary_object_seen_us[source_id] = now;
+    branch.primary_empty_reported[source_id] = false;
   } else {
     // Logic that mirrors what it sees to an external system (PLC/IoT) must
-    // learn that the scene emptied, or the last value stays latched. Send one
-    // empty event once nothing has been detected for a second (a single missed
-    // frame is not "empty"), then stay quiet until something is seen again.
+    // learn that the scene is empty, or the last value stays latched - also
+    // after an Agent restart, when nothing was seen yet. Send one empty event
+    // once nothing has been detected for a second (a single missed frame is
+    // not "empty"), then stay quiet until something is detected again.
+    if (branch.primary_empty_reported[source_id]) return;
     auto seen = branch.last_primary_object_seen_us.find(source_id);
-    if (seen == branch.last_primary_object_seen_us.end() || now - seen->second < kPrimaryEmptyAfterUs) return;
-    branch.last_primary_object_seen_us.erase(seen);
+    if (seen == branch.last_primary_object_seen_us.end()) {
+      branch.last_primary_object_seen_us[source_id] = now;
+      return;
+    }
+    if (now - seen->second < kPrimaryEmptyAfterUs) return;
+    branch.primary_empty_reported[source_id] = true;
   }
   if (has_objects && now - branch.last_primary_metadata_emit_us[source_id] < 200000) return;
   branch.last_primary_metadata_emit_us[source_id] = now;

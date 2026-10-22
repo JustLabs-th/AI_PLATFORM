@@ -1842,6 +1842,14 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
+### 2026-10-22 (edge-agent 1.9.37 — empty-scene event also after a restart)
+
+- The empty-scene event (1.9.36) only fired after something had been detected, so after an Agent
+  restart on an already-empty scene the IoT value stayed latched. The native ingest now sends the
+  empty event once per source after 1 s with no detections even if nothing was seen since start.
+- Built and self-tested on `mixing-6`; the end-to-end check (IoT returns to 0) is still pending
+  the user's confirmation, so the 1.9.36 entry below stays In Progress.
+
 ### 2026-10-22 (edge-agent 1.9.36 — empty-scene event; In Progress)
 
 - **Native ingest now emits one "nothing detected" event.** `emit_primary_metadata`

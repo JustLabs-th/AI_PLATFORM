@@ -64,9 +64,11 @@ struct WorkflowBranch {
   // Full-frame primary detections feed metadata logic (OCR/grouping) at a
   // bounded rate. Owned by the branch streaming thread, like tracks.
   std::map<int, gint64> last_primary_metadata_emit_us;
-  // Last time a frame carried a primary detection, per source; an entry is
-  // erased once the "nothing detected" event for that stretch has been sent.
+  // Last time a frame carried a primary detection (or, before any, the first
+  // frame seen), per source, and whether the "nothing detected" event for the
+  // current empty stretch has already been sent.
   std::map<int, gint64> last_primary_object_seen_us;
+  std::map<int, bool> primary_empty_reported;
   std::vector<BranchMeasure> measures;
 
   GstElement* mux{};
