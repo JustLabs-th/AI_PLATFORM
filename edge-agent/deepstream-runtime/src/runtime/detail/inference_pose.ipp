@@ -302,6 +302,8 @@ void emit_zone_exit_for_lost_track(const WorkflowBranch& branch, int source_id,
   emit_json(b);
 }
 
+constexpr gint64 kPrimaryEmptyAfterUs = 1000000;
+
 void emit_primary_metadata(WorkflowBranch& branch, const NvDsFrameMeta* frame) {
   if (!frame || branch.models.empty()) return;
   const BranchModel& primary = branch.models.front();
@@ -318,10 +320,19 @@ void emit_primary_metadata(WorkflowBranch& branch, const NvDsFrameMeta* frame) {
       break;
     }
   }
-  if (!has_objects) return;
-
   const gint64 now = g_get_monotonic_time();
-  if (now - branch.last_primary_metadata_emit_us[source_id] < 200000) return;
+  if (has_objects) {
+    branch.last_primary_object_seen_us[source_id] = now;
+  } else {
+    // Logic that mirrors what it sees to an external system (PLC/IoT) must
+    // learn that the scene emptied, or the last value stays latched. Send one
+    // empty event once nothing has been detected for a second (a single missed
+    // frame is not "empty"), then stay quiet until something is seen again.
+    auto seen = branch.last_primary_object_seen_us.find(source_id);
+    if (seen == branch.last_primary_object_seen_us.end() || now - seen->second < kPrimaryEmptyAfterUs) return;
+    branch.last_primary_object_seen_us.erase(seen);
+  }
+  if (has_objects && now - branch.last_primary_metadata_emit_us[source_id] < 200000) return;
   branch.last_primary_metadata_emit_us[source_id] = now;
 
   // Same exact-frame handoff as zone events, where this camera has a ring.
@@ -329,6 +340,23 @@ void emit_primary_metadata(WorkflowBranch& branch, const NvDsFrameMeta* frame) {
   auto snapshot_source = branch.snapshot_sources.find(source_id);
   if (snapshot_source != branch.snapshot_sources.end() && snapshot_source->second) {
     snapshot_path = write_snapshot_for_pts(*snapshot_source->second, frame->buf_pts);
+  }
+
+  // Image Measure nodes referencing the primary model run on this same frame.
+  const bool has_measures = branch_measures_reference(branch, primary.tool_key, camera->second);
+  std::vector<MeasureOutcome> measurements;
+  if (has_measures) {
+    std::vector<measure::Box> boxes;
+    for (NvDsMetaList* items = frame->obj_meta_list; items; items = items->next) {
+      auto* object = static_cast<NvDsObjectMeta*>(items->data);
+      if (!object || static_cast<int>(object->unique_component_id) != primary.gie_id) continue;
+      boxes.push_back(measure::Box{object->rect_params.left / std::max(1, branch.mux_width),
+                                   object->rect_params.top / std::max(1, branch.mux_height),
+                                   object->rect_params.width / std::max(1, branch.mux_width),
+                                   object->rect_params.height / std::max(1, branch.mux_height),
+                                   object->obj_label[0] ? object->obj_label : branch.class_name});
+    }
+    measurements = evaluate_measures(branch, primary.tool_key, source_id, camera->second, frame->buf_pts, boxes);
   }
 
   JsonBuilder* b = json_builder_new();
@@ -351,6 +379,9 @@ void emit_primary_metadata(WorkflowBranch& branch, const NvDsFrameMeta* frame) {
   json_builder_add_int_value(b, frame->frame_num);
   json_builder_set_member_name(b, "frame_pts_ns");
   json_builder_add_int_value(b, static_cast<gint64>(frame->buf_pts));
+  // Present (possibly empty, on a frame every_n_frames skipped) exactly when
+  // this camera has a Measure node on this model.
+  if (has_measures) add_measurements_json(b, measurements);
   json_builder_set_member_name(b, "models");
   json_builder_begin_object(b);
   json_builder_set_member_name(b, primary.tool_key.c_str());
@@ -424,6 +455,24 @@ void emit_pose_metadata(BranchModel& model, NvDsFrameMeta* frame,
     snapshot_path = write_snapshot_for_pts(*snapshot_source->second, frame->buf_pts);
   }
 
+  // Image Measure nodes referencing this pose model use the people's boxes.
+  // The raw pose tensor is in the 640x640 network input, which nvinfer
+  // letterboxes the mux frame into (maintain-aspect-ratio, symmetric
+  // padding), so undo that before normalizing to the frame.
+  const bool has_measures = branch_measures_reference(branch, model.tool_key, camera->second);
+  std::vector<MeasureOutcome> measurements;
+  if (has_measures) {
+    const double mux_w = std::max(1, branch.mux_width), mux_h = std::max(1, branch.mux_height);
+    const double scale = std::min(input_width / mux_w, input_height / mux_h);
+    const double pad_x = (input_width - mux_w * scale) / 2, pad_y = (input_height - mux_h * scale) / 2;
+    std::vector<measure::Box> boxes;
+    for (const auto& person : people) {
+      boxes.push_back(measure::Box{(person.left - pad_x) / (mux_w * scale), (person.top - pad_y) / (mux_h * scale),
+                                   person.width / (mux_w * scale), person.height / (mux_h * scale), "person"});
+    }
+    measurements = evaluate_measures(branch, model.tool_key, source_id, camera->second, frame->buf_pts, boxes);
+  }
+
   JsonBuilder* b = json_builder_new();
   json_builder_begin_object(b);
   json_builder_set_member_name(b, "type");
@@ -444,6 +493,7 @@ void emit_pose_metadata(BranchModel& model, NvDsFrameMeta* frame,
   json_builder_add_int_value(b, frame->frame_num);
   json_builder_set_member_name(b, "frame_pts_ns");
   json_builder_add_int_value(b, static_cast<gint64>(frame->buf_pts));
+  if (has_measures) add_measurements_json(b, measurements);
   json_builder_set_member_name(b, "models");
   json_builder_begin_object(b);
 

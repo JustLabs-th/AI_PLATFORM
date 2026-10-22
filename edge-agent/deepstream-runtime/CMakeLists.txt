@@ -109,6 +109,13 @@ endif()
 
 install(TARGETS ai-edge-ingest-manager RUNTIME DESTINATION bin)
 
+# Image Measure (ADR 009) self-test with no GStreamer/DeepStream dependency,
+# so the line_distance operation can be verified on any C++17 machine. The
+# same test is built into the manager as --self-test-measure. Never installed.
+add_executable(ai-measure-self-test tools/measure_self_test.cpp)
+target_include_directories(ai-measure-self-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_options(ai-measure-self-test PRIVATE -Wall -Wextra -Wpedantic)
+
 # Test-only synthetic RTSP cameras, for proving the one-session-per-camera
 # invariant on a bench device with no camera LAN. Built only when the
 # rtsp-server dev package is present, and never installed.

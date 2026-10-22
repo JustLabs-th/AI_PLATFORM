@@ -1,3 +1,21 @@
+// One Image Measure node (ADR 009) of a Workflow branch. Evaluated on the
+// host frame whose PTS matches the reference model's result, inside the
+// streaming thread that emits that model's frame events, so only this
+// branch's own (leaky) leg can be slowed by it — never ingest or decode.
+struct BranchMeasure {
+  std::string tool_key;
+  std::string operation{"line_distance"};
+  std::string camera_key;
+  std::string reference_model;
+  // Normalized bounding box of the ROI polygon; the line is searched in it.
+  double roi_x0{0}, roi_y0{0}, roi_x1{1}, roi_y1{1};
+  measure::LineDistanceParams params;
+  int every_n_frames{1};
+  // source_id -> frame events seen; owned by the reference model's thread.
+  std::map<int, gint64> opportunities;
+  int logged{0};
+};
+
 struct WorkflowBranch {
   std::string deployment_id;
   std::string branch_token;
@@ -46,6 +64,10 @@ struct WorkflowBranch {
   // Full-frame primary detections feed metadata logic (OCR/grouping) at a
   // bounded rate. Owned by the branch streaming thread, like tracks.
   std::map<int, gint64> last_primary_metadata_emit_us;
+  // Last time a frame carried a primary detection, per source; an entry is
+  // erased once the "nothing detected" event for that stretch has been sent.
+  std::map<int, gint64> last_primary_object_seen_us;
+  std::vector<BranchMeasure> measures;
 
   GstElement* mux{};
   GstElement* infer{};

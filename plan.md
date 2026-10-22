@@ -1,6 +1,6 @@
 # TIANYAN Industrial Vision & Edge AI Platform — Plan & Status
 
-**Last updated:** 2026-10-07 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
+**Last updated:** 2026-10-22 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
 > **How to use this file**
 > - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
@@ -1841,6 +1841,19 @@ duration; stable error code; redacted error message; core resource metrics.
 ---
 
 ## 10. Change Log
+
+### 2026-10-22 (edge-agent 1.9.36 — empty-scene event; In Progress)
+
+- **Native ingest now emits one "nothing detected" event.** `emit_primary_metadata`
+  (`deepstream-runtime/.../inference_pose.ipp`) dropped every frame with no primary detections, so
+  Workflow `main(event)` never ran when a scene emptied and a value mirrored to the IoT gateway
+  (`BB_006.167.D5553` on `mixing-6`) stayed latched at its last value (2). After 1 s with no
+  detections it now sends a single event with `objects: []` per source, then stays quiet until
+  something is detected again.
+- **Not yet verified:** C++ not built or run (needs the Jetson toolchain), no test deployed. The
+  native binary on `mixing-6` (`ai-edge-ingest-manager`, 2026-09-15) predates the working-tree Image
+  Measure changes in the same files, so a rebuild ships those too. Remaining: build on a Jetson,
+  confirm the IoT value returns to 0 on an empty scene, then deploy.
 
 ### 2026-09-09 (branding — reverted to TIANYAN)
 
@@ -4983,7 +4996,158 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
   1.9.31→1.9.32, `frontend` 0.1.3→0.1.10. `components.frontend` now tracks
   `frontend-v2/package.json`, which was 0.1.9.
 
-### 2026-10-02 (Image Measure node: center-line distance) — Planned
+### 2026-10-02 (YOLO tasks beyond detection: annotation → training → Edge) — Planned
+
+- **Direction (user, 2026-10-02):** plan annotation and training for every task Ultralytics YOLO26
+  supports (https://docs.ultralytics.com/tasks).
+- **Today:** only Detection works end to end.
+  - The annotation UI draws bboxes only.
+  - The `polygon` column exists, but the UI never writes it, and export collapses it to a bbox.
+  - The worker has `train_detect` only, and its image bundles only `yolo26n.pt`.
+  - The Edge runs primary detect and secondary pose (imported `.pt`).
+- **Plan:** `docs/plans/yolo-tasks.md`.
+  - **Phase 0, shared foundation:**
+    - typed annotation shapes;
+    - a dataset task;
+    - export per task, checked with Ultralytics' own dataset checks;
+    - a generic `train_<task>` job;
+    - bundled checkpoints per task;
+    - task metadata on model versions;
+    - capabilities per task.
+  - **Phases:**
+    1. instance segmentation (`-seg`);
+    2. OBB;
+    3. pose training (keypoint template);
+    4. classification;
+    5. semantic segmentation (`-sem`, mask brush);
+    6. depth (`-depth`) — deferred until a line has a ground-truth depth sensor.
+  - **Edge output rule:** masks and depth maps are summarized on the Edge (contour, area, class
+    fractions, depth statistics), never shipped raw in NDJSON.
+- **Pretrained path (user, 2026-10-02):** when an official YOLO26 pretrained model already does the
+  job, use it as-is, with no annotation or training (Phase P).
+  - Register it in the pretrained library; projects adopt it with `use-pretrained-model`.
+  - The Model node gets a class filter.
+  - Edge support per task comes before annotation and training.
+  - Pose is already usable (COCO keypoints), so pose training moves last.
+  - Depth is no longer blocked: pretrained runs without a sensor, and a sensor is needed only to
+    validate or fine-tune.
+- **Not in scope:** true 3D annotation (Ultralytics has no 3D task) and video tracking as a training
+  task.
+- **Open decisions:** the phase order, the checkpoint sizes to bundle, and one task per dataset
+  versus several.
+
+### 2026-10-02 (Image Measure node: center-line distance) — In Progress
+
+- **Phases 1–4 implemented 2026-10-02; Phase 5 (device) pending.** Nothing committed, pushed,
+  deployed or installed. Versions: `edge_agent` 1.9.35, `ai_service` 0.1.13, `frontend` 0.1.11
+  (`package.json` too), `platform_version` 0.1.39.
+- **Decisions taken with the user** (recorded as ADR 009 amendments):
+  - plain C++17 instead of OpenCV;
+  - reference models are the primary detect model or a secondary pose model only (secondary
+    detect models emit no frame metadata today).
+- **Trace findings:**
+  - GigE host BGR frames are kept by PTS for snapshots (`host_frames`, 12 frames); measurements
+    use an exact PTS match only.
+  - Frame NDJSON is emitted in `emit_primary_metadata` and `emit_pose_metadata`
+    (`inference_pose.ipp`), and the payload reaches Python verbatim.
+  - Pose people are in the 640×640 letterboxed network space. The measure path removes the
+    letterbox; the existing `models.<pose>.people` bboxes do not (pre-existing, unchanged).
+  - The dry run is Go (`syntheticEvents`); the harness only runs it.
+- **Delivered:**
+  1. **Native:**
+     - `src/measure/line_distance.hpp`: ridge, 16 strips, relative peak, parabola, robust start
+       (median pairwise slope), 6 px rejection, LS refit, tilt gate, row and groups, the 3 scale
+       methods, budget.
+     - `measure_node.ipp`: `add_branch` `measures[]` parsing; exact-PTS host frame; payload
+       `measurements` on the reference model's frame events.
+     - Flags: `--features`, `--self-test-measure`, `--measure-payload-sample`.
+     - Portable `ai-measure-self-test` CMake target; `tools/verify_measure.sh` for the device.
+  2. **Edge Agent:**
+     - manifest and topology `measures[]`, `add_branch.measures`, re-checked at compile;
+     - `image_measure_v1` reported only under v2 when the runtime's `--features` lists it;
+     - the v1 runtime refuses Measure nodes;
+     - `event.measurements` is `None` when absent.
+  3. **ai-service:**
+     - `measure` in `toolRegistry`;
+     - `validateMeasureNodes`;
+     - deploy gate `deploymentFeatureProblem` (also now holds the secret-binding gate);
+     - LogicContext `measures`, prompt section, contract checks for `event.measurements`;
+     - dry-run measurements (found / failed / skipped);
+     - harness `measurements` → `None`.
+  4. **frontend-v2:**
+     - `MeasureConfig` and `MeasureRoiEditor`;
+     - `CameraFrameCanvas` extracted from `ZoneEditor` (shared frame controls and polygon);
+     - `lib/workflowEditor/measureConfig.ts` with tests;
+     - Ruler icon; Logic context panel row.
+- **Verification (2026-10-02, this PC):**
+  - **Native self-test** (gcc 13, `-Wall -Wextra -Wpedantic -Werror`): 15/15 pass.
+    - Line position error 0.004 / 0.008 / 0.054 px at 0 / 1 / 3°.
+    - The orange line and glare are ignored.
+    - `found=false` for: no line, blue cast, tilt, line in less than half the strips, no
+      reference, budget.
+    - Groups split 3/2/4; vertical line correct.
+    - Mean time 3.7–3.8 ms per call on a 1600×300 ROI (x86, Docker).
+  - **Full `ingest_manager.cpp`** compiled warning-free against GStreamer/json-glib with stub
+    DeepStream headers, linked, and run for `--features`, `--self-test-measure` and
+    `--measure-payload-sample`. Its output is `edge-agent/testdata/measure_payload_sample.json`,
+    which the Go round-trip test feeds through `parseIngestStatusLine` → sink → Python `main`.
+  - **edge-agent:**
+    - `go build`, `go vet`, linux/arm64 build: pass;
+    - `go test`: all pass except the pre-existing `TestLocalEventStoreKeepsOnlyTheWindowInMemoryAndOnDisk`,
+      which also fails on a clean HEAD worktree;
+    - `python_tools`: 55 passed.
+  - **ai-service:** `go build`, `go vet`, `go test ./...` all pass.
+  - **frontend-v2:** `tsc`, eslint, `npm run build`, `npm test` (12) pass. The editor was not
+    exercised in a browser.
+  - **Mutation runs** (rule.md 1), each restored after:
+    - native 6/6 red: saturation gate, LS start, tilt, half-strip rule, budget, relative peak;
+    - edge-agent 6/6 red;
+    - ai-service 8/8 red;
+    - frontend 2/2 red.
+    - Two initially stayed green and gained tests: the half-strip rule, and the harness
+      `None`-on-zone-event.
+- **On `edge-8gb-tl5` (192.168.98.245), 2026-10-02 08:48, built in `/tmp/ai-runtime-measure`, not
+  installed:**
+  - CMake build with `HAVE_MVS`, `nice -n 19 -j2`, no warnings; `ldd` resolves everything.
+  - `--features` → `image_measure_v1`. The installed runtime prints usage for `--features`, so
+    the 1.9.35 agent would correctly not advertise the capability with it.
+  - `--self-test-measure` 15/15 pass with the same position errors as x86. Mean time 8.3 ms per
+    call (1600×300 ROI) on the Orin while sizemark keeps running. Pose-parser and fatal-error
+    self-tests pass.
+  - `--measure-payload-sample` is byte-identical to `edge-agent/testdata/measure_payload_sample.json`.
+  - Runtime sha256 `f4edeaa8…`. edge-agent 1.9.35 built with the `deploy.ps1` flags, sha256
+    `067fbdfe…`, uploaded to `/tmp/edge-agent-1.9.35`. Installer `deploy/install-edge-1.9.35.sh`
+    (also at `/tmp/install-edge-1.9.35.sh`) checks both checksums, runs the self-tests, backs up
+    both binaries and rolls back if unhealthy. It needs the user's sudo.
+- **Installed by the user 2026-10-02 08:53:38** (`install-edge-1.9.35.sh`, backups
+  `/var/backups/edge-1.9.35-EXTpw8PA`).
+  - Checksums OK; service active with NRestarts 0.
+  - The sizemark branch reattached, with one expected MVS "camera open failed; retrying".
+  - Inference detects 8–9 characters per frame, and AI preview works.
+  - The backend heartbeat lists `["workflow_secret_bindings_v1", "image_measure_v1"]`.
+  - 48 events in the last 15 min; the newest has `occurred_at` 08:54:25, after the restart.
+- **Deployed 2026-10-02 (user request):**
+  - **ai-service** `ai-service:1.10.26-image-measure` on 192.168.100.5.
+    - Image was `1.10.25-logic-repair`; `.env` backed up to `.env.bak-1.10.25-logic-repair`.
+    - Checks: health 200, live gateway traffic 200, OpenAPI lists `measure`.
+  - **frontend-v2** `ai-frontend-v2:1.0.13-image-measure` on 192.168.100.6:3002.
+    - Compose backed up to `docker-compose.yml.bak-1.0.12`.
+    - Checks: healthy; local `/` 200 and gateway `/` 200. The gateway serves the chunk with the
+      Measure ROI editor ("Middle band", "line search ROI").
+  - Not yet exercised in the browser.
+- **Not verified (needs the live run):**
+  - exact-PTS hit rate against the 12-frame host ring at 52 fps (`reason: "no_frame"` would show
+    it);
+  - CPU time on the Orin;
+  - accuracy against physical measurements;
+  - the pose letterbox mapping.
+- **Phase 5 (pending, needs the user and tyres):**
+  - build and install edge-agent 1.9.35 with the runtime on `edge-8gb-tl5`, then run
+    `tools/verify_measure.sh`;
+  - add a Measure node to the sizemark Workflow (groups 3) and deploy;
+  - compare `distance_mm` with 5–10 tyres measured by ruler or vernier, and calibrate
+    `reference_height_mm`;
+  - enter the tolerance in the logic.
 
 - **Direction (user, 2026-10-02):**
   - measure the distance from the white center line to the sizemark text, using the **center** of
@@ -5030,6 +5194,8 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
     per-group results).
   - The OK tolerance goes in Workflow logic later.
 - **Handoff prompt for a fresh session:** `docs/prompts/image-measure-node.md`.
+- **More operations:** the Image Measure plan is `docs/plans/image-measure.md` (Phase 1 plain C++
+  ops, Phase 2 OpenCV ops; user, 2026-10-02). It is tracked there, not in this file.
 
 ### 2026-10-01 (sizemark Workflow end to end on edge-8gb-tl5) — In Progress
 
@@ -5598,3 +5764,304 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
     (`gpu-worker-01`) and its pulls and heartbeats return 200 against the new service.
 - **Not verified:** the GPU column and lease renewal during a real training run, logged in as admin
   (no admin login in this session).
+
+### 2026-10-07 (frontend-v2 — Monitoring: copy, paste, duplicate the selection) — Completed (deploy pending)
+
+- **Request:** "กลับมาที่ /monitoring หน่อยเราอยากได้ copy ตอน select อะ".
+- **Delivered (Edit mode):**
+  - Ctrl/Cmd+C copies the selected nodes plus the links whose both ends are selected.
+  - Ctrl/Cmd+V pastes them with new ids (keeping the `asset:`/`zone:` prefix). Links are rewired to
+    the copies, each paste lands 40 units further than the last, and the pasted set is selected so
+    it can be dragged right away.
+  - Ctrl/Cmd+D duplicates without replacing the clipboard.
+  - Copy, Paste and Duplicate buttons sit next to Select/Pan.
+  - Shortcuts are ignored while typing in a field, and Ctrl+C is left to the browser when no node
+    is selected.
+  - Copies keep their mapping (`hostKey`, `resourceId`). Remap them in Properties if a copy stands
+    for a different machine.
+  - New pure `lib/monitoringClipboard.ts` (+ test, including that the clipboard is a deep copy).
+- **Verification:**
+  - `npm test` 50/50, `tsc`, eslint, `npm run build`.
+  - Playwright (mocked API, seeded diagram A–B linked plus a separate C): box-select A+B, then
+    Ctrl+C enables Paste; Ctrl+V → 5 nodes / 2 links with "2 selected"; a second Ctrl+V → 7 / 3,
+    the copies at x 583 / 624 / 664; Ctrl+D → 9 / 4 with the duplicate selected; no page errors.
+- **Version:** `frontend` 0.1.20→0.1.21, `platform_version` 0.1.50→0.1.51. Image
+  `ai-frontend-v2:1.0.22-monitor-copy`. Superseded before deploy by `1.0.23-monitor-zones` below.
+
+### 2026-10-07 (frontend-v2 — Monitoring: zones carry their nodes; edit-mode grid) — Completed (deployed as `1.0.23-monitor-zones`; zone bug fixed below)
+
+- **Request:** "ถ้าเรา move project zone, node ที่อยู่ใน zone จะต้องตามไปด้วย และเอา grid เข้ามาใน mode
+  edit ด้วย ไกด์จะได้ทำงานได้ดีขึ้น".
+- **Zones carry their contents:** while a Project Zone is dragged (alone or in a multi-selection),
+  every node whose center is inside it moves by the same delta. A nested zone moves only when it is
+  wholly inside. Nodes already in the same drag do not move twice. Membership is measured at drag
+  time, so dragging a node out of the zone detaches it; there is no parent link to maintain. A
+  zone's own members are excluded as alignment-guide targets while it moves. New pure
+  `lib/monitoringZones.ts` (`rectOf` moved there, `zoneMembers`, `zoneFollowerChanges`) + test.
+- **Edit-mode grid:** dots every 14 units (the snap grid) and major lines every 70 units. "Snap to
+  grid" is now on by default. Monitor mode keeps its plain background.
+- **Verification:**
+  - `npm test` 53/53 (3 new), `tsc`, eslint, `npm run build`.
+  - Playwright (mocked API, seeded zone with one node inside and one outside): dragging the zone
+    moved the inside node by exactly the zone's delta (134, 80) and the outside node by (0, 0).
+    After the inside node was dragged out of the zone, moving the zone moved it by (0, 0).
+  - Edit mode renders the two grid patterns and Monitor mode one plain background; screenshot
+    checked; no page errors.
+- **Version:** `frontend` 0.1.21→0.1.22, `platform_version` 0.1.51→0.1.52. Image
+  `ai-frontend-v2:1.0.23-monitor-zones` (includes the copy/paste work above).
+
+### 2026-10-07 (frontend-v2 — Monitoring: zone picked up nodes it was dragged across; undo/redo) — Completed (zone-carry part superseded below; undo/redo kept)
+
+- **Report:** "Zone มันแปลกๆลากผ่าน node ไหน node นั้นติดเข้ามาด้วย Control + Z กลับก็ไม่ได้".
+- **Cause:** `1.0.23` re-measured the zone's members on every drag step, so any node the zone passed
+  over became a member and was carried along. The page also had no undo.
+- **Fix:**
+  - A drag session freezes each dragged zone's members at the first step and keeps them until the
+    drag ends. `zoneFollowerChanges` takes a `membersOf` callback, and a regression test shows that
+    re-measuring would grab the passed-over node.
+  - Undo/redo reuses the generic `lib/workflowEditor/editHistory.ts` with whole-drawing snapshots,
+    up to 100 steps.
+    - Covered: drag (one step per drag), resize, add node/zone, delete (a node and the links it
+      removes are one step), link, reverse link, paste/duplicate, clear, and property edits (typing
+      in one field within 1 s is one step).
+    - Shortcuts: Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y, plus Undo/Redo buttons on the toolbar.
+      They are ignored while typing in a field.
+    - Restoring clears the selection, and the history resets when the saved layout loads.
+- **Verification:**
+  - `npm test` 54/54, `tsc`, eslint, `npm run build`.
+  - Playwright (mocked API): a zone dragged ~520 px across another node moved (499, 43) with its
+    member and left the crossed node at (0, 0).
+  - Ctrl+Z restored the exact start positions; Ctrl+Shift+Z restored the exact dragged positions.
+  - Deleting a linked node went (4, 1) → (3, 0) nodes/links, and Ctrl+Z returned (4, 1).
+  - Adding a Server went (4, 1) → (5, 1), and Ctrl+Z returned (4, 1) with Undo disabled at the
+    start of history. No page errors.
+- **Version:** `frontend` 0.1.22→0.1.23, `platform_version` 0.1.52→0.1.53. Image
+  `ai-frontend-v2:1.0.24-monitor-undo`.
+
+### 2026-10-08 (frontend-v2 — Monitoring: zones no longer carry nodes; zones always behind) — Completed (deploy pending)
+
+- **Request:** "ลาก zone แล้ว node ที่เป็น children มาด้วยเราว่าเอาออกเลย แล้วปรับให้มันอยู่ข้างหลังตลอดก็พอ".
+- **Decision (supersedes the 2026-10-07 "zones carry their nodes" entry):** a Project Zone moves on its
+  own. The member/follower logic and its tests were removed. `lib/monitoringZones.ts` now keeps
+  only `rectOf` plus a new `layerOf`.
+- **Zones always behind:** display `zIndex` comes from `layerOf`: zones are always -10, other nodes
+  at least 10, whatever was saved. React Flow's `elevateNodesOnSelect` is off, so a selected or
+  dragged zone no longer rises over the nodes drawn on it. Undo/redo, grid, guides and copy/paste
+  are unchanged.
+- **Verification:**
+  - `npm test` 52/52 (zone-follow tests removed; 2 new for `layerOf`/`rectOf`), `tsc`, eslint,
+    `npm run build`.
+  - Playwright (mocked API, zone saved with zIndex 50 as legacy data):
+    - computed z-index is -10 for the zone and 10 for the node, at load and while the zone is
+      selected;
+    - dragging the zone moved it (189, 47) and the node (0, 0);
+    - clicking the node lying over the zone selects the node, not the zone;
+    - Ctrl+Z put the zone back. No page errors.
+- **Version:** `frontend` 0.1.23→0.1.24, `platform_version` 0.1.53→0.1.54. Image
+  `ai-frontend-v2:1.0.25-zones-behind` (supersedes the undeployed `1.0.24-monitor-undo`; carries its
+  undo/redo).
+
+### 2026-10-08 (frontend-v2 — Monitoring: summary card; GPU Worker and Agent nodes) — Completed (deploy pending)
+
+- **Request:** "เพิ่ม card sticker summary node แต่ละ type หน่อย แล้วก็เพิ่ม node worker and agent ให้หน่อย".
+- **Summary card:** a floating card at the top-left of the canvas, placed below the edit toolbar in
+  Edit mode. It counts the diagram's nodes per type in palette order, including Project Zones, with
+  a total. For nodes showing a live status it adds green/amber/red counts (online / degraded /
+  offline). Pure `lib/monitoringSummary.ts` `summarizeDiagram`, which uses a new shared
+  `statusTone` (`statusColor` now derives from it; idle/busy count as healthy).
+  `components/monitoring/DiagramSummary.tsx`.
+- **GPU Worker node** (Gpu icon):
+  - "Map GPU worker" lists the registered workers.
+  - The node shows the worker's key, its idle/busy status (offline after 90 s without a
+    heartbeat), and GPU load, VRAM and temperature from the worker heartbeat (first GPU).
+  - Worker data is loaded with the fleet; a failure there does not hide the page.
+  - New `lib/workersApi.ts` (`listWorkers`, `listWorkerDevices`, `isWorkerConnected`) is now also
+    used by the Worker Monitor hook instead of its inline fetches.
+  - The node stats gained a VRAM bar.
+- **Agent node** (Bot icon): mapped like a Server through "Map host (Proxmox)" (e.g. VM 107
+  `jm-agent`).
+- **Verification:**
+  - `npm test` 55/55 (3 new), `tsc`, eslint, `npm run build`.
+  - Playwright (mocked edges, hosts, workers, device-info):
+    - the summary reads "5 nodes · Project Zone 1 · Server 1 · Edge 1 (1 up) · GPU Worker 1
+      (1 up) · Agent 1 (1 up)";
+    - the worker node reads "gpu-worker-01 · busy · GPU 87% · VRAM 23.5/31.8 GB · Temp 82°C";
+    - the Agent mapped to `vm:107` reads "online · CPU 3.2% · RAM 0.6/7.2 GB · Disk 25% · Up 1d 2h";
+    - the Map GPU worker select lists the worker, and the Worker Monitor page still renders after
+      the refactor.
+  - The card first overlapped the toolbar on a narrow canvas; it was moved and the screenshot
+    rechecked. No page errors.
+- **Version:** `frontend` 0.1.24→0.1.25, `platform_version` 0.1.54→0.1.55. Image
+  `ai-frontend-v2:1.0.26-monitor-summary` (includes `1.0.25-zones-behind` if that was not deployed).
+
+### 2026-10-08 (frontend-v2 — Monitoring: link from any side of a node) — Completed (deploy pending)
+
+- **Request:** "ตอนนี้ node มันเชื่อมต่อเส้นได้แค่บนล่าง ทำซ้ายขวาเพิ่มด้วยสิ".
+- **Delivered:**
+  - Asset nodes get left and right handles (ids `left` / `right`) next to the existing top and
+    bottom ones. Top and bottom keep no id, so links saved before this still attach where they did.
+  - The canvas uses `ConnectionMode.Loose`, so a link can start or end on any handle.
+  - Handle ids are saved on the link, survive copy/paste, and undo/redo covers new links.
+  - The palette how-to was updated.
+- **Verification:** `npm test` 55/55, `tsc`, eslint, `npm run build`. Playwright with a seeded diagram
+  and a legacy link without handle ids:
+  - each node has 4 handles, and the legacy link renders;
+  - A.right → B.left and A.left → C.top create links (1 → 2 → 3);
+  - the saved layout records `[a, right, b, left]` and `[a, left, c, null]`, with the legacy link
+    unchanged;
+  - Ctrl+Z removed the last link; the screenshot shows a horizontal side-to-side link. No page
+    errors.
+- **Version:** `frontend` 0.1.25→0.1.26, `platform_version` 0.1.55→0.1.56. Image
+  `ai-frontend-v2:1.0.27-side-handles` (includes the summary card, Worker/Agent nodes and
+  zones-behind work above).
+
+### 2026-10-08 (deploy: Edge installers set the *.dxfa.srt hosts entries) — Completed
+
+- **Trigger:** the new Jetson Edge 192.168.81.230 (edge-agent 1.9.35, image_measure_v1 runtime, no
+  MVS) installed fine but never heartbeated:
+  `lookup ai.dxfa.srt on 127.0.0.53:53: i/o timeout`. It had the platform Root CA, from the Jetson
+  installer bundle, but no `/etc/hosts` entries and no DNS on eth0. edge-8gb-tl5 works because its
+  hosts entries were added by hand. Its local UI (:9090) user is `edge`. The password is random
+  per device from the installer, kept in `/etc/edge-agent/edge-agent.env`, root-only.
+- **Fix:**
+  - **`deploy/cert/dxfa-hosts.sh`**, one shared list: ai and backend → 192.168.100.9, git →
+    100.7, registry → 100.24.
+    - A name that already resolves to the right address is left alone.
+    - A wrong live mapping is replaced; commented lines are kept.
+    - It is idempotent. `DXFA_HOSTS_FILE` overrides the hosts file for tests.
+  - **`cert/install-cert-linux.sh`** sources it, which adds `backend.dxfa.srt` (it was missing).
+    It also falls back to `python3` for the health check, because Jetson has no curl.
+  - **`install-jetson-edge.ps1`** bundles the helper (so it is in SHA256SUMS), and
+    `install-jetson-edge-remote.sh` applies it right after the CA step; an older bundle without it
+    only warns.
+  - **`install-cert.ps1`** uploads the helper and strips CR from both scripts before running them.
+    A Windows checkout (`core.autocrlf`) gives them CRLF endings, which bash rejects. That made
+    `install-cert.ps1` unusable from this PC.
+- **Verification:**
+  - `bash -n` on all three scripts.
+  - ubuntu:24.04 container, against a test hosts file: wrong `ai` mapping replaced, correct `git`
+    kept, `backend`/`registry` added, a commented `ai` line kept, a second run changes nothing.
+  - A CRLF copy fails `bash -n`; after the installers' `sed` it parses.
+  - Full `install-cert-linux.sh edge` run from CRLF copies in /tmp, with stubbed
+    `update-ca-certificates`/`systemctl`/`curl`: it installs the CA, restarts edge-agent, verifies
+    and exits 0. The container already resolved all four names via this PC's resolver, so the
+    "leave alone" branch ran.
+  - Not run on a real Jetson (sudo needs the device password).
+- **For 192.168.81.230 now:** `deploy\install-cert.ps1 -TargetIp 192.168.81.230 -Type edge -Username edge`.
+  This also restarts edge-agent.
+
+### 2026-10-08 (frontend-v2 — Monitoring: stutter with many nodes) — Completed (deploy pending)
+
+- **Report:** "หน้า /monitoring พอ node เยอะ มันกะตุก".
+- **Measured** (Playwright/Chromium, `next dev`, 200 nodes / 199 links): Edit mode idle **35 fps**
+  (worst frame 50 ms); while dragging 36 fps, and only 43 mouse moves processed in 3 s (about
+  70 ms each).
+- **Causes:**
+  1. Every link ran its default "flow" animation: 3 SMIL `<animateMotion>` packets per link, each
+     with a CSS `drop-shadow` filter, so 597 filtered elements repainted every frame.
+  2. `displayNodes` rebuilt every node object on every render, so React Flow re-rendered all nodes
+     on every drag step.
+- **Fix:**
+  - New pure `lib/monitoringDisplay.ts`: `deriveDisplayNode` (moved out of the page) and
+    `deriveDisplayNodes`, which caches per node in a `WeakMap` keyed by the node object plus a
+    memoized `DisplayContext`. An unchanged node returns the same object, so a drag re-renders
+    only the dragged node.
+  - `AssetNode`, `ZoneNode` and `PipelineEdge` are `memo`. The summary is memoized.
+  - `onlyRenderVisibleElements` is on.
+  - Link packets render only in Monitor mode (read through `MonitorModeContext`, so a mode switch
+    does not rewrite every link object), and the per-packet `drop-shadow` is gone.
+  - Found while re-testing: the Summary card (added 2026-10-08) sat over nodes at the canvas
+    top-left and swallowed clicks and drags there (a zone header under it could not be dragged).
+    It is now `pointer-events: none`.
+- **Verification:**
+  - `npm test` 58/58 (3 new: unchanged nodes keep identity, a context change rebuilds, zones
+    stacked behind without mutating saved data), `tsc`, eslint, `npm run build`.
+  - Same benchmark after the fix:
+    - 200 nodes: idle **60 fps** (17 ms), dragging **60 fps** with 180 moves in 3 s (4× the
+      throughput); Monitor mode with 597 packets 60 fps.
+    - 500 nodes / 499 links: Edit idle and dragging 60 fps; Monitor with 1,497 packets 59 fps.
+  - Regression scripts (copy/paste, zone drag/stacking/undo, side handles, summary + worker/agent
+    nodes) pass.
+  - The 2026-10-07 "zone carries nodes" undo script is obsolete since that behavior was removed
+    (and with visible-only rendering it cannot locate a node that auto-pan moved off screen).
+- **Not verified:** a production build on a real admin session with the live diagram.
+- **Version:** `frontend` 0.1.26→0.1.27, `platform_version` 0.1.56→0.1.57. Image
+  `ai-frontend-v2:1.0.28-monitor-perf` (includes side handles and everything since `1.0.26` that is
+  not deployed yet).
+
+### 2026-10-08 (deploy: VNC + GDM auto-login on Jetson Edges) — Completed (verified on 81.230)
+
+- **Request:** "81.230 ไม่ได้ลง vnc หรอ" → "ลงแบบ tl5 พร้อมเปิด auto-login และเพิ่มใน script install edge agent".
+- **Findings (read-only):**
+  - There was no VNC in any installer or doc. edge-8gb-tl5 had it set up by hand on 2026-09-23:
+    x11vnc 0.9.16 as `x11vnc.service` sharing the desktop on :5901 (currently inactive).
+  - 81.230 had no VNC. GDM sat at the greeter with no auto-login and no Ubuntu universe apt index;
+    it lacked only `x11vnc`, `tk` and `tk8.6`.
+- **Packages:** `x11vnc_0.9.16-8`, `tk_8.6.11+1build2`, `tk8.6_8.6.12-1build1` (jammy, arm64) from
+  ports.ubuntu.com, in `artifacts/jetson-vnc-debs/` (git-ignored). Integrity chain:
+  - jammy `InRelease` passes `gpgv` with the Jetson's own `ubuntu-archive-keyring.gpg` ("Good
+    signature", 2018 key);
+  - the main/universe `Packages.xz` SHA-256 match InRelease;
+  - each `.deb` SHA-256 matches its index.
+- **`deploy/jetson-vnc/install-vnc.sh <deb-dir> [user]`** (offline, idempotent):
+  - installs the 3 debs unless x11vnc is present;
+  - sets `AutomaticLoginEnable=True` / `AutomaticLogin=<user>` under `[daemon]` in
+    `/etc/gdm3/custom.conf`, replacing commented or old keys, with a one-time `.bak-vnc` backup;
+  - generates an 8-character VNC password only if `~/.vnc/x11vnc.pass` is missing. The password is
+    printed once and kept in `/var/lib/edge-agent/initial-vnc-password` (root, 0600).
+  - `x11vnc.service` runs as the user with `-display WAIT:cmd=FINDDISPLAY -auth guess`, so it needs
+    no display number or uid and waits for the auto-login session. Other options are as on tl5:
+    `-rfbport 5901 -forever -shared -noxdamage -repeat`.
+- **Installer:** `install-jetson-edge.ps1` bundles `vnc/` (debs + script) by default, or not with
+  `-SkipVnc`. `install-jetson-edge-remote.sh` runs it for `${SUDO_USER:-edge}` after the hosts
+  step, and only warns when `vnc/` is absent.
+- **Verification so far:**
+  - `bash -n` passes and both `.ps1` files parse.
+  - ubuntu:24.04 container with stubbed dpkg/x11vnc/systemctl and 81.230's real `custom.conf`:
+    auto-login was written once under `[daemon]` with the commented keys replaced; a second run
+    kept the password and added no duplicate lines; permissions are `.vnc` 700, pass 600, root copy
+    600; the unit is correct.
+  - The bundle is staged in `/tmp/edge-vnc` on 81.230 with the debs' SHA-256 re-checked there.
+- **81.230 (Edge-curing-unit3), after the user ran the script and rebooted:**
+  - x11vnc 0.9.16-8, tk and tk8.6 are installed; `x11vnc.service` is active and enabled.
+  - It listens on `0.0.0.0:5901` and `[::]:5901`. The journal shows "The VNC desktop is: edge:1",
+    so FINDDISPLAY found the auto-login session (`edge` on seat0/tty2).
+  - From the PC, TCP 5901 is reachable and the banner is `RFB 003.008`.
+  - edge-agent is still active. Its route to 100.9 is via eth0, `ai.dxfa.srt` resolves to
+    192.168.100.9, and the heartbeat is current (agent 1.9.35).
+- **Headless desktop size (follow-up "ทำให้มันเป็น 1920*1080"):**
+  - With no monitor, the Tegra X server starts at 640×480.
+  - **Tried and failed:** `xrandr --fb 1920x1080` enlarges the X screen and x11vnc follows, but
+    GNOME Shell keeps its 640×480 monitor. A screenshot showed the desktop in the top-left corner
+    of a black 1920×1080 frame. Reverted live to 640×480; the xrandr autostart was removed from
+    `install-vnc.sh` (it deletes the two files if an earlier run left them).
+  - **Root cause of the black VNC screen (found later):** with no monitor, GNOME Shell (mutter 42.9)
+    has zero logical monitors (`meta_display_get_monitor_geometry: assertion 'monitor >= 0 && monitor < n_logical_monitors' failed`),
+    so it draws no panel or wallpaper. x11vnc is fine: a capture through a plain x11vnc shows only the
+    cursor, while client windows (e.g. Software Updater) are in the X root.
+  - **Still open:** the desktop needs a monitor that X thinks is connected: an HDMI dummy plug, or
+    `ConnectedMonitor`/`Virtual` in `/etc/X11/xorg.conf` (sudo + gdm restart, untested). Not applied.
+    tl5 has the stock `xorg.conf` and currently sits at the GDM greeter (no auto-login session).
+- **Camera link on 81.230 (follow-up "กล้อง connect ไม่ได้"):**
+  - Not an encode/decode problem. All 8 cameras (192.168.1.101–108, eth1) answer RTSP `401 Digest`.
+    The agent's `connected`/`no_signal` is only a 3 s TCP dial (`camera.go`), and no deployment is
+    running on this Edge, so no stream was being decoded.
+  - **Finding:** every ~10 s the whole camera LAN stops answering for 1–5 s, in all cameras at once
+    (30 TCP probes per camera: 22–26 ok). eth0 (office LAN) lost nothing in the same minute.
+    eth1 is 1000 Mb/s full duplex, 1 link-up and 0 flaps since boot, and 0 NIC errors, so the Jetson
+    and its port look fine and the loss is on the cable/switch/cameras side. cam04's `no_signal`
+    at 12:09 was one such window; it reads `connected` again.
+  - **NVR:** the user confirmed the cameras are connected through an NVR. `192.168.1.200` answers
+    RTSP `401 Digest` and TCP 37777 (the NVR's own, with 80/443/554-style web ports closed except
+    RTSP). The outage repeats on an exact 10 s period (13:36:53, :37:03 … 14:45:35, :45:45 …), the
+    dropped hosts rotate in blocks (e.g. .101–.106, then .107/.108/.200), and .200 itself drops in
+    some windows, so the NVR (or its built-in switch) is now the main suspect, not the Jetson.
+  - **Open:** not yet located on the switch. Checks: loop/STP, a broadcast storm, PoE budget, a
+    duplicate IP, the cable/port to the Jetson, or another host on the same switch.
+- **Limitations:**
+  - A full `install-jetson-edge.ps1` run with the VNC bundle has not been run end to end; only the
+    standalone script was run on 81.230.
+  - tl5's own x11vnc is still inactive and untouched.
+  - The `.deb` files are git-ignored, so the bundle needs `artifacts/jetson-vnc-debs/` locally,
+    or `-SkipVnc`.
+

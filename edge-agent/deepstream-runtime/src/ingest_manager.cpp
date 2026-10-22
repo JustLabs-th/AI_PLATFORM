@@ -64,6 +64,10 @@
 #include <utility>
 #include <vector>
 
+#include <gst/video/video.h>  // GstVideoInfo: stride/format of GigE host frames
+#include "measure/line_distance.hpp"
+#include "measure/line_distance_self_test.hpp"
+
 namespace {
 
 constexpr int kStatsIntervalSec = 5;
@@ -123,6 +127,7 @@ constexpr guint kSnapshotMaxFiles = 64;
 #include "runtime/detail/rtsp_ingest.ipp"
 #include "runtime/detail/evidence_snapshot.ipp"
 #include "runtime/detail/webrtc_preview.ipp"
+#include "runtime/detail/measure_node.ipp"
 #include "runtime/detail/inference_pose.ipp"
 #include "runtime/detail/zone_events.ipp"
 #include "runtime/detail/branch_pipeline.ipp"
@@ -139,6 +144,19 @@ int main(int argc, char** argv) {
   for (const char* name : {"http_proxy", "https_proxy", "all_proxy",
                            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}) {
     g_unsetenv(name);
+  }
+  // Optional behaviours this binary implements. The Agent reports them in its
+  // heartbeat, so the backend never deploys a node this runtime cannot run.
+  if (argc == 2 && std::string(argv[1]) == "--features") {
+    std::fprintf(stdout, "{\"features\":[\"image_measure_v1\"]}\n");
+    return 0;
+  }
+  if (argc == 2 && std::string(argv[1]) == "--self-test-measure") {
+    return measure::line_distance_self_test(stdout) ? 0 : 1;
+  }
+  if (argc == 2 && std::string(argv[1]) == "--measure-payload-sample") {
+    std::fprintf(stdout, "%s\n", measure_payload_sample().c_str());
+    return 0;
   }
   gst_init(&argc, &argv);
   if (argc == 2 && std::string(argv[1]) == "--self-test-pose-parser") {

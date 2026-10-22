@@ -125,7 +125,7 @@ func RuntimeCapabilities() EdgeCapabilities {
 		PythonVersions:      []string{cfg.PythonVersion},
 		RuntimeAPIVersion:   "1",
 		CachedRuntimeHashes: cached,
-		Features:            []string{featureWorkflowSecretBindings},
+		Features:            edgeFeatures(cfg, gNativeFeatures),
 	}
 }
 

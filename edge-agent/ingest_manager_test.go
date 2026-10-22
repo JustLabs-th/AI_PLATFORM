@@ -18,7 +18,7 @@ func testTopology(branches ...EdgeWorkflowBranch) EdgeIngestTopology {
 	for _, branch := range branches {
 		manifests = append(manifests, DeepStreamManifest{
 			Deployment: branch.Deployment, Sources: branch.Sources,
-			Inference: branch.Inference, Models: branch.Models, Tracker: branch.Tracker, Event: branch.Event,
+			Inference: branch.Inference, Models: branch.Models, Measures: branch.Measures, Tracker: branch.Tracker, Event: branch.Event,
 		})
 	}
 	topology, err := buildEdgeIngestTopology(manifests)

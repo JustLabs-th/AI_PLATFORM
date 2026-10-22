@@ -298,6 +298,8 @@ void handle_add_branch(Manager& manager, JsonObject* obj) {
       if (!parsed.empty()) branch.zones[source_id] = std::move(parsed);
     }
   }
+  // After models: a measure is kept only when its reference model exists.
+  parse_branch_measures(branch, obj);
   if (json_object_has_member(obj, "mux")) {
     JsonObject* mux = json_object_get_object_member(obj, "mux");
     if (json_object_has_member(mux, "width")) branch.mux_width = static_cast<int>(json_object_get_int_member(mux, "width"));

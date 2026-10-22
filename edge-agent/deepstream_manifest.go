@@ -19,6 +19,7 @@ type DeepStreamManifest struct {
 	Sources       []DeepStreamSource   `json:"sources"`
 	Inference     DeepStreamInference  `json:"inference"`
 	Models        []DeepStreamModel    `json:"models,omitempty"`
+	Measures      []DeepStreamMeasure  `json:"measures,omitempty"`
 	Tracker       DeepStreamTracker    `json:"tracker"`
 	Event         DeepStreamEvent      `json:"event"`
 	WebRTC        DeepStreamWebRTC     `json:"webrtc"`
@@ -60,6 +61,34 @@ type DeepStreamModel struct {
 	ActivationMS   int      `json:"activation_ms,omitempty"`
 }
 
+// DeepStreamMeasure is one Image Measure node (ADR 009): a fixed operation the
+// native runtime runs on the frames it already owns, publishing the result as
+// payload.measurements[ToolKey] on the reference model's frame events. Scale
+// inputs are pointers because "not entered yet" must reach the runtime as an
+// absent value, not as 0.
+type DeepStreamMeasure struct {
+	ToolKey           string      `json:"tool_key"`
+	Operation         string      `json:"operation"`
+	CameraKey         string      `json:"camera_key"`
+	ROI               [][]float64 `json:"roi"`
+	LineOrientation   string      `json:"line_orientation"`
+	LineColor         string      `json:"line_color"`
+	SaturationMax     int         `json:"saturation_max"`
+	MaxTiltDeg        float64     `json:"max_tilt_deg"`
+	ReferenceModel    string      `json:"reference_model"`
+	ReferenceClasses  []string    `json:"reference_classes,omitempty"`
+	CenterMode        string      `json:"center_mode"`
+	GroupCount        int         `json:"group_count,omitempty"`
+	ScaleMethod       string      `json:"scale_method"`
+	ReferenceHeightMM *float64    `json:"reference_height_mm,omitempty"`
+	MMPerPx           *float64    `json:"mm_per_px,omitempty"`
+	CameraDistanceMM  *float64    `json:"camera_distance_mm,omitempty"`
+	PixelSizeUM       *float64    `json:"pixel_size_um,omitempty"`
+	FocalLengthMM     *float64    `json:"focal_length_mm,omitempty"`
+	EveryNFrames      int         `json:"every_n_frames"`
+	BudgetMS          int         `json:"budget_ms"`
+}
+
 type DeepStreamTracker struct {
 	Enabled          bool `json:"enabled"`
 	MinTrackFrames   int  `json:"min_track_frames"`
@@ -99,6 +128,7 @@ func compileDeepStreamManifest(definitionJSON []byte, deployment DeploymentDTO, 
 	nodes, _ := raw["nodes"].([]any)
 	var cameraNodes []map[string]any
 	var modelNodes []map[string]any
+	var measureNodes []map[string]any
 	var eventNode map[string]any
 	for _, item := range nodes {
 		node, _ := item.(map[string]any)
@@ -108,6 +138,8 @@ func compileDeepStreamManifest(definitionJSON []byte, deployment DeploymentDTO, 
 			cameraNodes = append(cameraNodes, node)
 		case "model":
 			modelNodes = append(modelNodes, node)
+		case "measure":
+			measureNodes = append(measureNodes, node)
 		case "event":
 			if eventNode != nil {
 				return DeepStreamManifest{}, fmt.Errorf("DeepStream workflow requires exactly one event node")
@@ -122,9 +154,11 @@ func compileDeepStreamManifest(definitionJSON []byte, deployment DeploymentDTO, 
 	eventData, eventCfg := nodeDataConfig(eventNode)
 	sources := make([]DeepStreamSource, 0, len(cameraNodes))
 	seenCameraKeys := make(map[string]bool, len(cameraNodes))
+	cameraKeysByNode := make(map[string]string, len(cameraNodes))
 	for sourceID, cameraNode := range cameraNodes {
 		cameraData, cameraCfg := nodeDataConfig(cameraNode)
 		cameraKey := stringValue(cameraCfg["camera_key"])
+		cameraKeysByNode[nodeToolKey(cameraData)] = cameraKey
 		if cameraKey == "" {
 			return DeepStreamManifest{}, fmt.Errorf("DeepStream camera %d has no camera_key", sourceID+1)
 		}
@@ -181,6 +215,10 @@ func compileDeepStreamManifest(definitionJSON []byte, deployment DeploymentDTO, 
 	if primaryCount != 1 {
 		return DeepStreamManifest{}, fmt.Errorf("DeepStream workflow requires exactly one primary model")
 	}
+	measures, err := compileDeepStreamMeasures(measureNodes, models, cameraKeysByNode)
+	if err != nil {
+		return DeepStreamManifest{}, err
+	}
 
 	eventType := stringValue(eventCfg["event_type"])
 	if eventType == "" {
@@ -197,10 +235,115 @@ func compileDeepStreamManifest(definitionJSON []byte, deployment DeploymentDTO, 
 		Sources:       sources,
 		Inference:     primary,
 		Models:        models,
+		Measures:      measures,
 		Tracker:       DeepStreamTracker{Enabled: primaryTracking, MinTrackFrames: primaryMinTrackFrames, StaleTrackFrames: 90},
 		Event:         DeepStreamEvent{NodeID: stringValue(eventNode["id"]), ToolKey: nodeToolKey(eventData), EventType: eventType, SchemaVersion: intValue(eventCfg["schema_version"], 1), PersistenceMode: persistence, Classes: append([]string(nil), primary.ClassNames...)},
 		WebRTC:        DeepStreamWebRTC{Enabled: true, Codec: "h264", Width: 1280, Height: 720, FPS: 15, BitrateKbps: 2000},
 	}, nil
+}
+
+// compileDeepStreamMeasures turns Image Measure nodes into manifest entries.
+// ai-service validates the same rules at publish; they are re-checked here so
+// the Edge never hands the runtime a measure it cannot evaluate.
+func compileDeepStreamMeasures(nodes []map[string]any, models []DeepStreamModel, cameraKeysByNode map[string]string) ([]DeepStreamMeasure, error) {
+	measures := make([]DeepStreamMeasure, 0, len(nodes))
+	for _, node := range nodes {
+		data, cfg := nodeDataConfig(node)
+		toolKey := nodeToolKey(data)
+		operation := stringDefault(cfg["operation"], "line_distance")
+		if operation != "line_distance" {
+			return nil, fmt.Errorf("measure %q: unsupported operation %q", toolKey, operation)
+		}
+		cameraNode := stringValue(cfg["camera_node"])
+		cameraKey, ok := cameraKeysByNode[cameraNode]
+		if cameraNode == "" && len(cameraKeysByNode) == 1 {
+			for _, only := range cameraKeysByNode {
+				cameraKey, ok = only, true
+			}
+		}
+		if !ok || cameraKey == "" {
+			return nil, fmt.Errorf("measure %q: camera_node %q is not a camera node of this Workflow", toolKey, cameraNode)
+		}
+		reference := stringValue(cfg["reference_model"])
+		var referenceModel *DeepStreamModel
+		for i := range models {
+			if models[i].ToolKey == reference {
+				referenceModel = &models[i]
+			}
+		}
+		if referenceModel == nil {
+			return nil, fmt.Errorf("measure %q: reference_model %q is not a model node of this Workflow", toolKey, reference)
+		}
+		// Only these two emit frame metadata the measurement can ride on.
+		if (referenceModel.Stage == "primary") != (referenceModel.Task == "detect") {
+			return nil, fmt.Errorf("measure %q: reference_model must be the primary detect model or a secondary pose model", toolKey)
+		}
+		roi, err := parseNormalizedPolygon(cfg["roi"])
+		if err != nil {
+			return nil, fmt.Errorf("measure %q: roi %w", toolKey, err)
+		}
+		measure := DeepStreamMeasure{
+			ToolKey: toolKey, Operation: operation, CameraKey: cameraKey, ROI: roi,
+			LineOrientation:   stringDefault(cfg["line_orientation"], "horizontal"),
+			LineColor:         stringDefault(cfg["line_color"], "white"),
+			SaturationMax:     intValue(cfg["saturation_max"], 60),
+			MaxTiltDeg:        floatValue(cfg["max_tilt_deg"], 5),
+			ReferenceModel:    reference,
+			ReferenceClasses:  stringSliceValue(cfg["reference_classes"]),
+			CenterMode:        stringDefault(cfg["center_mode"], "row"),
+			GroupCount:        intValue(cfg["group_count"], 0),
+			ScaleMethod:       stringDefault(cfg["scale_method"], "reference_height_mm"),
+			ReferenceHeightMM: positiveFloat(cfg["reference_height_mm"]),
+			MMPerPx:           positiveFloat(cfg["mm_per_px"]),
+			CameraDistanceMM:  positiveFloat(cfg["camera_distance_mm"]),
+			PixelSizeUM:       positiveFloat(cfg["pixel_size_um"]),
+			FocalLengthMM:     positiveFloat(cfg["focal_length_mm"]),
+			EveryNFrames:      maxInt(1, intValue(cfg["every_n_frames"], 1)),
+			BudgetMS:          intValue(cfg["budget_ms"], 20),
+		}
+		if measure.CenterMode == "groups" && measure.GroupCount < 2 {
+			return nil, fmt.Errorf("measure %q: center_mode groups requires group_count of at least 2", toolKey)
+		}
+		measures = append(measures, measure)
+	}
+	return measures, nil
+}
+
+func parseNormalizedPolygon(value any) ([][]float64, error) {
+	rawPoints, _ := value.([]any)
+	if len(rawPoints) < 3 {
+		return nil, fmt.Errorf("requires at least three points")
+	}
+	polygon := make([][]float64, 0, len(rawPoints))
+	for _, rawPoint := range rawPoints {
+		point, _ := rawPoint.([]any)
+		if len(point) != 2 {
+			return nil, fmt.Errorf("has an invalid point")
+		}
+		x, xOK := point[0].(float64)
+		y, yOK := point[1].(float64)
+		if !xOK || !yOK || x < 0 || x > 1 || y < 0 || y > 1 {
+			return nil, fmt.Errorf("coordinates must be normalized")
+		}
+		polygon = append(polygon, []float64{x, y})
+	}
+	return polygon, nil
+}
+
+func stringDefault(v any, fallback string) string {
+	if s := stringValue(v); s != "" {
+		return s
+	}
+	return fallback
+}
+
+// positiveFloat returns nil for an absent, null, non-numeric or non-positive
+// value: an empty scale input means "not measured yet", not zero.
+func positiveFloat(v any) *float64 {
+	if n, ok := v.(float64); ok && n > 0 {
+		return &n
+	}
+	return nil
 }
 
 func nodeDataConfig(node map[string]any) (map[string]any, map[string]any) {

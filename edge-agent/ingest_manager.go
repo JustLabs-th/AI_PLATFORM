@@ -231,6 +231,7 @@ type ingestControlOp struct {
 	Cameras      []string             `json:"cameras,omitempty"`
 	Inference    *ingestInferenceSpec `json:"inference,omitempty"`
 	Models       []ingestModelSpec    `json:"models,omitempty"`
+	Measures     []DeepStreamMeasure  `json:"measures,omitempty"`
 	Tracker      *ingestTrackerSpec   `json:"tracker,omitempty"`
 	Mux          *ingestMuxSpec       `json:"mux,omitempty"`
 	Sources      []DeepStreamSource   `json:"sources,omitempty"`
@@ -264,6 +265,7 @@ type ingestBranchSpec struct {
 	Cameras     []string
 	Inference   *ingestInferenceSpec
 	Models      []ingestModelSpec
+	Measures    []DeepStreamMeasure
 	Tracker     *ingestTrackerSpec
 	Mux         *ingestMuxSpec
 	Sources     []DeepStreamSource
@@ -375,7 +377,13 @@ func desiredIngestBranches(topology EdgeIngestTopology, bound map[string]ingestC
 				branch.Deployment.DeploymentID, len(branch.Models))
 			continue
 		}
-		spec := ingestBranchSpec{Cameras: keys, Sources: sources, Inference: branchInferenceSpec(branch), Models: modelSpecs,
+		var measures []DeepStreamMeasure
+		if len(modelSpecs) > 0 {
+			// A measure rides on its reference model's frame events, so it is
+			// sent only with the models it references.
+			measures = append(measures, branch.Measures...)
+		}
+		spec := ingestBranchSpec{Cameras: keys, Sources: sources, Inference: branchInferenceSpec(branch), Models: modelSpecs, Measures: measures,
 			ZoneConfig: &ingestZoneConfig{MinTrackFrames: branch.Tracker.MinTrackFrames,
 				StaleTrackFrames: branch.Tracker.StaleTrackFrames, ClassName: className}}
 		if spec.Inference != nil || len(spec.Models) > 0 {
@@ -403,6 +411,7 @@ func diffIngestBranches(applied, desired map[string]ingestBranchSpec) (adds []in
 			Cameras:      spec.Cameras,
 			Inference:    spec.Inference,
 			Models:       spec.Models,
+			Measures:     spec.Measures,
 			Tracker:      spec.Tracker,
 			Mux:          spec.Mux,
 			Sources:      spec.Sources,
@@ -1160,7 +1169,7 @@ func (m *IngestManager) runOnce(ctx context.Context) error {
 				return fmt.Errorf("write add_branch: %w", err)
 			}
 			appliedBranches[op.DeploymentID] = ingestBranchSpec{
-				Cameras: op.Cameras, Inference: op.Inference, Models: op.Models, Tracker: op.Tracker, Mux: op.Mux,
+				Cameras: op.Cameras, Inference: op.Inference, Models: op.Models, Measures: op.Measures, Tracker: op.Tracker, Mux: op.Mux,
 				Sources: op.Sources, ZoneConfig: op.ZoneConfig, BranchToken: op.BranchToken,
 			}
 		}

@@ -1,7 +1,37 @@
 # ADR 009: Image Measure node (native OpenCV measurements)
 
-- Status: Accepted (design; implementation pending)
+- Status: Accepted (phases 1–4 implemented 2026-10-02; device validation pending)
 - Date: 2026-10-02
+
+## Amendments (2026-10-02, implementation)
+
+Decided with the user while implementing:
+
+- **No OpenCV.** The operation needs only an HSV V/S conversion, row means, a parabola and a
+  least-squares fit, so it is plain C++17 (`deepstream-runtime/src/measure/line_distance.hpp`). It
+  adds no link dependency to the Jetson build, and its self-test runs on any C++17 compiler
+  (`ai-measure-self-test`, and `ai-edge-ingest-manager --self-test-measure` on the device). The
+  CPU-only, ROI-only and time-budget rules are unchanged.
+- **Reference models: the primary detect model or a secondary pose model.** These are the only
+  models whose results reach a frame event. A secondary detect model emits no frame metadata, so a
+  measurement on it would never appear; validation rejects it. Supporting it needs a new frame
+  event from the secondary detect leg.
+- **ROI:** the line is searched in the bounding box of the drawn polygon.
+- **Robust start:** the first line estimate is the median of pairwise strip slopes. A plain
+  least-squares start was dragged by a glare strip and then rejected the good strips with it (the
+  self-test's glare case fails that way).
+- **Relative peak:** a strip's peak must be at least 25 (V units) and at least 3× the strip's mean
+  ridge response. Without it, the colour-cast case returned a wrong distance instead of
+  `found=false`.
+- **Same frame:** the measurement uses the GigE host frame whose PTS equals the event's
+  `frame_pts_ns` exactly; there is no nearest-frame fallback (`reason: "no_frame"`). RTSP cameras
+  report `reason: "unsupported_source"`.
+- **Skipped frames:** a node skipped by `every_n_frames` is absent from that event's
+  `measurements`; `measurements` itself is present (possibly `{}`) on every frame event of a model
+  that has a Measure node, and `event.measurements` is `None` on all other events.
+- **Capability:** the Agent reports `image_measure_v1` only under `SINGLE_INGEST_V2` and only when
+  `ai-edge-ingest-manager --features` lists it, so an Agent upgraded ahead of its runtime does not
+  advertise it.
 
 ## Context
 

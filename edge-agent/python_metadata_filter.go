@@ -89,8 +89,16 @@ class MetadataObject(dict):
 
 
 class EventMetadata(MetadataObject):
-    """One frame's correlated metadata, including event.models.<tool_key>."""
-    pass
+    """One frame's correlated metadata, including event.models.<tool_key>.
+
+    event.measurements holds Image Measure results keyed by node key on frame
+    events whose reference model has a Measure node; it is None on every other
+    event, so logic can test it without event.get().
+    """
+    def __getattr__(self, name):
+        if name == "measurements" and name not in self:
+            return None
+        return MetadataObject.__getattr__(self, name)
 
 
 class EventLog(dict):

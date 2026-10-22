@@ -41,6 +41,11 @@ func prepareDeepStreamLaunch(ctx context.Context, cfg *Config, deployment Deploy
 	if err != nil {
 		return deepStreamLaunchPlan{}, err
 	}
+	if len(manifest.Measures) > 0 && !cfg.SingleIngestV2 {
+		// The per-deployment v1 runtime has no Measure support; running the
+		// Workflow without it would silently drop event.measurements.
+		return deepStreamLaunchPlan{}, fmt.Errorf("Image Measure nodes require SINGLE_INGEST_V2")
+	}
 	if cfg.RuntimeFingerprint == "" {
 		return deepStreamLaunchPlan{}, fmt.Errorf("DEEPSTREAM_RUNTIME_FINGERPRINT is required")
 	}
