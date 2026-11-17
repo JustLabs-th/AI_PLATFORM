@@ -6454,3 +6454,11 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
 - Limits: Image Measure still references only a primary detect or secondary pose model (a pose
   primary is not yet a valid reference); a camera still requires one zone although a pose primary
   never fires zone events; no tracking for pose; secondary trigger requires a detect primary.
+- Deployed 2026-11-17: ai-service 0.1.22 on 192.168.100.5 (migrations already current, 39 files;
+  Edge release public key installed from the local secrets file; health OK, Edge heartbeats and
+  Event ingest accepted after restart) and frontend-v2 0.1.29 on 192.168.100.6 (healthy, gateway
+  200). The registry push failed (no docker login on the build machine), so both images were
+  shipped with `docker save | gzip | ssh docker load`. Edge Agent 1.9.43 NOT deployed: the native
+  pose-primary path is still unbuilt/unverified, so a pose-primary Workflow validates now but an
+  Edge on the old runtime would emit no Events for it. Rollback: `docker-compose.prod.yml.bak-0.1.21`
+  and `.env.bak-0.1.21` on 100.5, `docker-compose.yml.bak-0.1.28` on 100.6 (old images remain).
