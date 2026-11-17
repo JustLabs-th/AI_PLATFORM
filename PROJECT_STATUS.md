@@ -6,6 +6,22 @@ resolved.
 
 ## Completed
 
+- Gateway certificate compatibility (2026-11-05): dedicated SNI block serves `tianyan.ai.crt` for the new name while old AI names/IP/no-SNI retain `server.crt`. All 17 existing certificate fingerprints are preserved; TLS 1.2/1.3 and read-only AI/backend/LLM/Peeko checks pass. Known DNS/CORS/upstream issues and authenticated app/device checks remain pending. See `deploy/TIANYAN_DOMAIN_ALIAS.md` and `../cert/tools/verify-gateway-cert-compat.py`.
+
+- Peeko gateway publication (2026-10-21): `peeko.ai` -> `.13:8089`, `admin-digitaltransformation-fa.srt` -> `.13:8090` through `.9`, using the existing Root CA. Admin is restricted to workstation `192.168.89.222` by nginx and the service; UFW permits only gateway access to the application ports. Native D068 chat listener, secure cookies, Windows/eight-host aliases, HTTPS and per-client limit checks pass. Real authenticated sign-in/conversation remains untested. See `deploy/PEEKO_GATEWAY.md`.
+
+- FA frontend gateway domains (2026-10-21): `digitaltransformation-fa.srt` proxies to `.6:3003` and production health/login/static asset pass. `test.digitaltransformation-fa.srt` is configured for `.15:3000`, but that upstream times out (504). Both names use the original Root CA and resolve to gateway `.9` on the administrator workstation/eight reachable hosts. See `deploy/FA_FRONTEND_DOMAINS.md`.
+
+- Login proxy (2026-10-21): `POST backend.digitaltransformation-fa.srt/auth/api/login` forwards to `192.168.75.16:8001/api/login` on gateway `.9` and temporary `.11` compatibility ingress. Empty-body validation responses match upstream; backend/AI health passes. Successful authentication was not exercised. See `deploy/AUTH_LOGIN_PROXY.md`.
+
+- Backend gateway cutover (2026-10-21): `backend.digitaltransformation-fa.srt` now terminates TLS on `.9`, forwarding to existing Threadline `.11:7310`, with the original Root CA and existing gateway key. Windows plus eight Linux hosts use the new mapping; frontend `.6` SSH is unavailable, so its old mapping/direct `.11` TLS listener remain as compatibility. See `deploy/BACKEND_GATEWAY_CUTOVER.md`.
+
+- Shared service domains (2026-10-21): Git and Registry use `*.digitaltransformation-fa.srt`; backend `.11` has a dedicated HTTPS entry under the new name. All use the existing Root CA. Windows trust, Gitea canonical URL, Registry catalog/digest, Worker/backend Docker pull and Threadline health/read compatibility pass. Shared aliases reached the administrator workstation and nine Linux hosts; central DNS/other clients and authenticated workflows remain pending. See `deploy/SERVICE_DOMAIN_MIGRATION.md`.
+
+- TIANYAN domain alias (2026-10-21): gateway `.9` serves `tianyan.ai` alongside existing names using the same Root CA; backend browser origins include both domains, with the running API image preserved. HTTPS, frontend asset, API health and CORS allow/deny checks pass. The administrator workstation hosts mapping and normal-name Windows HTTPS are verified; central DNS/other-client rollout and authenticated UI verification remain pending. See `deploy/TIANYAN_DOMAIN_ALIAS.md`.
+
+- Shared public certificate distribution (2026-10-21): `E:\Projects\cert` contains the Root CA, service certificates, legacy certificates, inventory, and a standalone installer. AI_PLATFORM certificate/Jetson installers prefer the shared Root CA and fall back to the administrator PKI folder. Private keys remain in the original PKI folder; live server certificates were not changed. See `../cert/README.md` and `manual-install-cert.md`.
+
 - Shared gateway update (2026-10-06): approved `llm.dxfa.srt` HTTPS endpoint for SRT Agents uses a new leaf from the existing Root CA. Native Responses streaming and CA trust are verified; central DNS and backend-hop TLS remain pending. See `deploy/LLM_GATEWAY_HTTPS.md`.
 
 - Four independent deployables and their HTTP/Event/storage boundaries are established.
@@ -35,6 +51,45 @@ resolved.
 
 ## In Progress
 
+- Edge release updates (2026-11-11, candidate Edge 1.9.42 / API 0.1.21 / UI 0.1.28):
+  signed Agent/native bundles, System Admin release publication and manual requests,
+  opt-in `auto_idle` policy, persistent jobs/audit, heartbeat delivery, preview/deployment
+  safety gates, and independent pair rollback are implemented. PostgreSQL concurrency/
+  ownership checks, Linux guard recovery and frontend build pass. Production signing
+  trust, migration 037 deployment, one-time device bootstrap, Jetson update/rollback
+  acceptance and authenticated browser verification remain pending. Current devices
+  retain 1.9.41. See `docs/edge-agent-updates.md` and ADR 010.
+
+- Edge preview failure on `192.168.76.97` (2026-11-11): Agent 1.9.39, camera
+  `order-cam1` streaming at 10 FPS, but two direct local WebRTC preview tests receive
+  no RTP/frames despite completed ICE. A synthetic H.264 positive control decodes
+  successfully. Candidate 1.9.41 reuses a warm Workflow decoder for shared H.264
+  preview instead of waiting for the camera's next keyframe. The old runtime fails
+  a synthetic long-GOP test; the candidate passes H.264/H.265/passthrough with two
+  concurrent viewers, repeated joins, one upstream and shared encoding. Agent/native
+  artifacts were installed by the user on the Jetson at 12:33 (2026-11-11); hashes
+  match and real preview passes with 10 decoded frames, first frame in 1.56 seconds.
+  Frontend Camera node confirmation remains pending. Full Go tests retain one existing
+  fixed-date Event-retention test failure; vet/build and all other tests pass.
+  Agent is active with zero restarts since installation; camera remains at 10 FPS.
+  See `docs/edge-agent-1.9.41.md`.
+  The same bundle is installed on `.81.230`, both hashes verified, with no active
+  Workflow. Intermittent test-cam preview decodes but takes 18.33s to first frame.
+  ARP capture proved another MAC claimed its camera NIC's `.1.110` address. User
+  applied `.1.220`; follow-up TCP checks pass 36/36, test-cam preview decodes twice,
+  and authenticated RTSP DESCRIBE returns 200 for all eight cameras (H.265).
+  See `docs/edge-camera-lan-81-230-2026-11-11.md`.
+
+- Edge installer DNS (2026-11-11): configures only `192.168.100.9` through NetworkManager
+  global DNS and systemd-resolved, disables fallback DNS, and checks effective upstreams.
+  Bash syntax and isolated checks for the internal-only, foreign-DNS and missing-DNS
+  cases pass. Installer integration is pending a privileged installation on a Jetson; the existing
+  device resolves `tianyan.ai` through this DNS and returns HTTPS 200.
+
+- Image Measure node (ADR 009, `toolType: "measure"`, operation `line_distance`): native,
+  Edge Agent (1.9.35, capability `image_measure_v1`), ai-service (0.1.13) and frontend-v2 (0.1.11)
+  are implemented and tested off-device (2026-10-02). It is not built or validated on the Jetson
+  yet, and accuracy against physical measurements is pending (plan.md, 2026-10-02 item).
 - The cross-component implementation is committed, but release readiness still requires review,
   version reconciliation, a fresh validation pass, release notes, and traceable artifacts.
 - GigE/DeepStream reliability work has fixed specific acquisition and preprocessing defects, but its

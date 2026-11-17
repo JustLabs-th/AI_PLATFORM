@@ -77,7 +77,7 @@ void stop_preview_session(Manager& manager, const std::string& session_id,
   }
   emit_preview_state(session_id, "closed", reason);
 
-  // The last viewer of an H.265 camera should hand back its encoder and — if no
+  // The last viewer of a transcoded camera should hand back its encoder and — if no
   // Workflow needs it either — its decoder, rather than transcoding into a tee
   // nobody reads.
   auto source = manager.sources.find(camera_key);

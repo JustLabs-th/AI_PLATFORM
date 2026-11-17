@@ -231,6 +231,32 @@ referenced keys, with non-empty string values of at most 16 KiB each:
 Values are sealed with AES-256-GCM before storage and are never returned by any browser API.
 Re-enter them on every deploy.
 
+A version with an Image Measure node (`toolType: "measure"`, ADR 009) is deployed only to an Edge
+that reports the `image_measure_v1` capability; otherwise the request is `422`.
+
+### Image Measure node (node `config`)
+
+The node runs a fixed operation in the Edge's native runtime and publishes its result on the
+reference model's frame events as `payload.measurements["<tool_key>"]`. Publish/validate checks
+(`validateMeasureNodes`):
+
+| Field | Rule |
+|---|---|
+| `operation` | `line_distance` (default) |
+| `camera_node` | a camera node key; may be empty when the Workflow has one camera |
+| `roi` | at least three normalized `[x, y]` points enclosing an area; the bounding box is searched |
+| `reference_model` | the primary detect model or a secondary pose model (a secondary detect model publishes no frame results) |
+| `reference_classes` | optional; a subset of the model node's `class_names` when it lists them |
+| `center_mode` / `group_count` | `row` (default) or `groups` with an integer 2–20 |
+| `scale_method` | `reference_height_mm` (default), `mm_per_px`, `camera`, `none` |
+| scale values | empty/null allowed (the Edge then reports `distance_px` and a null `distance_mm`); otherwise a positive number |
+| `every_n_frames`, `budget_ms`, `max_tilt_deg`, `saturation_max` | integer 1–1000, integer 1–200, 0.1–45, integer 1–255 |
+
+Result shape: `{op, found, reason (only when found is false), distance_mm, distance_px, line_x,
+line_y, line_angle_deg, reference_x, reference_y, object_count, confidence, elapsed_ms, groups
+(groups mode only)}`, coordinates normalized 0–1. When `found` is false every number except
+`object_count` and `elapsed_ms` is null.
+
 ### HTTP tool authentication (node `config`)
 
 | Field | Meaning |

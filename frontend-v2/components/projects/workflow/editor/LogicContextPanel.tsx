@@ -63,7 +63,7 @@ function ContextDetails({ context }: { context: LogicContext }) {
       {context.models.map((model) => (
         <Row key={model.node_key} label={<span className="font-mono">{model.node_key}</span>}>
           <span>
-            {model.stage === "secondary" ? `secondary ${model.task}` : "primary detection"} ·{" "}
+            {model.stage === "secondary" ? `secondary ${model.task}` : model.task === "pose" ? "primary pose" : "primary detection"} ·{" "}
             {model.resolved ? `${model.model_name || "model"} v${model.model_version}` : "version unresolved"} ·
             tracking {model.tracking ? "on" : "off"}
           </span>
@@ -76,6 +76,16 @@ function ContextDetails({ context }: { context: LogicContext }) {
               ))}
             </div>
           )}
+        </Row>
+      ))}
+
+      {(context.measures ?? []).map((measure) => (
+        <Row key={measure.node_key} label={<span className="font-mono">{measure.node_key}</span>}>
+          <span>
+            {measure.operation} on <span className="font-mono">{measure.reference_model}</span> ·{" "}
+            {measure.center_mode === "groups" ? `${measure.group_count} groups` : "row"} ·{" "}
+            {measure.scale_entered ? "distance_mm" : "distance_px only (scale not entered)"}
+          </span>
         </Row>
       ))}
 

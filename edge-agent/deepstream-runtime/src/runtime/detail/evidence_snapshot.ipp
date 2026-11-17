@@ -593,7 +593,8 @@ void stop_host_snapshots(CameraSource& source) {
 // A browser will not render anything until it receives an IDR, and an RTSP
 // camera does not honour a downstream keyframe request, so time-to-first-frame
 // on the passthrough path is bounded by the camera's own GOP (typically 1-4s).
-// This is the price of not decoding; the transcode path below does not have it.
+// A camera with a warm Workflow decoder uses shared transcode instead, so its
+// viewers are not dependent on that GOP. Preview-only passthrough keeps this cost.
 constexpr int kPreviewQueueBuffers = 30;
 // Bounded so a forgotten tab cannot hold a session forever if every layer above
 // fails to expire it. The Backend's idle/hard expiry is the real control.

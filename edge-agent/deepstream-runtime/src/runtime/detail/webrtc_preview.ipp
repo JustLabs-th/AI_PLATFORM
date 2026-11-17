@@ -288,7 +288,9 @@ GstPadProbeReturn preview_output_probe(GstPad*, GstPadProbeInfo* info, gpointer 
   return GST_PAD_PROBE_OK;
 }
 
-// ensure_preview_transcode builds the shared H.265 -> H.264 preview source.
+// Builds the shared decoded-frame -> H.264 preview source. H.265 needs it for
+// browser compatibility; H.264 Workflows reuse it to avoid waiting for a new
+// camera keyframe when a viewer joins an already-running decoder.
 // Requires decode, which it does not build itself: callers hold the decision
 // about whether this camera is allowed to occupy a decoder session.
 bool ensure_preview_transcode(Manager& manager, CameraSource& source) {
@@ -466,15 +468,22 @@ bool build_preview_session(Manager& manager, CameraSource& source, PreviewSessio
     emit_preview_state(session.session_id, "failed", "camera codec not negotiated yet");
     return false;
   }
-  // Which tee this viewer taps is the whole codec decision. H.264 cameras feed
-  // the encoded tee directly — no decode, no encode, no GPU. Browsers do not
-  // accept H.265 over WebRTC, so those cameras get the shared transcode leg
-  // instead, which does cost a decoder and an encoder session but only once per
-  // camera no matter how many people are watching.
+  // Reuse an existing Workflow decoder when available. A new h264parse on the
+  // encoded tee cannot bootstrap from delta frames and can wait longer than
+  // the Camera node's 20s deadline for SPS/PPS and an IDR. The warm decoded
+  // feed can start a bounded-GOP encoder immediately, shared by all viewers.
+  // Preview-only H.264 retains passthrough and does not allocate a decoder.
   GstElement* feed_tee = nullptr;
   if (source.spec.source_kind == "mvs") {
     if (!ensure_preview_transcode(manager, source)) {
       emit_preview_state(session.session_id, "failed", "could not start MVS preview transcode");
+      return false;
+    }
+    feed_tee = source.preview_tee;
+  } else if (source.codec == "h264" && source.nvmm_tee) {
+    if (!ensure_preview_transcode(manager, source)) {
+      emit_preview_state(session.session_id, "failed",
+                         "could not start shared H.264 preview transcode");
       return false;
     }
     feed_tee = source.preview_tee;

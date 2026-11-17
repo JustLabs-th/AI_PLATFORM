@@ -13,7 +13,7 @@ import (
 // fixedServerURL is the platform gateway every Edge talks to. It is not
 // operator-configurable from the local UI — see handleSaveConfig — only an
 // explicit SERVER_URL env override at deploy time can change it.
-const fixedServerURL = "https://ai.dxfa.srt/api/ai"
+const fixedServerURL = "https://tianyan.ai/api/ai"
 
 // FileConfig is the JSON-serialisable config stored in config.json.
 // Secrets (APIToken, RegistrationSecret) are never written to the file.

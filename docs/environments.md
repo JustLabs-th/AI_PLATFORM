@@ -5,7 +5,7 @@
 | Concern | Local | Staging | Production |
 |---|---|---|---|
 | Frontend | developer machine, `:6789` | staging container | production container |
-| Browser API | local nginx `/api/ai` | staging HTTPS gateway | `https://192.168.89.15/api/ai` |
+| Browser API | local nginx `/api/ai` | staging HTTPS gateway | `https://tianyan.ai/api/ai` |
 | AI Service | local Compose, `:8084` | staging container | internal service behind gateway |
 | PostgreSQL | local Compose | isolated staging DB | managed/internal production DB |
 | Object storage | local MinIO | staging bucket | production MinIO/S3 bucket |
@@ -14,6 +14,12 @@
 
 Exact staging/production hostnames, credentials, and certificates belong in deployment inventory or
 a secret manager, not this repository.
+
+Production domains: `tianyan.ai` (AI gateway), `git.digitaltransformation-fa.srt`,
+`registry.digitaltransformation-fa.srt`, and `backend.digitaltransformation-fa.srt`
+(Threadline HTTPS on gateway `.9`, forwarding to `.11:7310`). Existing names remain accepted; the current frontend
+image still uses the old AI API name until its next configured build. See
+[service domain migration](../deploy/SERVICE_DOMAIN_MIGRATION.md).
 
 ## Network boundaries
 

@@ -140,6 +140,7 @@ func RunDeploymentSupervisor(ctx context.Context, client *Client, runtimeMgr *Ru
 		procs:        map[string]*deploymentProc{},
 		versionCache: map[string]*WorkflowVersionDTO{},
 	}
+	bundleSupervisor.Store(s)
 	var cursor string
 
 	// The network long-poll only wakes early on a server-side change, so a
@@ -235,6 +236,11 @@ func (s *DeploymentSupervisor) shutdown() {
 }
 
 func (s *DeploymentSupervisor) reconcile(ctx context.Context, client *Client, runtimeMgr *RuntimeManager, desired []DeploymentDTO) {
+	bundleMaintenance.RLock()
+	defer bundleMaintenance.RUnlock()
+	if bundleInstalling.Load() {
+		return
+	}
 	byID := make(map[string]DeploymentDTO, len(desired))
 	for _, d := range desired {
 		byID[d.ID] = d
@@ -359,6 +365,7 @@ func (s *DeploymentSupervisor) reconcile(ctx context.Context, client *Client, ru
 		} else {
 			entry = &deploymentProc{}
 		}
+		entry.status = "deploying"
 		s.procs[d.ID] = entry
 		s.mu.Unlock()
 		go s.startDeployment(ctx, client, runtimeMgr, d, entry)
@@ -398,6 +405,14 @@ func (s *DeploymentSupervisor) stopDeployment(id string) {
 // comment there) before this goroutine starts — this function only fills
 // in its cancel func and reports status transitions onto it.
 func (s *DeploymentSupervisor) startDeployment(parentCtx context.Context, client *Client, runtimeMgr *RuntimeManager, d DeploymentDTO, entry *deploymentProc) {
+	bundleMaintenance.RLock()
+	if bundleInstalling.Load() {
+		bundleMaintenance.RUnlock()
+		return
+	}
+	// reconcile registered a deploying entry under the same gate. Its status
+	// now prevents installation; never hold this lock for the runtime lifetime.
+	bundleMaintenance.RUnlock()
 	cfg := gConfig.Load()
 
 	procCtx, cancel := context.WithCancel(parentCtx)

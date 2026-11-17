@@ -4,7 +4,21 @@ This document describes the repository as inspected on 2026-09-09. “Current”
 the present working tree; it does not imply that every change is committed or deployed. Planned and
 legacy behavior are separated below.
 
+Operational domain update (2026-10-21): the AI gateway serves `tianyan.ai`; shared Git,
+Registry and backend services use the new domain inventory. Threadline has a separate
+TLS entry through the shared gateway `.9` forwarding to `.11:7310`; a direct-host
+listener remains temporarily for a pending client hosts update. AI frontend/backend placement remains separate. See
+[service domain migration](deploy/SERVICE_DOMAIN_MIGRATION.md).
+
 ## System context
+
+Edge software releases follow ADR 010: System Admin publishes immutable Ed25519-signed
+Agent/native bundles to private object storage. Per-device manual requests or opt-in
+`auto_idle` policy create persistent update jobs. Authenticated outbound heartbeats offer
+short-lived download URLs only to compatible, trusted, guard-ready bundle updaters.
+The Edge owns preview/Workflow safety checks, installation journaling, and independent
+rollback of both executables. Signing private keys remain offline; providers deploy
+before the one-time device bootstrap and UI. See [update runbook](docs/edge-agent-updates.md).
 
 TIANYAN separates its control plane from the real-time media plane. A browser uses the frontend and AI
 Service. GPU Workers pull central jobs. Edge Agents pull desired deployments and operate cameras.

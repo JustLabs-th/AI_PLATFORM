@@ -134,6 +134,22 @@ function Deploy-PlatformService([string]$Service) {
     Require-Setting $settings.Platform.User "Platform.User"
     Require-Setting $settings.Platform.RemoteDir "Platform.RemoteDir"
 
+    if ($Service -eq "ai-service") {
+        $publicKeyPath = Join-Path $workspace "secrets/edge-agent-signing.pub"
+        if (-not (Test-Path -LiteralPath $publicKeyPath)) { throw "Missing Edge signing public key: $publicKeyPath" }
+        $publicKey = (Get-Content -LiteralPath $publicKeyPath -Raw).Trim()
+        try { $publicBytes = [Convert]::FromBase64String($publicKey) } catch { throw "Invalid Edge signing public key" }
+        if ($publicBytes.Length -ne 32) { throw "Invalid Edge signing public key" }
+        Invoke-Step -Title "upload Edge release public key" -File "scp" -Arguments @(
+            $publicKeyPath, "${target}:$($settings.Platform.RemoteDir)/.edge-update-public-key.tmp"
+        ) -Mutates
+        Invoke-Step -Title "upload Edge key installer" -File "scp" -Arguments @(
+            (Join-Path $PSScriptRoot "set-edge-update-key.py"), "${target}:$($settings.Platform.RemoteDir)/set-edge-update-key.py"
+        ) -Mutates
+        $remoteKeySetup = "cd '$($settings.Platform.RemoteDir)' && python3 set-edge-update-key.py .edge-update-public-key.tmp .env && rm .edge-update-public-key.tmp set-edge-update-key.py"
+        Invoke-Step -Title "configure Edge release public key" -File "ssh" -Arguments @($target, $remoteKeySetup) -Mutates
+    }
+
     Invoke-Step -Title "prepare platform directory" -File "ssh" -Arguments @(
         $target, "mkdir -p '$($settings.Platform.RemoteDir)'"
     ) -Mutates
@@ -146,7 +162,11 @@ function Deploy-PlatformService([string]$Service) {
     $migrationStep = if ($Service -eq "ai-service") {
         " && docker run --rm --env-file .env --entrypoint ./migrate '$($images['ai-service'])'"
     } else { "" }
-    $remote = "cd '$($settings.Platform.RemoteDir)' && $envPrefix docker compose -f docker-compose.prod.yml pull $Service$migrationStep && $envPrefix docker compose -f docker-compose.prod.yml up -d --no-deps $Service"
+    $remoteSteps = @()
+    if (-not $SkipPush) { $remoteSteps += "docker compose -f docker-compose.prod.yml pull $Service" }
+    if ($Service -eq "ai-service") { $remoteSteps += "docker run --rm --env-file .env --entrypoint ./migrate '$($images['ai-service'])'" }
+    $remoteSteps += "$envPrefix docker compose -f docker-compose.prod.yml up -d --no-deps $Service"
+    $remote = "cd '$($settings.Platform.RemoteDir)' && " + ($remoteSteps -join " && ")
     Invoke-Step -Title "deploy $Service" -File "ssh" -Arguments @($target, $remote) -Mutates
 }
 
@@ -160,7 +180,8 @@ function Deploy-FrontendService {
         (Join-Path $workspace "deploy/frontend-v2/docker-compose.yml"),
         "${target}:$($settings.Frontend.RemoteDir)/docker-compose.yml"
     ) -Mutates
-    $remote = "cd '$($settings.Frontend.RemoteDir)' && FRONTEND_IMAGE='$($images["frontend"])' docker compose pull frontend-v2 && FRONTEND_IMAGE='$($images["frontend"])' docker compose up -d --no-deps frontend-v2"
+    $pullStep = if ($SkipPush) { "" } else { "FRONTEND_IMAGE='$($images["frontend"])' docker compose pull frontend-v2 && " }
+    $remote = "cd '$($settings.Frontend.RemoteDir)' && $pullStep FRONTEND_IMAGE='$($images["frontend"])' docker compose up -d --no-deps frontend-v2"
     Invoke-Step -Title "deploy frontend" -File "ssh" -Arguments @($target, $remote) -Mutates
 }
 

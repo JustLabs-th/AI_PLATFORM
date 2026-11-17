@@ -1,9 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { useRouter } from "next/navigation";
 import {
   Background,
+  BackgroundVariant,
+  ConnectionMode,
   Controls,
   MiniMap,
   Panel,
@@ -12,7 +14,7 @@ import {
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { ExternalLink, Fullscreen, Hand, Minimize, MousePointer2, Save } from "lucide-react";
+import { ClipboardPaste, Copy, CopyPlus, ExternalLink, Fullscreen, Hand, Minimize, MousePointer2, Redo2, Save, Undo2 } from "lucide-react";
 import { AdminGuard } from "@/components/auth/AdminGuard";
 import { AssetPalette, readPaletteDrag } from "@/components/monitoring/AssetPalette";
 import { PropertiesPanel } from "@/components/monitoring/PropertiesPanel";
@@ -22,9 +24,11 @@ import { PipelineEdge } from "@/components/monitoring/edges/PipelineEdge";
 import { HelperLinesOverlay } from "@/components/monitoring/HelperLinesOverlay";
 import { useMonitoringDiagram } from "@/hooks/useMonitoringDiagram";
 import { useMonitoringFleet } from "@/hooks/useMonitoringFleet";
-import { assetCatalog, cameraLiveStatus, type AssetType, type DiagramNode } from "@/lib/monitoringDiagram";
-import { parseEdgeResources } from "@/lib/edgeResources";
-import { hostKey, hostLiveStatus, hostResources } from "@/lib/hostMetrics";
+import { assetCatalog, type AssetType, type DiagramNode } from "@/lib/monitoringDiagram";
+import { deriveDisplayNodes, type DisplayContext } from "@/lib/monitoringDisplay";
+import { summarizeDiagram } from "@/lib/monitoringSummary";
+import { MonitorModeContext } from "@/components/monitoring/MonitorModeContext";
+import { DiagramSummary } from "@/components/monitoring/DiagramSummary";
 
 const nodeTypes = { asset: AssetNode, zone: ZoneNode };
 const edgeTypes = { pipeline: PipelineEdge };
@@ -46,66 +50,75 @@ export default function ProjectMonitoringPage() {
     return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
   }, []);
 
-  const displayNodes: DiagramNode[] = diagram.nodes
-    .map((node) => {
-      if (node.type !== "asset") return node;
-      const assetType = String(node.data.assetType);
-      const resourceId = String(node.data.resourceId || "");
-      if (assetType === "edge") {
-        const resource = fleet.fleet.find((e) => e.id === resourceId);
-        return {
-          ...node,
-          data: {
-            ...node.data,
-            liveStatus: resource?.status,
-            label: resource ? resource.name : node.data.label,
-            // Stale numbers from an offline Edge would read as live; show them only while online.
-            resources: resource?.status === "online" ? parseEdgeResources(resource.last_heartbeat_meta) : null,
-          },
-        };
-      }
-      if (assetType === "camera") {
-        const match = fleet.allCameras.find(({ camera }) => camera.id === resourceId);
-        return {
-          ...node,
-          data: {
-            ...node.data,
-            liveStatus: cameraLiveStatus(match?.camera, match?.edge.status),
-            label: match ? match.camera.camera_key : node.data.label,
-          },
-        };
-      }
-      if (node.data.hostKey) {
-        const host = fleet.hosts.find((h) => hostKey(h) === node.data.hostKey);
-        // No source (not configured / unreachable) is not the same as "this VM is gone".
-        const hasSource = fleet.hostsConfigured && !fleet.hostsError;
-        const liveStatus = !hasSource ? "no metrics" : host ? hostLiveStatus(host) : "not found";
-        return { ...node, data: { ...node.data, liveStatus, resources: hasSource ? hostResources(host) : null } };
-      }
-      return node;
-    })
-    .map((node) => ({
-      ...node,
-      draggable: diagram.mode === "edit",
-      selectable: diagram.mode === "edit",
-      data: { ...node.data, editorMode: diagram.mode },
-    }));
+  // Rebuilt only when live data or the mode changes; with it unchanged,
+  // deriveDisplayNodes hands back the same object for every node not being
+  // edited, so a drag re-renders one node instead of all of them.
+  const displayContext = useMemo<DisplayContext>(
+    () => ({
+      mode: diagram.mode,
+      fleet: fleet.fleet,
+      cameras: fleet.allCameras,
+      hosts: fleet.hosts,
+      hostsConfigured: fleet.hostsConfigured,
+      hostsError: fleet.hostsError,
+      workers: fleet.workers,
+      workerDevices: fleet.workerDevices,
+      loadedAt: fleet.loadedAt,
+    }),
+    [
+      diagram.mode,
+      fleet.fleet,
+      fleet.allCameras,
+      fleet.hosts,
+      fleet.hostsConfigured,
+      fleet.hostsError,
+      fleet.workers,
+      fleet.workerDevices,
+      fleet.loadedAt,
+    ]
+  );
+  const displayNodes = useMemo(
+    () => deriveDisplayNodes(diagram.nodes, displayContext),
+    [diagram.nodes, displayContext]
+  );
 
-  // V = Select tool, H = Pan tool (Edit mode, not while typing in a field).
-  const { mode, setTool } = diagram;
+  // V = Select tool, H = Pan tool; Ctrl/Cmd+C, +V, +D = copy, paste,
+  // duplicate the selection (Edit mode, not while typing in a field).
+  const { mode, setTool, copy, paste, duplicate, undo, redo } = diagram;
   useEffect(() => {
     if (mode !== "edit") return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))) return;
       const key = e.key.toLowerCase();
+      if (e.ctrlKey || e.metaKey) {
+        if (key === "c") {
+          // Only take over Ctrl+C when nodes are selected; otherwise leave text copy alone.
+          if (copy()) e.preventDefault();
+        } else if (key === "v") {
+          e.preventDefault();
+          paste();
+        } else if (key === "d") {
+          e.preventDefault(); // the browser's bookmark shortcut
+          duplicate();
+        } else if ((key === "z" && e.shiftKey) || key === "y") {
+          e.preventDefault();
+          redo();
+        } else if (key === "z") {
+          e.preventDefault();
+          undo();
+        }
+        return;
+      }
       if (key === "v") setTool("select");
       else if (key === "h") setTool("pan");
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mode, setTool]);
+  }, [mode, setTool, copy, paste, duplicate, undo, redo]);
+
+  const summary = useMemo(() => summarizeDiagram(displayNodes), [displayNodes]);
 
   const selectedNode = diagram.nodes.find((n) => n.id === diagram.selectedNodeId);
   const selectedEdge = diagram.edges.find((e) => e.id === diagram.selectedEdgeId);
@@ -199,6 +212,7 @@ export default function ProjectMonitoringPage() {
               fleet={fleet.fleet}
               allCameras={fleet.allCameras}
               hosts={fleet.hosts}
+              workers={fleet.workers}
               hostsConfigured={fleet.hostsConfigured}
               hostsError={fleet.hostsError}
               onUpdateNode={diagram.updateSelectedNode}
@@ -228,6 +242,7 @@ export default function ProjectMonitoringPage() {
             paddingRight: diagram.mode === "edit" && (selectedNode || selectedEdge) ? 315 : 0,
           }}
         >
+          <MonitorModeContext.Provider value={diagram.mode}>
           <ReactFlow
             nodes={displayNodes}
             edges={diagram.edges}
@@ -264,6 +279,12 @@ export default function ProjectMonitoringPage() {
             nodesConnectable={diagram.mode === "edit"}
             elementsSelectable={diagram.mode === "edit"}
             deleteKeyCode={diagram.mode === "edit" ? ["Backspace", "Delete"] : null}
+            // Keep stacking fixed (zones behind) instead of lifting the selected node.
+            elevateNodesOnSelect={false}
+            // Links may join any side of a node to any side of another.
+            connectionMode={ConnectionMode.Loose}
+            // Large diagrams: only mount the nodes and links inside the viewport.
+            onlyRenderVisibleElements
             snapToGrid={diagram.mode === "edit" && diagram.snapToGrid}
             snapGrid={[14, 14]}
             minZoom={0.05}
@@ -273,8 +294,24 @@ export default function ProjectMonitoringPage() {
             defaultEdgeOptions={{ type: "smoothstep" }}
             proOptions={{ hideAttribution: true }}
           >
-            <Background color="var(--color-base-300)" gap={28} />
+            {diagram.mode === "edit" ? (
+              <>
+                {/* Minor dots on the 14-unit snap grid, major lines every 5 cells. */}
+                <Background id="grid-minor" variant={BackgroundVariant.Dots} gap={14} size={1.2} color="var(--color-base-content)" style={{ opacity: 0.18 }} />
+                <Background id="grid-major" variant={BackgroundVariant.Lines} gap={70} lineWidth={0.6} color="var(--color-base-content)" style={{ opacity: 0.12 }} />
+              </>
+            ) : (
+              <Background color="var(--color-base-300)" gap={28} />
+            )}
             {diagram.mode === "edit" && <HelperLinesOverlay lines={diagram.helperLines} />}
+            {/* Top-left, below the edit toolbar (which spans the top center when the canvas is narrow). */}
+            {/* Read-only card: clicks and drags pass through to the nodes beneath it. */}
+            <Panel
+              position="top-left"
+              style={{ pointerEvents: "none", ...(diagram.mode === "edit" ? { marginTop: 60 } : {}) }}
+            >
+              <DiagramSummary rows={summary} />
+            </Panel>
             {diagram.mode === "edit" && (
               <Panel position="top-center">
                 <div className="flex items-center gap-2 rounded-box border border-base-300 bg-base-100/95 p-1 shadow-md">
@@ -298,6 +335,60 @@ export default function ProjectMonitoringPage() {
                       <Hand size={14} /> Pan
                     </button>
                   </div>
+                  <div className="join">
+                    <button
+                      type="button"
+                      onClick={diagram.undo}
+                      disabled={!diagram.canUndo}
+                      className="btn btn-ghost btn-sm join-item"
+                      title="Undo (Ctrl+Z)"
+                      aria-label="Undo"
+                    >
+                      <Undo2 size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={diagram.redo}
+                      disabled={!diagram.canRedo}
+                      className="btn btn-ghost btn-sm join-item"
+                      title="Redo (Ctrl+Shift+Z)"
+                      aria-label="Redo"
+                    >
+                      <Redo2 size={14} />
+                    </button>
+                  </div>
+                  <div className="join">
+                    <button
+                      type="button"
+                      onClick={() => void diagram.copy()}
+                      disabled={diagram.selectedCount === 0}
+                      className="btn btn-ghost btn-sm join-item"
+                      title="Copy selection (Ctrl+C)"
+                      aria-label="Copy selection"
+                    >
+                      <Copy size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={diagram.paste}
+                      disabled={!diagram.canPaste}
+                      className="btn btn-ghost btn-sm join-item"
+                      title="Paste (Ctrl+V)"
+                      aria-label="Paste"
+                    >
+                      <ClipboardPaste size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={diagram.duplicate}
+                      disabled={diagram.selectedCount === 0}
+                      className="btn btn-ghost btn-sm join-item"
+                      title="Duplicate selection (Ctrl+D)"
+                      aria-label="Duplicate selection"
+                    >
+                      <CopyPlus size={14} />
+                    </button>
+                  </div>
                   {diagram.selectedCount > 1 && (
                     <span className="badge badge-primary badge-sm mr-1">{diagram.selectedCount} selected</span>
                   )}
@@ -312,6 +403,7 @@ export default function ProjectMonitoringPage() {
               </span>
             </div>
           </ReactFlow>
+          </MonitorModeContext.Provider>
         </div>
 
         {isFullscreen && (

@@ -86,6 +86,24 @@ func TestCompileDeepStreamManifestSupportsDetectToPoseCascade(t *testing.T) {
 	}
 }
 
+func TestCompileDeepStreamManifestSupportsPrimaryPose(t *testing.T) {
+	definition := []byte(`{"schema_version":1,"nodes":[
+		{"id":"camera","type":"camera","data":{"tool_key":"camera-1","config":{"camera_key":"cam1","zones":[{"id":"z1","polygon":[[0,0],[1,0],[1,1]]}]}}},
+		{"id":"pose","type":"model","data":{"tool_key":"person-pose","config":{"stage":"primary","task":"pose","track":true}}},
+		{"id":"event","type":"event","data":{"tool_key":"event-1","config":{"event_type":"safety.pose"}}}
+	]}`)
+	manifest, err := compileDeepStreamManifest(definition, DeploymentDTO{}, map[string]string{"person-pose": "/models/pose.pt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Models) != 1 || manifest.Models[0].Task != "pose" || manifest.Models[0].Stage != "primary" || manifest.Inference.ToolKey != "person-pose" {
+		t.Fatalf("primary pose contract was lost: %+v", manifest.Models)
+	}
+	if manifest.Tracker.Enabled {
+		t.Fatal("tracking must stay off for a pose primary even if the definition asks for it")
+	}
+}
+
 func TestCompileDeepStreamManifestRejectsONNXAndAllowsTrackingDisabled(t *testing.T) {
 	d := DeploymentDTO{ID: "deployment-1"}
 	if _, err := compileDeepStreamManifest(deepStreamDefinition(), d, map[string]string{"model-1": "/models/model-v1.onnx"}); err == nil || !strings.Contains(err.Error(), "PyTorch") {

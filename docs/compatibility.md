@@ -46,6 +46,7 @@ Registered features:
 | Feature | Reported by | Gates |
 |---|---|---|
 | `workflow_secret_bindings_v1` | Edge Agent ≥ 1.9.32 | deployments whose version references `${KEY}` secret bindings (ADR 008) |
+| `image_measure_v1` | Edge Agent ≥ 1.9.35 with `SINGLE_INGEST_V2` and a native runtime whose `--features` lists it | deployments whose version has an Image Measure node (ADR 009) |
 
 Example:
 

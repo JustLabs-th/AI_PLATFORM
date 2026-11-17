@@ -102,6 +102,17 @@ type DashboardRepository interface {
 }
 
 // EdgeRepository handles edge nodes and cameras.
+type EdgeUpdateRepository interface {
+	CreateEdgeRelease(context.Context, *domain.EdgeRelease) error
+	ListEdgeReleases(context.Context) ([]domain.EdgeRelease, error)
+	GetEdgeRelease(context.Context, string) (*domain.EdgeRelease, error)
+	GetEdgeUpdatePolicy(context.Context, string) (string, error)
+	SetEdgeUpdatePolicy(context.Context, string, string, string) error
+	CreateEdgeUpdateJob(context.Context, *domain.EdgeUpdateJob) error
+	ListEdgeUpdateJobs(context.Context, string) ([]domain.EdgeUpdateJob, error)
+	ReportEdgeUpdate(context.Context, string, domain.EdgeUpdateReport) error
+}
+
 type EdgeRepository interface {
 	CreateEdge(ctx context.Context, e *domain.Edge) error
 	GetEdgeByID(ctx context.Context, id string) (*domain.Edge, error)

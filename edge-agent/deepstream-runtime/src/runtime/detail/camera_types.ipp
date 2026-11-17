@@ -100,8 +100,9 @@ struct CameraSource
   // Built once per camera and shared by every viewer, for the same reason
   // decode is shared: NVENC sessions are a small fixed hardware resource, and
   // one encoder per viewer would exhaust them at three or four people watching.
-  // H.264 cameras never build this — their viewers attach straight to the
-  // encoded tee and cost no GPU at all.
+  // H.264 cameras with a Workflow decoder also reuse this path so late viewers
+  // do not wait for the camera's next keyframe. Preview-only H.264 attaches to
+  // the encoded tee without allocating a decoder or encoder.
   GstElement *preview_convert{};
   GstElement *preview_cpu_convert{};
   GstElement *preview_scale{};

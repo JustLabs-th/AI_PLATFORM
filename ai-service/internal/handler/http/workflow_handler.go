@@ -142,6 +142,34 @@ var toolRegistry = map[string]domain.ToolManifest{
 		},
 		Runtime: domain.ToolRuntime{},
 	},
+	// Image Measure (ADR 009): a fixed operation the Edge's native runtime runs
+	// on the frames it already owns. It has no Python functions: its result
+	// reaches main(event) as event.measurements["<tool_key>"].
+	"measure": {
+		Type: "measure", Name: "Image Measure", Category: "Vision", Version: 1, Icon: "ruler",
+		ConfigSchema: json.RawMessage(`{"type":"object","required":["operation","roi","reference_model"],"properties":{` +
+			`"operation":{"type":"string","enum":["line_distance"],"default":"line_distance"},` +
+			`"camera_node":{"type":"string","description":"camera node key; optional when the Workflow has one camera"},` +
+			`"roi":{"type":"array","description":"line search polygon, normalized [[x,y],...]; its bounding box is searched"},` +
+			`"line_orientation":{"type":"string","enum":["horizontal","vertical"],"default":"horizontal"},` +
+			`"line_color":{"type":"string","enum":["white"],"default":"white"},` +
+			`"saturation_max":{"type":"integer","minimum":1,"maximum":255,"default":60},` +
+			`"max_tilt_deg":{"type":"number","minimum":0.1,"maximum":45,"default":5},` +
+			`"reference_model":{"type":"string","description":"primary detect or secondary pose model node key"},` +
+			`"reference_classes":{"type":"array","items":{"type":"string"}},` +
+			`"center_mode":{"type":"string","enum":["row","groups"],"default":"row"},` +
+			`"group_count":{"type":"integer","minimum":2,"maximum":20},` +
+			`"scale_method":{"type":"string","enum":["reference_height_mm","mm_per_px","camera","none"],"default":"reference_height_mm"},` +
+			`"reference_height_mm":{"type":["number","null"],"exclusiveMinimum":0},` +
+			`"mm_per_px":{"type":["number","null"],"exclusiveMinimum":0},` +
+			`"camera_distance_mm":{"type":["number","null"],"exclusiveMinimum":0},` +
+			`"pixel_size_um":{"type":["number","null"],"exclusiveMinimum":0},` +
+			`"focal_length_mm":{"type":["number","null"],"exclusiveMinimum":0},` +
+			`"every_n_frames":{"type":"integer","minimum":1,"maximum":1000,"default":1},` +
+			`"budget_ms":{"type":"integer","minimum":1,"maximum":200,"default":20}}}`),
+		Functions: []domain.ToolFunction{},
+		Runtime:   domain.ToolRuntime{},
+	},
 	"event": {
 		Type: "event", Name: "Event Output", Category: "Output", Version: 1, Icon: "send",
 		ConfigSchema: json.RawMessage(`{"type":"object","required":["event_type","schema_version","output_schema","persistence_mode"],"properties":{"event_type":{"type":"string","pattern":"^[a-z][a-z0-9_.-]{2,127}$"},"schema_version":{"type":"integer","minimum":1,"default":1},"output_schema":{"type":"object","default":{"type":"object","properties":{}}},"persistence_mode":{"type":"string","enum":["none","full_payload","aggregate_only"],"default":"full_payload"},"retention_days":{"type":"integer","minimum":1,"maximum":3650,"default":30}}}`),
@@ -325,7 +353,11 @@ func normalizeVisionWorkflowRuntime(definitionJSON json.RawMessage) json.RawMess
 			stage, _ := config["stage"].(string)
 			if stage == "" || stage == "primary" {
 				config["stage"] = "primary"
-				config["task"] = "detect"
+				// A primary model may be any supported task; only legacy definitions
+				// that never recorded one default to detect.
+				if task, _ := config["task"].(string); task == "" {
+					config["task"] = "detect"
+				}
 				if _, exists := config["track"]; !exists {
 					config["track"] = false
 				}
@@ -569,6 +601,7 @@ func validateWorkflowGraph(defJSON []byte) ValidationResult {
 		}
 	}
 
+	res.Errors = append(res.Errors, validateMeasureNodes(def)...)
 	if def.Runtime.Backend == "deepstream" {
 		res.Errors = append(res.Errors, validateDeepStreamGraph(def)...)
 	} else if def.Runtime.Backend != "" && def.Runtime.Backend != "python" {
@@ -613,11 +646,15 @@ func validateDeepStreamGraph(def graphDef) []ValidationError {
 			if task != "detect" && task != "pose" {
 				errors = append(errors, ValidationError{NodeID: ptr(n.ID), Field: "data.config.task", Code: "unsupported", Message: "DeepStream multi-model currently supports detect and pose tasks"})
 			}
+			if task == "pose" {
+				// The native runtime attaches no objects to pose frames, so there is
+				// nothing for the tracker to follow.
+				if track, _ := n.Data.Config["track"].(bool); track {
+					errors = append(errors, ValidationError{NodeID: ptr(n.ID), Field: "data.config.track", Code: "unsupported", Message: "tracking is not supported for pose models"})
+				}
+			}
 			if stage == "primary" {
 				primaryCount++
-				if task != "detect" {
-					errors = append(errors, ValidationError{NodeID: ptr(n.ID), Field: "data.config.task", Code: "unsupported_primary_task", Message: "the primary model must be a detect model"})
-				}
 			} else if task == "pose" {
 				// Pose runs on the full frame during an activation window; cropping
 				// to the pallet would exclude the person this use case needs.
@@ -3315,10 +3352,8 @@ func (h *WorkflowHandler) createDeployment(ctx context.Context, input *CreateDep
 	if err := workflowuc.ValidateSecretValues(secretRefs, secretValues); err != nil {
 		return nil, huma.Error422UnprocessableEntity(err.Error())
 	}
-	if len(secretRefs) > 0 && !edgeHasFeature(edge, workflowuc.EdgeFeatureSecretBindings) {
-		return nil, huma.Error422UnprocessableEntity(fmt.Sprintf(
-			"Edge %q does not report %s; upgrade its edge-agent before deploying a Workflow that uses secret bindings",
-			edge.Name, workflowuc.EdgeFeatureSecretBindings))
+	if message := deploymentFeatureProblem(edge, version.DefinitionJSON, secretRefs); message != "" {
+		return nil, huma.Error422UnprocessableEntity(message)
 	}
 	var modelVerID *string
 	if input.Body.ModelVersionID != "" {
@@ -3378,6 +3413,30 @@ func (h *WorkflowHandler) validateDeploymentModels(ctx context.Context, projectI
 		}
 	}
 	return nil
+}
+
+// deploymentFeatureProblem returns why the target Edge cannot run this
+// Workflow version, or "" when it reports every capability the version needs.
+// Old Edges must be refused here: they would run the version without the
+// feature and never say so (docs/compatibility.md rule 4).
+func deploymentFeatureProblem(edge *domain.Edge, definition []byte, secretRefs []string) string {
+	name := ""
+	if edge != nil {
+		name = edge.Name
+	}
+	if len(secretRefs) > 0 && !edgeHasFeature(edge, workflowuc.EdgeFeatureSecretBindings) {
+		return fmt.Sprintf("Edge %q does not report %s; upgrade its edge-agent before deploying a Workflow that uses secret bindings",
+			name, workflowuc.EdgeFeatureSecretBindings)
+	}
+	usesMeasure, err := workflowuc.UsesImageMeasure(definition)
+	if err != nil {
+		return "workflow definition is invalid"
+	}
+	if usesMeasure && !edgeHasFeature(edge, workflowuc.EdgeFeatureImageMeasure) {
+		return fmt.Sprintf("Edge %q does not report %s; upgrade its edge-agent and native runtime before deploying a Workflow with an Image Measure node",
+			name, workflowuc.EdgeFeatureImageMeasure)
+	}
+	return ""
 }
 
 // edgeHasFeature reports whether the Edge's latest heartbeat listed feature

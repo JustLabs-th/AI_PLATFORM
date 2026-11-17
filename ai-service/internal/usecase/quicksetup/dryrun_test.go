@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"ai-service/internal/domain"
 )
 
 func TestSyntheticEventsMirrorRuntimeShapes(t *testing.T) {
@@ -36,6 +38,52 @@ func TestSyntheticEventsMirrorRuntimeShapes(t *testing.T) {
 	}
 	if kinds[eventKindFrame] == 0 || kinds[eventKindZone] < 4 || kinds[eventKindPose] != 1 {
 		t.Fatalf("expected every event kind, got %v", kinds)
+	}
+}
+
+// primaryPoseDraft has a zone on purpose: a pose primary attaches no objects to
+// a frame, so the zone must produce no event kind.
+const primaryPoseDraft = `{
+  "nodes": [
+    {"id": "n-camera", "type": "tool", "data": {"toolType": "camera", "nodeKey": "camera-1",
+      "config": {"camera_key": "floor-cam", "zones": [{"id": "z1", "name": "Aisle", "polygon": [[0,0],[1,0],[1,1]]}]}}},
+    {"id": "n-pose", "type": "tool", "data": {"toolType": "model", "nodeKey": "pose-1",
+      "config": {"stage": "primary", "task": "pose", "model_key": "", "track": false}}},
+    {"id": "n-event", "type": "tool", "data": {"toolType": "event", "nodeKey": "event-1",
+      "config": {"event_type": "safety.pose", "output_schema": {"type": "object", "properties": {}}}}}
+  ]
+}`
+
+func TestPrimaryPoseSyntheticEventsCarryPeople(t *testing.T) {
+	resolver := fakeResolver{versions: map[string]domain.ModelVersion{
+		"pose": modelVersion(t, "person-pose", 1, "pose", map[string]any{"keypoint_count": 17}),
+	}}
+	lc := buildContext(t, primaryPoseDraft, resolver)
+	if !lc.hasEventKind(eventKindFrame) {
+		t.Fatalf("a primary pose model must produce frame events, got %+v", lc.EventKinds)
+	}
+	if lc.hasEventKind(eventKindZone) {
+		t.Fatal("a pose primary produces no objects, so no zone event can exist")
+	}
+	events := syntheticEvents(lc)
+	if len(events) == 0 {
+		t.Fatal("expected synthetic frame events")
+	}
+	for _, event := range events {
+		if event.Kind != eventKindFrame {
+			t.Fatalf("unexpected %s event for a pose primary", event.Kind)
+		}
+		entry := event.Event["models"].(map[string]any)["pose-1"].(map[string]any)
+		if entry["task"] != "pose" {
+			t.Fatalf("primary entry must be a pose result, got %v", entry)
+		}
+		if _, has := entry["objects"]; has {
+			t.Fatal("a pose result must not carry detect objects")
+		}
+		people := entry["people"].([]any)
+		if len(people) == 0 || len(people[0].(map[string]any)["keypoints"].([]any)) != 17 {
+			t.Fatalf("expected people with 17 keypoints, got %v", people)
+		}
 	}
 }
 

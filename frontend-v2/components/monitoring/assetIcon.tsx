@@ -1,6 +1,8 @@
 import {
+  Bot,
   Box,
   Camera,
+  Gpu,
   Cpu,
   MonitorSmartphone,
   Network,
@@ -21,6 +23,8 @@ const ICONS: Record<AssetType, typeof Server> = {
   gateway: Router,
   edge: Cpu,
   camera: Camera,
+  worker: Gpu,
+  agent: Bot,
   custom: Box,
 };
 

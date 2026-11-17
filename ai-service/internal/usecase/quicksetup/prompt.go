@@ -3,6 +3,7 @@ package quicksetup
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -37,6 +38,7 @@ func logicPrompt(lc LogicContext, packages PackageContext, output promptOutput) 
 
 	writeEventKinds(&b, lc)
 	writeModels(&b, lc)
+	writeMeasurements(&b, lc)
 	writeZones(&b, lc)
 	writeEventOutput(&b, lc)
 	writeTools(&b, lc)
@@ -63,6 +65,9 @@ func writeEventKinds(b *strings.Builder, lc LogicContext) {
 		switch kind.Name {
 		case eventKindFrame, eventKindPose:
 			modelsShape := fmt.Sprintf(`{"%s": {"task": "detect", "objects": [...]}}`, primary.NodeKey)
+			if primary.Task == "pose" {
+				modelsShape = fmt.Sprintf(`{"%s": {"task": "pose", "people": [...]}}`, primary.NodeKey)
+			}
 			if kind.Name == eventKindPose {
 				for _, model := range lc.Models {
 					if model.Stage == "secondary" && model.Task == "pose" {
@@ -71,7 +76,11 @@ func writeEventKinds(b *strings.Builder, lc LogicContext) {
 					}
 				}
 			}
-			fmt.Fprintf(b, "Fields: camera_key (str), frame_num (int), frame_pts_ns (int), occurred_at (str), models %s.\n", modelsShape)
+			measurements := ""
+			if slices.Contains(kind.Fields, "measurements") {
+				measurements = `, measurements {"<measure node key>": {...}} (see Image Measure results)`
+			}
+			fmt.Fprintf(b, "Fields: camera_key (str), frame_num (int), frame_pts_ns (int), occurred_at (str), models %s%s.\n", modelsShape, measurements)
 			b.WriteString("Detect this kind with event.get(\"models\"). It has NO class_name, confidence, bbox, track_id, zone or transition fields at the top level: those live on each object inside models.\n")
 			b.WriteString("Evidence on this kind: snapshot is captured when the camera keeps exact frames (GigE cameras, or cameras with zones) and skipped without error otherwise. object_crop needs a single top-level bbox, which this kind does not have, so do not request it. video_before_sec/video_after_sec are recorded only where the camera buffers video (RTSP cameras).\n")
 		case eventKindZone:
@@ -90,6 +99,9 @@ func writeModels(b *strings.Builder, lc LogicContext) {
 	}
 	for _, model := range lc.Models {
 		label := "primary object detection"
+		if model.Stage != "secondary" && model.Task == "pose" {
+			label = "primary pose estimation"
+		}
 		if model.Stage == "secondary" {
 			label = "secondary " + model.Task
 		}
@@ -129,6 +141,35 @@ func writeModels(b *strings.Builder, lc LogicContext) {
 			fmt.Fprintf(b, "This model detects single characters (OCR). One object is one character, never a whole word or code. To read text: take one frame event's event.models[\"%s\"].objects, sort them left to right by bbox[0] (group into rows by bbox[1] first when the text spans several lines), then join their class_name values. Filter out low-confidence characters before joining when the requirement cares about accuracy.\n", model.NodeKey)
 		}
 	}
+}
+
+func writeMeasurements(b *strings.Builder, lc LogicContext) {
+	if len(lc.Measures) == 0 {
+		return
+	}
+	b.WriteString("\n## Image Measure results\n")
+	b.WriteString("- The Edge measures in the native runtime on the same frame as the model results and puts the finished numbers in event.measurements, a dict keyed by Image Measure node key. On events without a Measure result (zone events, and frame events of other models) event.measurements is None.\n")
+	b.WriteString("- Read it as m = (event.measurements or {}).get(\"<node key>\") and return None when m is None: a node with every_n_frames above 1 leaves its key out on the frames it skips.\n")
+	b.WriteString("- Check m.found first. When found is False, reason says why (no_line, too_few_strips, tilt, no_reference, too_few_objects, no_frame, budget, unsupported_source, error) and every number except object_count is None: never treat that as 0 or as a measured pass or fail.\n")
+	for _, measure := range lc.Measures {
+		mode := "one centre for all selected objects (row)"
+		if measure.CenterMode == "groups" {
+			mode = fmt.Sprintf("groups: the objects are split along the line into %d groups", measure.GroupCount)
+		}
+		fmt.Fprintf(b, "### \"%s\" — %s from the white line to the centre of the \"%s\" objects, %s\n", measure.NodeKey, measure.Operation, measure.ReferenceModel, mode)
+		b.WriteString("Fields: op (str), found (bool), reason (str, only when found is False), distance_mm (float or None), distance_px (float or None), line_x, line_y (normalized point on the line nearest the reference), line_angle_deg (float), reference_x, reference_y (normalized reference centre), object_count (int), confidence (0-1), elapsed_ms (float).\n")
+		b.WriteString("The distance is perpendicular from the reference centre (median of the box centres) to the line; positive means the reference is above the line (left of a vertical line).\n")
+		if measure.CenterMode == "groups" {
+			fmt.Fprintf(b, "groups is a list of %d entries ordered along the line, each {index, distance_mm, distance_px, reference_x, reference_y, object_count}; it is None when found is False. The top-level distance is the whole row.\n", measure.GroupCount)
+		}
+		if !measure.ScaleEntered {
+			b.WriteString("Its scale is not entered yet, so distance_mm is always None for now: use distance_px, or write the mm check so it skips None, and say in warnings that the scale must be entered.\n")
+		}
+		if measure.EveryNFrames > 1 {
+			fmt.Fprintf(b, "It measures every %d frame events, so its key is absent on the others.\n", measure.EveryNFrames)
+		}
+	}
+	b.WriteString("- The Measure node only measures. Pass or fail belongs in this logic: compare distance_mm (or distance_px) with the requirement's tolerance.\n")
 }
 
 func describeTrigger(classes []string) string {

@@ -91,17 +91,19 @@ type RegisterResponse struct {
 }
 
 type HeartbeatRequest struct {
-	EdgeKey      string           `json:"edge_key"`
-	AppVersion   string           `json:"app_version"`
-	Platform     string           `json:"platform"`
-	Hostname     string           `json:"hostname"`
-	DeviceType   string           `json:"device_type"`
-	Cameras      []CameraStatus   `json:"cameras"`
-	Capabilities EdgeCapabilities `json:"capabilities"`
-	Resources    ResourceHealth   `json:"resources"`
-	Runtime      RuntimeHealth    `json:"runtime"`
-	ToolHealth   []ToolHealth     `json:"tool_health"`
-	Storage      StorageHealth    `json:"storage"`
+	EdgeKey      string              `json:"edge_key"`
+	AppVersion   string              `json:"app_version"`
+	Platform     string              `json:"platform"`
+	Hostname     string              `json:"hostname"`
+	DeviceType   string              `json:"device_type"`
+	Cameras      []CameraStatus      `json:"cameras"`
+	Capabilities EdgeCapabilities    `json:"capabilities"`
+	Resources    ResourceHealth      `json:"resources"`
+	Runtime      RuntimeHealth       `json:"runtime"`
+	ToolHealth   []ToolHealth        `json:"tool_health"`
+	Storage      StorageHealth       `json:"storage"`
+	Hardware     *HardwareInfo       `json:"hardware,omitempty"`
+	Update       *bundleUpdateReport `json:"update_status,omitempty"`
 }
 
 type EdgeCapabilities struct {
@@ -115,8 +117,9 @@ type EdgeCapabilities struct {
 }
 
 type HeartbeatResponse struct {
-	OK    bool       `json:"ok"`
-	Model *ModelInfo `json:"model,omitempty"`
+	OK          bool             `json:"ok"`
+	Model       *ModelInfo       `json:"model,omitempty"`
+	AgentUpdate *AgentUpdateInfo `json:"agent_update,omitempty"`
 }
 
 type ModelInfo struct {

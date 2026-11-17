@@ -1,5 +1,14 @@
 # Deployment Toolkit
 
+Current service domains and operational changes: [2026-10-21 domain migration](SERVICE_DOMAIN_MIGRATION.md).
+
+The Jetson Edge installer configures `192.168.100.9` as the only upstream DNS server.
+NetworkManager global DNS overrides connection/DHCP DNS, and systemd-resolved has no
+fallback DNS. `/etc/resolv.conf` points to the local `127.0.0.53` stub, which forwards
+to that internal server. Installation fails if effective upstream DNS includes another
+server. This applies to fresh bundles and `-ReuseUploadedBundle`; network interfaces
+are not disconnected during configuration.
+
 `deploy.ps1` currently handles the release in this order:
 
 1. AI Service

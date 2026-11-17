@@ -3,12 +3,52 @@ package edge
 import (
 	"ai-service/internal/domain"
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 )
 
 type edgeRepoStub struct {
 	edge                 *domain.Edge
 	hasActiveDeployments bool
+	heartbeatMeta        []byte
+}
+
+func heartbeatHardware(t *testing.T, payload domain.HeartbeatPayload) map[string]any {
+	t.Helper()
+	repo := &edgeRepoStub{edge: &domain.Edge{ID: "edge-1", AccessStatus: domain.EdgeAccessActive}}
+	if _, err := New(repo).Heartbeat(context.Background(), "hash", "10.0.0.5", payload); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(repo.heartbeatMeta, &meta); err != nil {
+		t.Fatalf("meta is not JSON: %v", err)
+	}
+	hw, _ := meta["hardware"].(map[string]any)
+	return hw
+}
+
+func TestHeartbeatStoresReportedHardware(t *testing.T) {
+	hw := heartbeatHardware(t, domain.HeartbeatPayload{Hardware: &domain.EdgeHardware{
+		Model: "ASUS PE1100N", Module: "p3767-0000", MAC: "4c:bb:47:28:02:7c", RAM: "16GB", GPU: "Orin (nvgpu)"}})
+	if hw["model"] != "ASUS PE1100N" || hw["mac"] != "4c:bb:47:28:02:7c" || hw["ram"] != "16GB" {
+		t.Fatalf("hardware not stored: %v", hw)
+	}
+}
+
+// The body is untrusted and persisted on every beat, so oversized values must be cut.
+func TestHeartbeatTruncatesOversizedHardwareFields(t *testing.T) {
+	hw := heartbeatHardware(t, domain.HeartbeatPayload{Hardware: &domain.EdgeHardware{Model: strings.Repeat("x", 5000)}})
+	if got := len([]rune(hw["model"].(string))); got != 128 {
+		t.Fatalf("model length = %d, want 128", got)
+	}
+}
+
+// An old agent that sends no hardware must keep heartbeating, not be rejected.
+func TestHeartbeatWithoutHardwareStillSucceeds(t *testing.T) {
+	if hw := heartbeatHardware(t, domain.HeartbeatPayload{}); hw != nil {
+		t.Fatalf("expected no hardware, got %v", hw)
+	}
 }
 
 func (r *edgeRepoStub) CreateEdge(context.Context, *domain.Edge) error            { return nil }
@@ -24,7 +64,8 @@ func (r *edgeRepoStub) ListAllEdges(context.Context, int) ([]domain.Edge, error)
 func (r *edgeRepoStub) ListAllEdgesWithDetails(context.Context, int) ([]domain.EdgeWithCameras, error) {
 	return nil, nil
 }
-func (r *edgeRepoStub) UpdateEdgeHeartbeat(context.Context, string, []byte, string, string, string, string) error {
+func (r *edgeRepoStub) UpdateEdgeHeartbeat(_ context.Context, _ string, meta []byte, _, _, _, _ string) error {
+	r.heartbeatMeta = meta
 	return nil
 }
 func (r *edgeRepoStub) UpdateEdgeStatus(context.Context, string, string) error { return nil }

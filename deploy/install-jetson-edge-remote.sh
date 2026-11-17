@@ -13,18 +13,25 @@ warn() { echo "WARNING: $*" >&2; }
 step() { echo; echo "==> $*"; }
 
 prepare_offline_apt() {
-  systemctl mask --runtime packagekit.service >/dev/null 2>&1 || true
-  systemctl stop packagekit.service apt-daily.service apt-daily-upgrade.service 2>/dev/null || true
+  # Ubuntu's apt-daily timers start `apt-get update` on their own schedule. One fired
+  # mid-install on 192.168.55.1 (2026-11-02), held /var/lib/apt/lists/lock, and failed
+  # the install. Keep the timers off for the run and wait for any apt/dpkg job to finish.
+  systemctl mask --runtime packagekit.service apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
+  systemctl stop packagekit.service apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service 2>/dev/null || true
   pkill -TERM -x packagekitd 2>/dev/null || true
-  for attempt in {1..30}; do
+  for attempt in {1..600}; do
     if ! pgrep -x packagekitd >/dev/null 2>&1 && \
+       ! pgrep -x apt-get >/dev/null 2>&1 && \
+       ! pgrep -x apt >/dev/null 2>&1 && \
+       ! pgrep -x dpkg >/dev/null 2>&1 && \
+       ! pgrep -f apt.systemd.daily >/dev/null 2>&1 && \
        { ! command -v fuser >/dev/null 2>&1 || \
          ! fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock >/dev/null 2>&1; }; then
       return
     fi
     sleep 1
   done
-  fail "APT lock is still held after 30 seconds"
+  fail "another apt/dpkg job is still running after 10 minutes"
 }
 
 [[ "$(uname -m)" == "aarch64" ]] || fail "expected aarch64, got $(uname -m)"
@@ -37,7 +44,7 @@ case "${L4T_RELEASE}" in
 esac
 python3 -c 'import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 10) else 1)' || fail "Python 3.10 is required"
 
-for file in deepstream-7.1_arm64.deb edge-agent edge-engine-builder-jp62.tar.gz edge-agent.service SHA256SUMS; do
+for file in deepstream-7.1_arm64.deb edge-agent edge-engine-builder-jp62.tar.gz edge-agent.service edge-agent-update-guard SHA256SUMS; do
   [[ -e "${BUNDLE_DIR}/${file}" ]] || fail "missing bundle artifact: ${file}"
 done
 
@@ -49,6 +56,68 @@ step "Installing the internal Root CA when bundled"
 if [[ -f "${BUNDLE_DIR}/srt-platform-root-ca.crt" ]]; then
   install -m 0644 "${BUNDLE_DIR}/srt-platform-root-ca.crt" /usr/local/share/ca-certificates/srt-platform-root-ca.crt
   update-ca-certificates
+fi
+
+step "Configuring Edge DNS (192.168.100.9 only)"
+# Override DHCP/manual connection DNS as well as resolved's built-in fallback.
+# Reload NetworkManager configuration without cycling either network interface.
+install -d -m 0755 /etc/NetworkManager/conf.d /etc/systemd/resolved.conf.d
+cat >/etc/NetworkManager/conf.d/zzzz-edge-dns.conf <<'EOF'
+[main]
+dns=systemd-resolved
+
+[global-dns]
+
+[global-dns-domain-*]
+servers=192.168.100.9
+EOF
+cat >/etc/systemd/resolved.conf.d/zzzz-edge-dns.conf <<'EOF'
+[Resolve]
+DNS=
+DNS=192.168.100.9
+FallbackDNS=
+Domains=
+Domains=~.
+EOF
+chmod 0644 /etc/NetworkManager/conf.d/zzzz-edge-dns.conf /etc/systemd/resolved.conf.d/zzzz-edge-dns.conf
+systemctl enable --now systemd-resolved
+systemctl restart systemd-resolved
+ln -sfn /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+nmcli general reload
+resolvectl flush-caches
+# Refuse to continue if another configuration still supplies upstream DNS.
+dns_servers="$(resolvectl dns)"
+printf '%s\n' "${dns_servers}"
+printf '%s\n' "${dns_servers}" | awk '
+  /:/ {
+    sub(/^[^:]*:[[:space:]]*/, "")
+    for (i = 1; i <= NF; i++) {
+      if ($i != "192.168.100.9") exit 1
+      found = 1
+    }
+  }
+  END { if (!found) exit 1 }
+' || fail "effective DNS must contain only 192.168.100.9"
+
+step "Pointing the internal *.dxfa.srt names at the platform hosts"
+# Without these an Edge with no internal DNS cannot resolve ai.dxfa.srt and
+# never heartbeats (seen on 192.168.81.230, 2026-10-08).
+if [[ -f "${BUNDLE_DIR}/dxfa-hosts.sh" ]]; then
+  sed -i 's/\r$//' "${BUNDLE_DIR}/dxfa-hosts.sh"
+  # shellcheck source=cert/dxfa-hosts.sh
+  source "${BUNDLE_DIR}/dxfa-hosts.sh"
+  ensure_dxfa_hosts
+else
+  warn "dxfa-hosts.sh not in the bundle; add the *.dxfa.srt hosts entries by hand (deploy/install-cert.ps1 -Type edge)"
+fi
+
+step "Remote desktop (VNC on port 5901, GDM auto-login)"
+# Same as edge-8gb-tl5; skipped when the bundle was built with -SkipVnc.
+if [[ -f "${BUNDLE_DIR}/vnc/install-vnc.sh" ]]; then
+  sed -i 's/\r$//' "${BUNDLE_DIR}/vnc/install-vnc.sh"
+  bash "${BUNDLE_DIR}/vnc/install-vnc.sh" "${BUNDLE_DIR}/vnc" "${SUDO_USER:-edge}"
+else
+  warn "no vnc/ in the bundle; VNC not installed"
 fi
 
 step "Bootstrapping pip and offline DeepStream dependencies"
@@ -152,6 +221,13 @@ if [[ -x /usr/local/bin/edge-agent ]]; then
 fi
 install -m 0755 "${BUNDLE_DIR}/edge-agent" /usr/local/bin/edge-agent
 install -m 0644 "${BUNDLE_DIR}/edge-agent.service" /etc/systemd/system/edge-agent.service
+# Update guard: runs before each start and restores the previous binary after a failed self-update.
+if [[ -f "${BUNDLE_DIR}/edge-agent-update-guard" ]]; then
+  sed -i 's/\r$//' "${BUNDLE_DIR}/edge-agent-update-guard"
+  install -m 0755 "${BUNDLE_DIR}/edge-agent-update-guard" /usr/local/bin/edge-agent-update-guard
+else
+  warn "edge-agent-update-guard not in the bundle; self-update rollback is unavailable"
+fi
 
 ENV_FILE=/etc/edge-agent/edge-agent.env
 if [[ ! -f "${ENV_FILE}" ]]; then
@@ -190,24 +266,38 @@ set -a
 . "${ENV_FILE}"
 set +a
 : "${WEB_PORT:=9090}"
+# curl is not installed on a fresh JetPack image; python3 is a hard requirement above.
+health_code() {
+  python3 - "$@" <<'PY'
+import sys, base64, urllib.request, urllib.error
+url, user, pw = sys.argv[1], sys.argv[2], sys.argv[3]
+req = urllib.request.Request(url)
+if user:
+    req.add_header("Authorization", "Basic " + base64.b64encode(f"{user}:{pw}".encode()).decode())
+try:
+    print(urllib.request.urlopen(req, timeout=5).status)
+except urllib.error.HTTPError as e:
+    print(e.code)
+except Exception:
+    print("")
+PY
+}
+status_url="http://127.0.0.1:${WEB_PORT}/api/status"
 if [[ -n "${WEB_USERNAME:-}" && -n "${WEB_PASSWORD:-}" ]]; then
-  curl --fail --silent --show-error --max-time 5 \
-    --user "${WEB_USERNAME}:${WEB_PASSWORD}" \
-    "http://127.0.0.1:${WEB_PORT}/api/status" >/dev/null || \
-    fail "Edge local health endpoint failed"
+  code="$(health_code "${status_url}" "${WEB_USERNAME}" "${WEB_PASSWORD}")"
+  [[ "${code}" == 200 ]] || fail "Edge local health endpoint failed (HTTP ${code:-no response})"
 else
   # An env file written by an older installer may predate WEB_USERNAME /
   # WEB_PASSWORD. Do not abort a working upgrade over missing check
   # credentials: a 401 still proves the server is up and serving.
   warn "WEB_USERNAME/WEB_PASSWORD not set in ${ENV_FILE}; running an unauthenticated liveness check"
-  code="$(curl --silent --show-error --max-time 5 -o /dev/null -w '%{http_code}' \
-    "http://127.0.0.1:${WEB_PORT}/api/status" || true)"
+  code="$(health_code "${status_url}" "" "")"
   case "${code}" in
     200|401) : ;;
     *) fail "Edge local health endpoint failed (HTTP ${code:-no response})" ;;
   esac
 fi
-systemctl unmask --runtime packagekit.service >/dev/null 2>&1 || true
+systemctl unmask --runtime packagekit.service apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
 
 echo
 echo "INSTALLATION COMPLETE"

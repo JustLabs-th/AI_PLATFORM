@@ -230,30 +230,123 @@ func syntheticEvents(lc LogicContext) []dryRunEvent {
 		return out
 	}
 	frameNum := 0
+	// Image Measure results, shaped like the Edge's add_measurements_json, cycle
+	// through a measured value, a failure with nulls, then — for a node that
+	// skips frames — an absent key (a negative distance for the others), so
+	// logic that skips the found check or treats None as a number fails here,
+	// not on the line. An OCR Workflow has only three frame events, so the
+	// absent key must come third.
+	measured := 0
+	measurements := func(modelKey string) (map[string]any, bool) {
+		measures := lc.measuresOn(modelKey)
+		if len(measures) == 0 {
+			return nil, false
+		}
+		variant := measured % 4
+		measured++
+		out := map[string]any{}
+		for _, measure := range measures {
+			if variant == 2 && measure.EveryNFrames > 1 {
+				continue // skipped frame: key absent
+			}
+			if variant == 1 {
+				result := map[string]any{"op": measure.Operation, "found": false, "reason": "no_line",
+					"distance_mm": nil, "distance_px": nil, "line_x": nil, "line_y": nil, "line_angle_deg": nil,
+					"reference_x": nil, "reference_y": nil, "object_count": 4, "confidence": nil, "elapsed_ms": 3.1}
+				if measure.CenterMode == "groups" {
+					result["groups"] = nil
+				}
+				out[measure.NodeKey] = result
+				continue
+			}
+			distancePx := 46.2
+			if variant >= 2 {
+				distancePx = -12.5
+			}
+			mm := func(px float64) any {
+				if !measure.ScaleEntered {
+					return nil
+				}
+				return px * 0.1667
+			}
+			result := map[string]any{"op": measure.Operation, "found": true, "distance_mm": mm(distancePx),
+				"distance_px": distancePx, "line_x": 0.5, "line_y": 0.5, "line_angle_deg": 0.8,
+				"reference_x": 0.5, "reference_y": 0.46, "object_count": 9, "confidence": 0.94, "elapsed_ms": 3.4}
+			if measure.CenterMode == "groups" {
+				groups := make([]any, 0, measure.GroupCount)
+				for g := 0; g < max(measure.GroupCount, 1); g++ {
+					groupPx := distancePx + 0.3*float64(g)
+					groups = append(groups, map[string]any{"index": g, "distance_mm": mm(groupPx), "distance_px": groupPx,
+						"reference_x": 0.3 + 0.2*float64(g), "reference_y": 0.46, "object_count": 3})
+				}
+				result["groups"] = groups
+			}
+			out[measure.NodeKey] = result
+		}
+		return out, true
+	}
 	frame := func(kind string, models map[string]any) {
 		frameNum++
-		add(kind, map[string]any{
+		event := map[string]any{
 			"camera_key":   cameraKey,
 			"frame_num":    frameNum,
 			"frame_pts_ns": frameNum * 40_000_000,
 			"models":       models,
-		})
+		}
+		// The measurements of a frame event belong to the model it is about:
+		// the pose model on pose frames, the primary model otherwise.
+		reference := primary.NodeKey
+		if kind == eventKindPose {
+			for key, result := range models {
+				if task, _ := result.(map[string]any)["task"].(string); task == "pose" {
+					reference = key
+				}
+			}
+		}
+		if values, ok := measurements(reference); ok {
+			event["measurements"] = values
+		}
+		add(kind, event)
 	}
 	manyObjects := min(len(classes), 12)
 	if manyObjects < 2 {
 		manyObjects = 3
 	}
 
+	// The primary model's entry in event.models: detect objects, or pose people
+	// when a pose model holds the primary slot.
+	primaryResult := func(count int, reverse bool) map[string]any {
+		if primary.Task != "pose" {
+			return map[string]any{"task": "detect", "objects": objects(count, reverse)}
+		}
+		keypointCount := primary.KeypointCount
+		if keypointCount <= 0 {
+			keypointCount = 17
+		}
+		people := make([]any, 0, min(count, 10))
+		for p := 0; p < min(count, 10); p++ {
+			keypoints := make([]any, keypointCount)
+			for k := range keypoints {
+				keypoints[k] = map[string]any{"index": k, "x": 0.4 + 0.01*float64(k), "y": 0.3 + 0.02*float64(k), "confidence": 0.8}
+			}
+			people = append(people, map[string]any{"confidence": 0.9, "bbox": []float64{0.3, 0.2, 0.3, 0.6}, "keypoints": keypoints})
+		}
+		return map[string]any{"task": "pose", "people": people}
+	}
+
 	hasFrames := lc.hasEventKind(eventKindFrame)
 	if hasFrames {
-		frame(eventKindFrame, map[string]any{primary.NodeKey: map[string]any{"task": "detect", "objects": objects(1, false)}})
-		frame(eventKindFrame, map[string]any{primary.NodeKey: map[string]any{"task": "detect", "objects": objects(manyObjects, false)}})
+		frame(eventKindFrame, map[string]any{primary.NodeKey: primaryResult(1, false)})
+		frame(eventKindFrame, map[string]any{primary.NodeKey: primaryResult(manyObjects, false)})
 	}
 	zoneTrack := 101
 	if !tracking {
 		zoneTrack = -1
 	}
 	for _, camera := range lc.Cameras {
+		if !lc.hasEventKind(eventKindZone) {
+			break // a pose primary attaches no objects, so no zone event exists
+		}
 		for zoneIndex, zone := range camera.Zones {
 			if zoneIndex >= 2 {
 				break
@@ -272,7 +365,7 @@ func syntheticEvents(lc LogicContext) []dryRunEvent {
 			}
 			add(eventKindZone, zoneEvent("entered", false))
 			if hasFrames {
-				frame(eventKindFrame, map[string]any{primary.NodeKey: map[string]any{"task": "detect", "objects": objects(manyObjects, true)}})
+				frame(eventKindFrame, map[string]any{primary.NodeKey: primaryResult(manyObjects, true)})
 			}
 			add(eventKindZone, zoneEvent("exited", false))
 			add(eventKindZone, zoneEvent("entered", false))
@@ -301,7 +394,7 @@ func syntheticEvents(lc LogicContext) []dryRunEvent {
 		}
 	}
 	if hasFrames {
-		frame(eventKindFrame, map[string]any{primary.NodeKey: map[string]any{"task": "detect", "objects": objects(manyObjects, true)}})
+		frame(eventKindFrame, map[string]any{primary.NodeKey: primaryResult(manyObjects, true)})
 	}
 	return events
 }

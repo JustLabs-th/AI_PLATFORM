@@ -149,7 +149,7 @@ bool build_inference_chain(Manager& manager, WorkflowBranch& branch, int batch_s
   for (auto& model : branch.models) {
     GstPad* infer_src = gst_element_get_static_pad(model.infer, "src");
     gst_pad_add_probe(infer_src, GST_PAD_PROBE_TYPE_BUFFER,
-                      model.task == "pose" ? secondary_output_probe : model_infer_probe,
+                      (model.task == "pose" && model.stage != "primary") ? secondary_output_probe : model_infer_probe,
                       &model, nullptr);
     gst_object_unref(infer_src);
   }

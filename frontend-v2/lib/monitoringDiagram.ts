@@ -13,6 +13,8 @@ export type AssetType =
   | "gateway"
   | "edge"
   | "camera"
+  | "worker"
+  | "agent"
   | "custom";
 export type DiagramNode = Node<Record<string, unknown>>;
 
@@ -35,6 +37,8 @@ export const assetCatalog: Array<{ type: AssetType; label: string }> = [
   { type: "gateway", label: "Gateway" },
   { type: "edge", label: "Edge" },
   { type: "camera", label: "Camera" },
+  { type: "worker", label: "GPU Worker" },
+  { type: "agent", label: "Agent" },
   { type: "custom", label: "Custom" },
 ];
 
@@ -43,12 +47,26 @@ export const assetCatalog: Array<{ type: AssetType; label: string }> = [
 // streaming (frames flowing) / connected (RTSP port reachable) are healthy;
 // connecting / reconnecting / stalled are transient trouble; no_signal is down.
 // "configured" (GigE known but not yet verified) stays neutral.
-export function statusColor(status?: unknown): string {
+export type StatusTone = "up" | "warn" | "down" | "unknown";
+
+/** Worker statuses: idle (online, nothing to do) and busy (training) are both healthy. */
+export function statusTone(status?: unknown): StatusTone {
   const value = String(status || "").toLowerCase();
-  if (["online", "connected", "streaming"].includes(value)) return "var(--color-success)";
-  if (["degraded", "warning", "connecting", "reconnecting", "stalled"].includes(value)) return "var(--color-warning)";
-  if (["offline", "disabled", "no_signal"].includes(value)) return "var(--color-error)";
-  return "var(--color-base-content)";
+  if (["online", "connected", "streaming", "idle", "busy"].includes(value)) return "up";
+  if (["degraded", "warning", "connecting", "reconnecting", "stalled"].includes(value)) return "warn";
+  if (["offline", "disabled", "no_signal"].includes(value)) return "down";
+  return "unknown";
+}
+
+const TONE_COLOR: Record<StatusTone, string> = {
+  up: "var(--color-success)",
+  warn: "var(--color-warning)",
+  down: "var(--color-error)",
+  unknown: "var(--color-base-content)",
+};
+
+export function statusColor(status?: unknown): string {
+  return TONE_COLOR[statusTone(status)];
 }
 
 /**

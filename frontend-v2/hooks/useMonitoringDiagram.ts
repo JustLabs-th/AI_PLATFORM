@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   addEdge,
   useEdgesState,
@@ -20,7 +20,16 @@ import {
   type EditorMode,
 } from "@/lib/monitoringDiagram";
 import { randomId } from "@/lib/uuid";
-import { snapToGuides, type Rect } from "@/lib/monitoringHelperLines";
+import { snapToGuides } from "@/lib/monitoringHelperLines";
+import { rectOf } from "@/lib/monitoringZones";
+import { copySelection, pasteClipboard, type DiagramClipboard } from "@/lib/monitoringClipboard";
+import { emptyHistory, recordEdit, redoEdit, undoEdit, type EditHistory } from "@/lib/workflowEditor/editHistory";
+
+/** What undo/redo restores: the whole drawing. */
+interface DiagramSnapshot {
+  nodes: DiagramNode[];
+  edges: Edge[];
+}
 
 /** Canvas tool in Edit mode: drag on empty canvas draws a selection box, or pans the view. */
 export type CanvasTool = "select" | "pan";
@@ -30,17 +39,6 @@ export interface HelperLines {
   horizontal?: number;
 }
 
-const DEFAULT_SIZE = { width: 230, height: 60 };
-
-function rectOf(node: DiagramNode): Rect {
-  const style = node.style as { width?: unknown; height?: unknown } | undefined;
-  return {
-    x: node.position.x,
-    y: node.position.y,
-    width: node.measured?.width ?? (typeof style?.width === "number" ? style.width : DEFAULT_SIZE.width),
-    height: node.measured?.height ?? (typeof style?.height === "number" ? style.height : DEFAULT_SIZE.height),
-  };
-}
 
 /**
  * Owns the "Big Picture" diagram's node/edge state (React Flow's own state
@@ -51,16 +49,55 @@ function rectOf(node: DiagramNode): Rect {
  */
 export function useMonitoringDiagram() {
   const [nodes, setNodes, applyNodesChange] = useNodesState<DiagramNode>([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const [edges, setEdges, applyEdgesChange] = useEdgesState<Edge>([]);
   const [mode, setMode] = useState<EditorMode>("edit");
   const [selectedNodeId, setSelectedNodeId] = useState("");
   const [selectedEdgeId, setSelectedEdgeId] = useState("");
   const [savedMessage, setSavedMessage] = useState("");
   const [guidesEnabled, setGuidesEnabled] = useState(true);
-  const [snapToGrid, setSnapToGrid] = useState(false);
+  // On by default: the edit-mode grid matches the 14-unit snap, so nodes line up.
+  const [snapToGrid, setSnapToGrid] = useState(true);
   const [helperLines, setHelperLines] = useState<HelperLines>({});
   const [tool, setTool] = useState<CanvasTool>("select");
   const [selectedCount, setSelectedCount] = useState(0);
+
+  // ── Undo / redo ───────────────────────────────────────────────────────────
+  // checkpoint(key) records the drawing as it was before an edit. Edits with
+  // the same key within a second (typing a name) form one step.
+  const [history, setHistory] = useState<EditHistory<DiagramSnapshot>>(emptyHistory);
+  const latestRef = useRef<DiagramSnapshot>({ nodes, edges });
+  useEffect(() => {
+    latestRef.current = { nodes, edges };
+  }, [nodes, edges]);
+  const checkpoint = useCallback((key: string) => {
+    const before = latestRef.current;
+    setHistory((h) => recordEdit(h, before, key, Date.now()));
+  }, []);
+  const restore = useCallback(
+    (snapshot: DiagramSnapshot) => {
+      setNodes(snapshot.nodes.map((n) => ({ ...n, selected: false, dragging: false })));
+      setEdges(snapshot.edges.map((e) => ({ ...e, selected: false })));
+      setSelectedNodeId("");
+      setSelectedEdgeId("");
+    },
+    [setNodes, setEdges]
+  );
+  const undo = useCallback(() => {
+    const result = undoEdit(history, { nodes, edges });
+    if (!result) return;
+    setHistory(result.history);
+    restore(result.state);
+  }, [history, nodes, edges, restore]);
+  const redo = useCallback(() => {
+    const result = redoEdit(history, { nodes, edges });
+    if (!result) return;
+    setHistory(result.history);
+    restore(result.state);
+  }, [history, nodes, edges, restore]);
+
+  // One drag / one resize = one undo step.
+  const draggingRef = useRef(false);
+  const resizingRef = useRef(false);
 
   // The Properties panel edits one item, so it only follows a single selection;
   // a multi-selection is for moving/deleting a group together.
@@ -72,9 +109,23 @@ export function useMonitoringDiagram() {
   }, []);
 
   // While a single node is dragged, snap it onto other nodes' edges/centers
-  // and expose the guide lines to draw; clear them when the drag ends.
+  // and expose the guide lines to draw; clear them when the drag ends. A zone
+  // moves on its own - the nodes drawn over it stay where they are.
   const onNodesChange = useCallback(
     (changes: NodeChange<DiagramNode>[]) => {
+      if (!draggingRef.current && changes.some((c) => c.type === "position" && c.dragging)) {
+        checkpoint(`drag:${randomId()}`);
+        draggingRef.current = true;
+      }
+      if (changes.some((c) => c.type === "dimensions" && c.resizing)) {
+        if (!resizingRef.current) checkpoint(`resize:${randomId()}`);
+        resizingRef.current = true;
+      } else if (changes.some((c) => c.type === "dimensions" && c.resizing === false)) {
+        resizingRef.current = false;
+      }
+      // Fixed key: a node delete and the edge removals it causes are one step.
+      if (changes.some((c) => c.type === "remove")) checkpoint("remove");
+
       const drag = changes.length === 1 ? changes[0] : undefined;
       if (guidesEnabled && drag?.type === "position" && drag.dragging && drag.position) {
         const moving = nodes.find((n) => n.id === drag.id);
@@ -87,10 +138,21 @@ export function useMonitoringDiagram() {
           return;
         }
       }
-      if (changes.some((c) => c.type === "position" && !c.dragging)) setHelperLines({});
+      if (changes.some((c) => c.type === "position" && c.dragging === false)) {
+        draggingRef.current = false;
+        setHelperLines({});
+      }
       applyNodesChange(changes);
     },
-    [guidesEnabled, nodes, applyNodesChange]
+    [guidesEnabled, nodes, applyNodesChange, checkpoint]
+  );
+
+  const onEdgesChange = useCallback(
+    (changes: Parameters<typeof applyEdgesChange>[0]) => {
+      if (changes.some((c) => c.type === "remove")) checkpoint("remove");
+      applyEdgesChange(changes);
+    },
+    [applyEdgesChange, checkpoint]
   );
 
   useEffect(() => {
@@ -98,6 +160,7 @@ export function useMonitoringDiagram() {
       const saved = readDiagram();
       setNodes(saved.nodes);
       setEdges(saved.edges);
+      setHistory(emptyHistory());
     });
   }, [setNodes, setEdges]);
 
@@ -117,10 +180,11 @@ export function useMonitoringDiagram() {
         },
         zIndex: 10,
       };
+      checkpoint(`add:${node.id}`);
       setNodes((current) => [...current, node]);
       setSelectedNodeId(node.id);
     },
-    [nodes, setNodes]
+    [nodes, setNodes, checkpoint]
   );
 
   const addZone = useCallback(
@@ -138,40 +202,44 @@ export function useMonitoringDiagram() {
         data: { label: `Project Zone ${count}`, projectId: "", projectName: "", zoneColor: "#0891b2" },
         zIndex: -10,
       };
+      checkpoint(`add:${node.id}`);
       setNodes((current) => [...current, node]);
       setSelectedNodeId(node.id);
     },
-    [nodes, setNodes]
+    [nodes, setNodes, checkpoint]
   );
 
   const updateSelectedNode = useCallback(
     (patch: Record<string, unknown>) => {
       if (!selectedNodeId) return;
+      checkpoint(`node:${selectedNodeId}`);
       setNodes((current) =>
         current.map((node) => (node.id === selectedNodeId ? { ...node, data: { ...node.data, ...patch } } : node))
       );
     },
-    [selectedNodeId, setNodes]
+    [selectedNodeId, setNodes, checkpoint]
   );
 
   const updateSelectedEdge = useCallback(
     (patch: Partial<Edge>, dataPatch: Record<string, unknown> = {}) => {
       if (!selectedEdgeId) return;
+      checkpoint(`edge:${selectedEdgeId}`);
       setEdges((current) =>
         current.map((edge) =>
           edge.id === selectedEdgeId ? { ...edge, ...patch, data: { ...(edge.data || {}), ...dataPatch } } : edge
         )
       );
     },
-    [selectedEdgeId, setEdges]
+    [selectedEdgeId, setEdges, checkpoint]
   );
 
   const reverseSelectedEdge = useCallback(() => {
     if (!selectedEdgeId) return;
+    checkpoint(`reverse:${randomId()}`);
     setEdges((current) =>
       current.map((edge) => (edge.id === selectedEdgeId ? { ...edge, source: edge.target, target: edge.source } : edge))
     );
-  }, [selectedEdgeId, setEdges]);
+  }, [selectedEdgeId, setEdges, checkpoint]);
 
   const mapProject = useCallback(
     (projectId: string, projectName: string) => {
@@ -187,15 +255,17 @@ export function useMonitoringDiagram() {
   }, [nodes, edges]);
 
   const clear = useCallback(() => {
+    checkpoint(`clear:${randomId()}`);
     setNodes([]);
     setEdges([]);
     setSelectedNodeId("");
     setSelectedEdgeId("");
     clearSavedDiagram();
-  }, [setNodes, setEdges]);
+  }, [setNodes, setEdges, checkpoint]);
 
   const onConnect = useCallback(
-    (connection: Connection) =>
+    (connection: Connection) => {
+      checkpoint(`connect:${randomId()}`);
       setEdges((current) =>
         addEdge(
           {
@@ -211,9 +281,46 @@ export function useMonitoringDiagram() {
           },
           current
         )
-      ),
-    [setEdges]
+      );
+    },
+    [setEdges, checkpoint]
   );
+
+  // Copy / paste of the current selection. Each paste of the same copy lands a
+  // step further away so repeated pastes don't stack on top of each other.
+  const [clipboard, setClipboard] = useState<DiagramClipboard | null>(null);
+  const [pasteCount, setPasteCount] = useState(0);
+
+  const copy = useCallback(() => {
+    const clip = copySelection(nodes, edges);
+    if (!clip) return false;
+    setClipboard(clip);
+    setPasteCount(0);
+    return true;
+  }, [nodes, edges]);
+
+  const pasteFrom = useCallback(
+    (clip: DiagramClipboard, count: number) => {
+      const pasted = pasteClipboard(clip, count, randomId);
+      checkpoint(`paste:${randomId()}`);
+      setNodes((current) => [...current.map((n) => ({ ...n, selected: false })), ...pasted.nodes]);
+      setEdges((current) => [...current.map((e) => ({ ...e, selected: false })), ...pasted.edges]);
+    },
+    [setNodes, setEdges, checkpoint]
+  );
+
+  const paste = useCallback(() => {
+    if (!clipboard) return;
+    const next = pasteCount + 1;
+    setPasteCount(next);
+    pasteFrom(clipboard, next);
+  }, [clipboard, pasteCount, pasteFrom]);
+
+  // Duplicate = copy + paste once, without replacing what is on the clipboard.
+  const duplicate = useCallback(() => {
+    const clip = copySelection(nodes, edges);
+    if (clip) pasteFrom(clip, 1);
+  }, [nodes, edges, pasteFrom]);
 
   const changeMode = useCallback(
     (nextMode: EditorMode) => {
@@ -247,6 +354,14 @@ export function useMonitoringDiagram() {
     save,
     clear,
     onConnect,
+    copy,
+    paste,
+    duplicate,
+    undo,
+    redo,
+    canUndo: history.past.length > 0,
+    canRedo: history.future.length > 0,
+    canPaste: clipboard !== null,
     tool,
     setTool,
     selectedCount,

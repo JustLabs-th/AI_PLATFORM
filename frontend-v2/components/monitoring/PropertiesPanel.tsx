@@ -4,6 +4,7 @@ import type { Edge } from "@xyflow/react";
 import type { RegistryEdge } from "@/lib/edgeRegistryApi";
 import type { DiagramNode } from "@/lib/monitoringDiagram";
 import type { HostMetrics } from "@/lib/hostsApi";
+import type { Worker } from "@/lib/workersApi";
 import { hostKey, hostOptionLabel } from "@/lib/hostMetrics";
 
 interface PropertiesPanelProps {
@@ -13,6 +14,7 @@ interface PropertiesPanelProps {
   fleet: RegistryEdge[];
   allCameras: { camera: NonNullable<RegistryEdge["cameras"]>[number]; edge: RegistryEdge }[];
   hosts: HostMetrics[];
+  workers: Worker[];
   hostsConfigured: boolean;
   hostsError: string;
   onUpdateNode: (patch: Record<string, unknown>) => void;
@@ -29,6 +31,7 @@ export function PropertiesPanel({
   fleet,
   allCameras,
   hosts,
+  workers,
   hostsConfigured,
   hostsError,
   onUpdateNode,
@@ -126,7 +129,26 @@ export function PropertiesPanel({
             </fieldset>
           )}
 
-          {node.type === "asset" && node.data.assetType !== "edge" && node.data.assetType !== "camera" && (
+          {node.type === "asset" && node.data.assetType === "worker" && (
+            <fieldset className="fieldset">
+              <legend className="fieldset-legend">Map GPU worker</legend>
+              <select
+                value={String(node.data.resourceId || "")}
+                onChange={(e) => onUpdateNode({ resourceId: e.target.value })}
+                className="select select-sm w-full"
+              >
+                <option value="">Not mapped</option>
+                {workers.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.worker_key} ({w.worker_type})
+                  </option>
+                ))}
+              </select>
+            </fieldset>
+          )}
+
+          {node.type === "asset" &&
+            !["edge", "camera", "worker"].includes(String(node.data.assetType)) && (
             <fieldset className="fieldset">
               <legend className="fieldset-legend">Map host (Proxmox)</legend>
               {hostsError ? (

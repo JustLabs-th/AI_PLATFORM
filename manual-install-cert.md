@@ -1,16 +1,28 @@
 # Manual Certificate Installation
 
+Current domains and rollout status: [shared service migration](deploy/SERVICE_DOMAIN_MIGRATION.md).
+New domain: `https://tianyan.ai` (old `ai.dxfa.srt` URL retained). Clients that already trust the
+Root CA do not reinstall it; configure internal DNS/hosts only. See
+[TIANYAN domain rollout](deploy/TIANYAN_DOMAIN_ALIAS.md) and
+[Windows hosts helper](deploy/set-tianyan-hosts.ps1).
+
+Shared certificate folder: `E:\Projects\cert` ([README](../cert/README.md)).
+The shared installer is `E:\Projects\cert\install-cert.ps1`; the installer in this repo
+uses the shared Root CA first and falls back to the original administrator PKI folder.
+Private keys remain in the administrator PKI folder.
+
+
 คู่มือนี้ใช้สำหรับทำให้ Client, Worker และ Edge เชื่อถือ HTTPS ภายในของ AI Platform
 
 ## Domains และ IP
 
 | Domain | IP | Service |
 |---|---:|---|
-| `ai.dxfa.srt` | `192.168.100.9` | AI Platform / API Gateway |
-| `git.dxfa.srt` | `192.168.100.7` | Gitea |
-| `registry.dxfa.srt` | `192.168.100.24` | Docker Registry |
+| `tianyan.ai` | `192.168.100.9` | AI Platform / API Gateway |
+| `git.digitaltransformation-fa.srt` | `192.168.100.7` | Gitea |
+| `registry.digitaltransformation-fa.srt` | `192.168.100.24` | Docker Registry |
 | `iam.dxfa.srt` | `192.168.100.9` | Factory IAM (via the gateway) |
-| `backend.dxfa.srt` | `192.168.100.9` | Threadline and other factory backend services (via the gateway) |
+| `backend.digitaltransformation-fa.srt` | `192.168.100.9` | Gateway HTTPS forwarding to Threadline on `.11:7310` |
 
 ไฟล์ที่แจกให้เครื่องผู้ใช้มีเพียงไฟล์เดียว:
 
@@ -21,7 +33,7 @@ srt-platform-root-ca.crt
 ไฟล์ต้นฉบับบนเครื่องผู้ดูแลระบบ:
 
 ```text
-C:\Users\LEMEL\.srt-platform-pki\srt-platform-root-ca.crt
+E:\Projects\cert\srt-platform-root-ca.crt
 ```
 
 > ห้ามแจกหรือคัดลอกไฟล์ `.key` ทุกกรณี เพราะเป็น private key ของระบบ
@@ -62,9 +74,9 @@ DNS ส่วนกลางควรมี A records ตามตาราง�
 
 ```powershell
 Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" @"
-192.168.100.9  ai.dxfa.srt
-192.168.100.7  git.dxfa.srt
-192.168.100.24 registry.dxfa.srt
+192.168.100.9  tianyan.ai
+192.168.100.7  git.digitaltransformation-fa.srt
+192.168.100.24 registry.digitaltransformation-fa.srt
 "@
 
 ipconfig /flushdns
@@ -73,9 +85,9 @@ ipconfig /flushdns
 ตรวจสอบ:
 
 ```powershell
-Resolve-DnsName ai.dxfa.srt
-Resolve-DnsName git.dxfa.srt
-Resolve-DnsName registry.dxfa.srt
+Resolve-DnsName tianyan.ai
+Resolve-DnsName git.digitaltransformation-fa.srt
+Resolve-DnsName registry.digitaltransformation-fa.srt
 ```
 
 ### Ubuntu / Worker / Jetson
@@ -84,18 +96,18 @@ Resolve-DnsName registry.dxfa.srt
 
 ```bash
 sudo tee -a /etc/hosts >/dev/null <<'EOF'
-192.168.100.9  ai.dxfa.srt
-192.168.100.7  git.dxfa.srt
-192.168.100.24 registry.dxfa.srt
+192.168.100.9  tianyan.ai
+192.168.100.7  git.digitaltransformation-fa.srt
+192.168.100.24 registry.digitaltransformation-fa.srt
 EOF
 ```
 
 ตรวจสอบ:
 
 ```bash
-getent hosts ai.dxfa.srt
-getent hosts git.dxfa.srt
-getent hosts registry.dxfa.srt
+getent hosts tianyan.ai
+getent hosts git.digitaltransformation-fa.srt
+getent hosts registry.digitaltransformation-fa.srt
 ```
 
 เมื่อ DNS ส่วนกลางพร้อมแล้ว ให้ลบบรรทัดชั่วคราวออกจาก hosts file เพื่อป้องกัน IP ค้างในอนาคต
@@ -111,9 +123,9 @@ certutil.exe -addstore -f Root .\srt-platform-root-ca.crt
 ปิด Browser ทุกหน้าต่างแล้วเปิดใหม่ จากนั้นทดสอบ:
 
 ```text
-https://ai.dxfa.srt/
-https://git.dxfa.srt/
-https://registry.dxfa.srt/v2/
+https://tianyan.ai/
+https://git.digitaltransformation-fa.srt/
+https://registry.digitaltransformation-fa.srt/v2/
 ```
 
 ตรวจสอบว่า Root CA ถูกติดตั้งแล้ว:
@@ -141,9 +153,9 @@ sudo update-ca-certificates
 ตรวจสอบ HTTPS:
 
 ```bash
-curl --fail https://ai.dxfa.srt/api/ai/health
-curl --fail https://git.dxfa.srt/
-curl --fail https://registry.dxfa.srt/v2/
+curl --fail https://tianyan.ai/api/ai/health
+curl --fail https://git.digitaltransformation-fa.srt/
+curl --fail https://registry.digitaltransformation-fa.srt/v2/
 ```
 
 หาก Edge Agent หรือ Worker เปิดอยู่ ให้ restart หลังติดตั้ง CA:
@@ -163,26 +175,26 @@ docker compose restart
 ทำบนทุกเครื่องที่ต้อง `docker pull` หรือ `docker push`:
 
 ```bash
-sudo mkdir -p /etc/docker/certs.d/registry.dxfa.srt
+sudo mkdir -p /etc/docker/certs.d/registry.digitaltransformation-fa.srt
 sudo install -m 0644 srt-platform-root-ca.crt \
-  /etc/docker/certs.d/registry.dxfa.srt/ca.crt
+  /etc/docker/certs.d/registry.digitaltransformation-fa.srt/ca.crt
 sudo systemctl restart docker
 ```
 
 ทดสอบ:
 
 ```bash
-docker pull registry.dxfa.srt/nginx:alpine
+docker pull registry.digitaltransformation-fa.srt/nginx:alpine
 ```
 
-ไม่ควรเพิ่ม `registry.dxfa.srt` ใน `insecure-registries` เพราะ Registry รองรับ HTTPS แล้ว
+ไม่ควรเพิ่ม `registry.digitaltransformation-fa.srt` ใน `insecure-registries` เพราะ Registry รองรับ HTTPS แล้ว
 
 ## 5. ตรวจสอบ Certificate ที่ Server ส่งมา
 
 ```bash
 openssl s_client \
-  -connect ai.dxfa.srt:443 \
-  -servername ai.dxfa.srt \
+  -connect tianyan.ai:443 \
+  -servername tianyan.ai \
   -CAfile srt-platform-root-ca.crt </dev/null
 ```
 
@@ -206,7 +218,7 @@ certutil.exe -delstore Root "SRT AI Platform Root CA"
 
 ```bash
 sudo rm -f /usr/local/share/ca-certificates/srt-platform-root-ca.crt
-sudo rm -rf /etc/docker/certs.d/registry.dxfa.srt
+sudo rm -rf /etc/docker/certs.d/registry.digitaltransformation-fa.srt
 sudo update-ca-certificates --fresh
 sudo systemctl restart docker
 ```
@@ -218,7 +230,7 @@ sudo systemctl restart docker
 ตรวจสอบ:
 
 ```powershell
-Resolve-DnsName ai.dxfa.srt
+Resolve-DnsName tianyan.ai
 ```
 
 ค่าที่ถูกต้องคือ `192.168.100.9` หากยังเป็น `192.168.89.15` ให้แก้ DNS/hosts แล้วรัน:
@@ -236,7 +248,7 @@ ipconfig /flushdns
 
 ### Docker แจ้ง `x509: certificate signed by unknown authority`
 
-- ตรวจไฟล์ `/etc/docker/certs.d/registry.dxfa.srt/ca.crt`
+- ตรวจไฟล์ `/etc/docker/certs.d/registry.digitaltransformation-fa.srt/ca.crt`
 - ตรวจว่าไฟล์เป็น Root CA ไม่ใช่ server certificate
 - restart Docker แล้วทดสอบ pull ใหม่
 
@@ -245,7 +257,7 @@ ipconfig /flushdns
 ตรวจว่าใช้ชื่อและพอร์ตที่ถูกต้อง:
 
 ```text
-registry.dxfa.srt/image-name:tag
+registry.digitaltransformation-fa.srt/image-name:tag
 ```
 
 ไม่ใช้ `http://`, `:5000` หรือ Registry IP เก่า

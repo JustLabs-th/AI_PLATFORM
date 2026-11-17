@@ -1,0 +1,6 @@
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:nexus.digitalx.srt,DNS:registry.digitalx.srt
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid,issuer

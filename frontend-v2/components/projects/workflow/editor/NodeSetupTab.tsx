@@ -6,6 +6,7 @@ import { GenericConfig } from "./GenericConfig";
 import { CameraConfig } from "./CameraConfig";
 import { EventConfig } from "./EventConfig";
 import { HttpConfig } from "./HttpConfig";
+import { MeasureConfig } from "./MeasureConfig";
 import { ModelConfig } from "./ModelConfig";
 import { toolIcon } from "./toolIcon";
 import type { FlowData, FlowNode, ToolManifest } from "@/lib/workflowEditor/types";
@@ -159,6 +160,15 @@ export function NodeSetupTab({
                         projectKey={projectKey}
                         nodeKey={String(node.data.nodeKey ?? node.id)}
                         nodes={nodes}
+                        config={config}
+                        onChange={(next) => onUpdateConfig(node.id, next)}
+                      />
+                    ) : node.data.toolType === "measure" ? (
+                      <MeasureConfig
+                        projectKey={projectKey}
+                        nodeKey={String(node.data.nodeKey ?? node.id)}
+                        nodes={nodes}
+                        edges={edges}
                         config={config}
                         onChange={(next) => onUpdateConfig(node.id, next)}
                       />

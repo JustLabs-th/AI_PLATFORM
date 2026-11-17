@@ -31,11 +31,15 @@ const (
 	valTools
 	valToolGroup
 	valField
+	valMeasurements  // event.measurements
+	valMeasurement   // event.measurements["<measure key>"]
+	valMeasureGroups // ...["<measure key>"].groups
+	valMeasureGroup  // one entry of groups
 )
 
 type typedValue struct {
 	kind  valueKind
-	model string // model node key; "" means any model
+	model string // model node key, or the measure node key for measurement values; "" means any
 	tool  string
 	field string
 	owner valueKind
@@ -166,7 +170,8 @@ func (c *contractChecker) firstStringArg(call accessor) (string, bool) {
 
 func isMapping(kind valueKind) bool {
 	switch kind {
-	case valEvent, valModels, valModelResult, valObject, valPerson, valKeypoint:
+	case valEvent, valModels, valModelResult, valObject, valPerson, valKeypoint,
+		valMeasurements, valMeasurement, valMeasureGroup:
 		return true
 	}
 	return false
@@ -233,11 +238,19 @@ func (c *contractChecker) step(current typedValue, key string, dynamic bool, kin
 			return typedValue{kind: valPerson, model: current.model}
 		case valKeypointList:
 			return typedValue{kind: valKeypoint}
+		case valMeasureGroups:
+			return typedValue{kind: valMeasureGroup, model: current.model}
 		}
 		return typedValue{}
 	}
 	switch current.kind {
 	case valEvent:
+		if key == "measurements" {
+			if !slices.Contains(c.activeEventFields(), key) {
+				return fail("event.measurements is never set: this Workflow has no Image Measure node on a model that emits frame events")
+			}
+			return typedValue{kind: valMeasurements}
+		}
 		if key == "models" {
 			if !c.lc.hasEventKind(eventKindFrame) {
 				return fail("event.models is never set: this Workflow has no primary detection model")
@@ -284,7 +297,37 @@ func (c *contractChecker) step(current typedValue, key string, dynamic bool, kin
 			return typedValue{}
 		}
 		return fail("a model result has only task and objects (detect) or people (pose), not %q", key)
-	case valObjectList, valPeopleList, valKeypointList:
+	case valMeasurements:
+		if dictMethods[key] && kind == accAttr {
+			return typedValue{}
+		}
+		if c.lc.measure(key) == nil {
+			return fail("event.measurements has no key %q; the Image Measure node keys are %s", key, quotedList(c.measureKeys()))
+		}
+		return typedValue{kind: valMeasurement, model: key}
+	case valMeasurement:
+		if key == "groups" {
+			if measure := c.lc.measure(current.model); measure != nil && measure.CenterMode != "groups" {
+				return fail("Image Measure %q uses center_mode row, so its result has no groups", current.model)
+			}
+			return typedValue{kind: valMeasureGroups, model: current.model}
+		}
+		if slices.Contains(measurementFields, key) {
+			return typedValue{kind: valField, field: key, owner: valMeasurement}
+		}
+		if dictMethods[key] {
+			return typedValue{}
+		}
+		return fail("an Image Measure result has no field %q; it has only %s", key, strings.Join(measurementFields, ", "))
+	case valMeasureGroup:
+		if slices.Contains(measureGroupFields, key) {
+			return typedValue{kind: valField, field: key, owner: valMeasureGroup}
+		}
+		if dictMethods[key] {
+			return typedValue{}
+		}
+		return fail("an Image Measure group has no field %q; a group has only %s", key, strings.Join(measureGroupFields, ", "))
+	case valObjectList, valPeopleList, valKeypointList, valMeasureGroups:
 		return typedValue{}
 	case valObject:
 		if slices.Contains(objectFields, key) {
@@ -374,7 +417,8 @@ func (c *contractChecker) bindNames(recordUntyped bool) {
 
 func isTyped(value typedValue) bool {
 	switch value.kind {
-	case valModels, valModelResult, valObjectList, valPeopleList, valKeypointList, valObject, valPerson, valKeypoint:
+	case valModels, valModelResult, valObjectList, valPeopleList, valKeypointList, valObject, valPerson, valKeypoint,
+		valMeasurements, valMeasurement, valMeasureGroups, valMeasureGroup:
 		return true
 	}
 	return false
@@ -404,6 +448,8 @@ func (c *contractChecker) bindFor(forIndex int, recordUntyped bool) {
 		element = typedValue{kind: valPerson, model: value.model}
 	case valKeypointList:
 		element = typedValue{kind: valKeypoint}
+	case valMeasureGroups:
+		element = typedValue{kind: valMeasureGroup, model: value.model}
 	case valModelValues:
 		element = typedValue{kind: valModelResult}
 	case valModelItems:
@@ -608,6 +654,14 @@ func (c *contractChecker) modelKeys() []string {
 	keys := make([]string, len(c.lc.Models))
 	for i, model := range c.lc.Models {
 		keys[i] = model.NodeKey
+	}
+	return keys
+}
+
+func (c *contractChecker) measureKeys() []string {
+	keys := make([]string, len(c.lc.Measures))
+	for i, measure := range c.lc.Measures {
+		keys[i] = measure.NodeKey
 	}
 	return keys
 }

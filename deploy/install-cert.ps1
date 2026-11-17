@@ -4,7 +4,11 @@ param(
     [ValidateSet('client', 'edge', 'worker')]
     [string]$Type,
     [string]$Username,
-    [string]$CaPath = "$env:USERPROFILE\.srt-platform-pki\srt-platform-root-ca.crt"
+    [string]$CaPath = $(
+        $sharedCa = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'cert\srt-platform-root-ca.crt'
+        if (Test-Path -LiteralPath $sharedCa -PathType Leaf) { $sharedCa }
+        else { Join-Path $env:USERPROFILE '.srt-platform-pki\srt-platform-root-ca.crt' }
+    )
 )
 
 $ErrorActionPreference = 'Stop'
@@ -92,6 +96,8 @@ if (-not (Test-Path -LiteralPath $linuxInstaller -PathType Leaf)) {
 
 Invoke-Native scp $CaPath "${target}:/tmp/srt-platform-root-ca.crt"
 Invoke-Native scp $linuxInstaller "${target}:/tmp/install-cert-linux.sh"
-Invoke-Native ssh '-t' $target "sudo bash /tmp/install-cert-linux.sh $Type /tmp/srt-platform-root-ca.crt"
+Invoke-Native scp (Join-Path $PSScriptRoot 'cert\dxfa-hosts.sh') "${target}:/tmp/dxfa-hosts.sh"
+# A Windows checkout (core.autocrlf) gives the scripts CRLF endings, which bash rejects.
+Invoke-Native ssh '-t' $target "sed -i 's/\r$//' /tmp/install-cert-linux.sh /tmp/dxfa-hosts.sh && sudo bash /tmp/install-cert-linux.sh $Type /tmp/srt-platform-root-ca.crt"
 
 Write-Host "Certificate installation completed for $Type at $TargetIp." -ForegroundColor Green

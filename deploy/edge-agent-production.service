@@ -1,0 +1,24 @@
+[Unit]
+Description=Edge Vision AI Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/var/lib/edge-agent
+EnvironmentFile=-/etc/edge-agent/edge-agent.env
+# Restores the previous binary if a self-updated release keeps crashing (no-op otherwise).
+ExecStartPre=/usr/local/bin/edge-agent-update-guard
+ExecStart=/usr/local/bin/edge-agent
+Restart=on-failure
+RestartSec=5
+# Exit 75 means "a self-update was installed, start the new binary now".
+RestartForceExitStatus=75
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=edge-agent
+
+[Install]
+WantedBy=multi-user.target
+

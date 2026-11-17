@@ -1,0 +1,6 @@
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:digitaltransformation-fa.srt,DNS:test.digitaltransformation-fa.srt,IP:192.168.100.9
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid,issuer

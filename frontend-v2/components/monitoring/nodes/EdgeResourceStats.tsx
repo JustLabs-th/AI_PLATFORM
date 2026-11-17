@@ -35,6 +35,13 @@ export function EdgeResourceStats({ resources }: { resources: EdgeResources }) {
       {resources.gpuPercent !== undefined && (
         <Meter label="GPU" percent={resources.gpuPercent} value={formatPercent(resources.gpuPercent)} />
       )}
+      {resources.vramTotalBytes !== undefined && resources.vramUsedBytes !== undefined && (
+        <Meter
+          label="VRAM"
+          percent={(resources.vramUsedBytes / resources.vramTotalBytes) * 100}
+          value={`${formatBytesGB(resources.vramUsedBytes)}/${formatBytesGB(resources.vramTotalBytes)} GB`}
+        />
+      )}
       {ramPercent !== undefined && (
         <Meter
           label={resources.ramIncludesCache ? "RAM*" : "RAM"}

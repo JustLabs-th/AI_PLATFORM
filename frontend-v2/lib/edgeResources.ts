@@ -12,6 +12,9 @@ export interface EdgeResources {
   /** RAM "used" counts page cache (a hypervisor's view of a guest) — label it so. */
   ramIncludesCache?: boolean;
   diskUsedPercent?: number;
+  /** GPU memory (GPU workers). */
+  vramUsedBytes?: number;
+  vramTotalBytes?: number;
   temperatureC?: number;
   uptimeSec?: number;
 }

@@ -1,0 +1,3 @@
+# Shell installers and systemd guard are executed directly on Linux.
+deploy/*.sh text eol=lf
+deploy/*.service text eol=lf

@@ -1,0 +1,6 @@
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:git.digitaltransformation-fa.srt,DNS:git.dxfa.srt,DNS:dx.gitea.srt,IP:192.168.100.7
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid,issuer

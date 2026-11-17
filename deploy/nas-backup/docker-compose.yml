@@ -1,6 +1,6 @@
 services:
   minio-nas-backup:
-    image: registry.dxfa.srt/minio-mc:latest
+    image: registry.digitaltransformation-fa.srt/minio-mc:latest
     container_name: minio-nas-backup
     restart: unless-stopped
     entrypoint: /bin/sh

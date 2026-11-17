@@ -137,8 +137,11 @@ export function AssetPalette({
           Select tool (V): drag on empty canvas to box-select, or Ctrl+click nodes; then drag any
           selected node to move the group. Pan tool (H) or right-drag moves the view.
         </li>
+        <li>Project Zones always stay behind the other nodes and move on their own.</li>
+        <li>Ctrl+Z undoes, Ctrl+Shift+Z (or Ctrl+Y) redoes - moves, resizes, adds, deletes, links and property edits.</li>
+        <li>Ctrl+C / Ctrl+V copy and paste the selection (with the links between them); Ctrl+D duplicates it.</li>
         <li>While dragging, dashed lines show when a node lines up with another — release to snap.</li>
-        <li>Drag from a node&apos;s bottom dot to another node&apos;s top dot to connect them.</li>
+        <li>Drag from any dot on a node (top, bottom, left or right) to a dot on another node to connect them.</li>
         <li>Click a node to rename it or map it to a Project, Edge or Camera.</li>
         <li>Delete/Backspace removes the selected item. Save Layout when done.</li>
       </ol>

@@ -95,7 +95,10 @@ class MetadataObject(dict):
 
 
 class EventMetadata(MetadataObject):
-    pass
+    def __getattr__(self, name):
+        if name == "measurements" and name not in self:
+            return None
+        return MetadataObject.__getattr__(self, name)
 
 
 class EventLog(dict):

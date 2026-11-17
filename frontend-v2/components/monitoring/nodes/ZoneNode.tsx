@@ -1,8 +1,9 @@
+import { memo } from "react";
 import { NodeResizer, type NodeProps } from "@xyflow/react";
 import { LandPlot } from "lucide-react";
 import type { DiagramNode } from "@/lib/monitoringDiagram";
 
-export function ZoneNode({ data, selected }: NodeProps<DiagramNode>) {
+function ZoneNodeImpl({ data, selected }: NodeProps<DiagramNode>) {
   const zoneColor = String(data.zoneColor || "var(--color-info)");
 
   return (
@@ -24,3 +25,5 @@ export function ZoneNode({ data, selected }: NodeProps<DiagramNode>) {
     </div>
   );
 }
+
+export const ZoneNode = memo(ZoneNodeImpl);

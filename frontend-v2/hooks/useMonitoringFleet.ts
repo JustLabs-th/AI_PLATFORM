@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { listRegistryEdges, type RegistryEdge } from "@/lib/edgeRegistryApi";
 import { listHosts, type HostMetrics } from "@/lib/hostsApi";
+import type { WorkerDeviceInfo } from "@/lib/workerGpu";
+import { listWorkerDevices, listWorkers, type Worker } from "@/lib/workersApi";
 
 /**
  * Cross-project fleet data for the monitoring "Big Picture" diagram — reuses
@@ -17,12 +19,24 @@ export function useMonitoringFleet() {
   const [hosts, setHosts] = useState<HostMetrics[]>([]);
   const [hostsConfigured, setHostsConfigured] = useState(false);
   const [hostsError, setHostsError] = useState("");
+  const [workers, setWorkers] = useState<Worker[]>([]);
+  const [workerDevices, setWorkerDevices] = useState<Record<string, WorkerDeviceInfo>>({});
+  const [loadedAt, setLoadedAt] = useState(() => Date.now());
 
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
     // Host metrics are optional: a failure there must not hide the Edge fleet.
-    const [edgesResult, hostsResult] = await Promise.allSettled([listRegistryEdges(), listHosts()]);
+    const [edgesResult, hostsResult, workersResult, devicesResult] = await Promise.allSettled([
+      listRegistryEdges(),
+      listHosts(),
+      listWorkers(),
+      listWorkerDevices(),
+    ]);
+    // Workers and their GPU readings are optional extras on this page.
+    if (workersResult.status === "fulfilled") setWorkers(workersResult.value);
+    if (devicesResult.status === "fulfilled") setWorkerDevices(devicesResult.value);
+    setLoadedAt(Date.now());
     if (edgesResult.status === "fulfilled") setFleet(edgesResult.value);
     else setError(edgesResult.reason instanceof Error ? edgesResult.reason.message : "Unable to load project resources.");
     if (hostsResult.status === "fulfilled") {
@@ -52,5 +66,5 @@ export function useMonitoringFleet() {
     [fleet]
   );
 
-  return { fleet, projects, allCameras, hosts, hostsConfigured, hostsError, loading, error, refresh: load };
+  return { fleet, projects, allCameras, hosts, hostsConfigured, hostsError, workers, workerDevices, loadedAt, loading, error, refresh: load };
 }

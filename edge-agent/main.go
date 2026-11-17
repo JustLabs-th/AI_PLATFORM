@@ -17,6 +17,13 @@ var gPythonToolsDir string
 var gEvidenceManager *EvidenceManager
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "--verify-update-bundle" || os.Args[1] == "--install-update-bundle") {
+		if err := runOfflineBundle(os.Args[1:]); err != nil {
+			log.Print("signed bundle operation failed")
+			os.Exit(1)
+		}
+		return
+	}
 	log.SetFlags(log.Ldate | log.Ltime | log.Lmsgprefix)
 	log.SetPrefix("[edge-agent] ")
 
@@ -25,6 +32,7 @@ func main() {
 
 	log.Printf("starting edge-agent v%s  edge=%s  project=%s  device=%s",
 		version, cfg.EdgeKey, cfg.ProjectKey, cfg.DeviceType)
+	startUpdateVerification(getEnv("UPDATE_STATE_DIR", "/var/lib/edge-agent"), version)
 
 	// Self-register if we don't have a token yet and we have registration details
 	if cfg.APIToken == "" && cfg.ServerURL != "" && cfg.EdgeKey != "" {
@@ -83,6 +91,7 @@ func main() {
 	// (pre-existing; out of scope here to retrofit both uniformly).
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	startBundleUpdates(ctx)
 	gEvidenceManager = NewEvidenceManager(cfg, client)
 	go gEvidenceManager.Run(ctx)
 	go RunHeartbeatHealthCollector(ctx)
@@ -125,7 +134,7 @@ func RuntimeCapabilities() EdgeCapabilities {
 		PythonVersions:      []string{cfg.PythonVersion},
 		RuntimeAPIVersion:   "1",
 		CachedRuntimeHashes: cached,
-		Features:            edgeFeatures(cfg, gNativeFeatures),
+		Features:            append(edgeFeatures(cfg, gNativeFeatures), "edge_update_bundle_v1"),
 	}
 }
 

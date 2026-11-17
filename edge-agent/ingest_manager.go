@@ -607,6 +607,11 @@ func (m *IngestManager) StartPreview(ctx context.Context, sessionID, cameraKey s
 }
 
 func (m *IngestManager) StartPreviewMode(ctx context.Context, sessionID, cameraKey, mode, deploymentID string) (<-chan ingestStatusLine, error) {
+	bundleMaintenance.RLock()
+	defer bundleMaintenance.RUnlock()
+	if bundleInstalling.Load() {
+		return nil, fmt.Errorf("device update is installing")
+	}
 	if sessionID == "" || cameraKey == "" {
 		return nil, fmt.Errorf("preview session_id and camera_key are required")
 	}
@@ -680,6 +685,11 @@ func mvsCameraKey(cfg *Config, cam GigECameraConfig) string {
 }
 
 func (m *IngestManager) StartMVSPreviewMode(ctx context.Context, sessionID string, cam GigECameraConfig, mode, deploymentID string) (<-chan ingestStatusLine, error) {
+	bundleMaintenance.RLock()
+	defer bundleMaintenance.RUnlock()
+	if bundleInstalling.Load() {
+		return nil, fmt.Errorf("device update is installing")
+	}
 	if sessionID == "" {
 		return nil, fmt.Errorf("preview session_id is required")
 	}

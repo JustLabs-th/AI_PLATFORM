@@ -3,6 +3,7 @@ package http
 import (
 	"ai-service/internal/domain"
 	edgeuc "ai-service/internal/usecase/edge"
+	updateuc "ai-service/internal/usecase/edgeupdate"
 	mediauc "ai-service/internal/usecase/media"
 	modeluc "ai-service/internal/usecase/model"
 	projectuc "ai-service/internal/usecase/project"
@@ -21,6 +22,7 @@ import (
 var edgeServiceToken = os.Getenv("SERVICE_TOKEN")
 
 type EdgeHandler struct {
+	updateUC  *updateuc.UseCase
 	edgeUC    *edgeuc.UseCase
 	modelUC   *modeluc.UseCase
 	mediaUC   *mediauc.UseCase
@@ -29,8 +31,11 @@ type EdgeHandler struct {
 	bucket    string
 }
 
-func NewEdgeHandler(router chi.Router, edgeUC *edgeuc.UseCase, modelUC *modeluc.UseCase, mediaUC *mediauc.UseCase, projectUC *projectuc.UseCase, s3 *storage.S3, bucket string) {
+func NewEdgeHandler(router chi.Router, edgeUC *edgeuc.UseCase, modelUC *modeluc.UseCase, mediaUC *mediauc.UseCase, projectUC *projectuc.UseCase, s3 *storage.S3, bucket string, updates ...*updateuc.UseCase) {
 	h := &EdgeHandler{edgeUC: edgeUC, modelUC: modelUC, mediaUC: mediaUC, projectUC: projectUC, storage: s3, bucket: bucket}
+	if len(updates) > 0 {
+		h.updateUC = updates[0]
+	}
 	// Edge registration is intentionally admin-driven through /v1/admin/edges.
 	// Physical devices receive the one-time token issued by that workflow and
 	// cannot claim inventory or project ownership themselves.
@@ -121,23 +126,33 @@ func (h *EdgeHandler) heartbeat(w http.ResponseWriter, r *http.Request) {
 	hash := hashEdgeToken(token)
 
 	var payload domain.HeartbeatPayload
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		jsonError(w, "bad request", http.StatusBadRequest)
 		return
 	}
 
 	ip := clientIP(r)
-	_, err := h.edgeUC.Heartbeat(r.Context(), hash, ip, payload)
+	edge, err := h.edgeUC.Heartbeat(r.Context(), hash, ip, payload)
 	if err != nil {
 		jsonError(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
 	type response struct {
-		OK    bool                      `json:"ok"`
-		Model *domain.ModelDownloadInfo `json:"model,omitempty"`
+		OK          bool                      `json:"ok"`
+		Model       *domain.ModelDownloadInfo `json:"model,omitempty"`
+		AgentUpdate *domain.EdgeUpdateOffer   `json:"agent_update,omitempty"`
 	}
 	resp := response{OK: true}
+	if h.updateUC != nil {
+		offer, updateErr := h.updateUC.Offer(r.Context(), edge, payload)
+		if updateErr != nil {
+			log.Print("[edge-update] update delivery unavailable")
+		} else {
+			resp.AgentUpdate = offer
+		}
+	}
 
 	jsonOK(w, resp)
 }

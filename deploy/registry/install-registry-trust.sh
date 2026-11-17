@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-registry_host="registry.dxfa.srt"
+registry_host="registry.digitaltransformation-fa.srt"
 registry_ip="192.168.100.24"
 ca_source="${1:-/tmp/srt-platform-root-ca.crt}"
 

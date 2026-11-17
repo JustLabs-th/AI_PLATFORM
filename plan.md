@@ -1,6 +1,6 @@
 # TIANYAN Industrial Vision & Edge AI Platform — Plan & Status
 
-**Last updated:** 2026-10-22 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
+**Last updated:** 2026-11-17 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
 > **How to use this file**
 > - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
@@ -422,6 +422,125 @@ Workflow/deployment/node/block/level; metric retention and charts; stale-heartbe
 rules/notifications; operational audit log; fleet health/capacity and SLO dashboard.
 **Exit:** operators diagnose common failures from the UI; logs/metrics have retention; alerts don't
 leak secrets; stale vs offline distinguishable.
+
+### 9.6 Edge Agent Self-Update — 🟡 In Progress (signed bundle implementation; Jetson acceptance pending)
+
+**Current (2026-11-11, candidate 1.9.42):** ADR 010 supersedes the proposed
+single-binary design below. System Admin release publication, manual per-Edge jobs,
+opt-in `auto_idle`, migration 037, persistent history/audit, heartbeat capability/key/
+fingerprint gating, signed Agent/native pair installation, safety gates and independent
+pair rollback are implemented. Offline signing/build and one-time bootstrap helpers
+are present. PostgreSQL concurrency/ownership, Linux recovery, Go race tests, frontend
+build/typecheck/lint/unit tests validate the portable implementation; Jetson systemd/
+native acceptance, production trust provisioning, deployment and authenticated browser
+checks remain pending. See `docs/edge-agent-updates.md` for evidence and rollout.
+
+**Historical 1.9.40 baseline (superseded by ADR 010):**
+
+**Delivered in edge-agent 1.9.40 (2026-11-02):**
+- `edge-agent/agent_update.go`: `applyAgentUpdate` downloads to a staged file, checks SHA-256 against the
+  advertised digest and an Ed25519 signature over that digest, refuses downgrades unless flagged, requires
+  `https`, caps size, backs up the current binary to `edge-agent.previous`, records `pending-update.env`, and
+  only then renames the staged file into place. Nothing under the binary path changes before both checks pass.
+- Fail closed: the public key is injected with `-ldflags "-X main.updatePublicKey=<base64>"`. The 1.9.40
+  artifact is built **without** a key, so it refuses every update until a key is provisioned.
+- `heartbeat.go` acts on an optional `agent_update` field in the heartbeat response. Old backends never send it.
+  On success the agent exits with status 75; `RestartForceExitStatus=75` in the unit makes systemd start the new binary.
+- `deploy/edge-agent-update-guard.sh` (installed to `/usr/local/bin/edge-agent-update-guard` by the installer)
+  runs as `ExecStartPre=-`. It counts starts while an update is unverified and restores `edge-agent.previous`
+  after 3 starts without verification. The agent clears the record after running for 2 minutes.
+- **Deviation from the design above:** verification is "stayed up 2 minutes", not "heartbeat succeeded within
+  10 minutes". A backend or network outage must never roll back a good release. Item 5 of the design is
+  superseded by this rule.
+- Verified: `go build`, `go vet` pass. Tests pass for signature/digest/downgrade/http/size/no-key rejection, the
+  success install, version comparison, and the verification clear. Deliberate-failure check: the signature check
+  was disabled once and `TestApplyRejectsSignatureFromAnotherKey` failed as it should; the check was restored.
+  Guard script run under Git sh: no pending state (no-op); first start (count 1, binary kept); counts 2 and 3
+  kept; fourth start restored the previous binary and removed the record.
+- `go test ./...`: only `TestLocalEventStoreKeepsOnlyTheWindowInMemoryAndOnDisk` fails, same as before this change.
+
+**Historical gaps at 1.9.40 (implementation addressed above; device acceptance still pending):**
+- Backend: no release table, no desired-version setting, and no `agent_update` in the heartbeat. Nothing sends an update yet.
+- Signing key: none generated or provisioned. Decision on the scheme and where the private key lives is still open.
+- Safety gate: the agent does not yet wait for an active interactive preview session or a deployment transition
+  before restarting (the design requires it). Today an update applies as soon as it arrives.
+- Devices: the unit file and guard change only reach a device through the installer or a manual copy. Devices
+  installed before this change still have the old unit (no guard, no exit-75 restart) and cannot self-update.
+- Not verified on a device: the guard, the exit-75 restart path, and rollback under systemd.
+
+**Goal:** an admin chooses the agent version for an Edge (or a group of Edges); each device downloads,
+verifies, installs, and proves the new binary itself, and rolls back automatically if it does not come
+back healthy. No SSH per device.
+
+**Historical deployed baseline:** there is no centrally deployed agent update path. Every upgrade is manual (`deploy/install-jetson-edge.ps1` or an
+ad-hoc scp + `systemctl restart`, as done for 192.168.76.97 on 2026-11-02). The agent runs as root under
+`edge-agent.service` (`Restart=on-failure`).
+
+**Historical proposed design (superseded by accepted ADR 010):**
+1. **Release record (backend).** New table `edge_agent_releases` (version, sha256, artifact storage key,
+   signature, min `ai_service` version, created_at). Admins publish a release from the `artifacts/` build;
+   the backend never accepts a URL or hash from a device or request body.
+2. **Desired version (backend).** `edges.desired_agent_version` (nullable = keep current). Settable per Edge
+   and per project by admins only; authorized through the existing project/admin usecases.
+3. **Delivery over heartbeat.** When desired ≠ running, the heartbeat response carries an optional
+   `agent_update` object (version, short-lived presigned URL, sha256, signature). Old agents ignore the
+   field, so this is an additive contract change; `EventEnvelope v1` is untouched.
+4. **Agent updater (`edge-agent/agent_update.go`).** Download to a temp file in a `0700` directory; verify
+   sha256 **and** an Ed25519 signature over the hash with a public key compiled into the agent; refuse
+   downgrades unless the release is flagged; write temp + fsync + `os.Rename`, keep the previous binary as
+   `edge-agent.previous`, then restart.
+5. **Post-update verification and rollback.** The new binary writes a "pending verification" marker. It is
+   cleared only after a successful heartbeat and a successful local status check. If the marker survives
+   past the deadline, or the process crash-loops after an update, a watchdog restores `edge-agent.previous`
+   and reports `rolled_back`. This needs either a `systemd` `OnFailure=`/`ExecStartPre=` helper or a
+   restart policy change in `edge-agent-production.service`; decide during design.
+6. **Safety gates.** Do not start an update during an active interactive preview session, a deployment
+   transition, or an Edge `stalled`/`reconnecting` state. The spool is already durable and is not drained
+   before the restart. A per-Edge update window is optional (decide with the user).
+7. **Status visibility.** The Edge detail page shows running version, desired version, and update state
+   (`pending` / `downloading` / `verifying` / `installed_unverified` / `ok` / `failed` / `rolled_back`).
+   The state is reported through the heartbeat, not a new endpoint.
+8. **Bootstrap.** Devices on agent ≤ 1.9.38 do not understand `agent_update`, so the first version containing
+   the updater (1.9.40) must be installed manually once per device. Plan for this in the rollout.
+
+**Security rules (must hold):**
+- Signing private key is kept offline; never in the repo, the backend, or a device. Only the public key ships.
+- The artifact is served only from the release record; presigned URLs expire within minutes; storage stays
+  private (SEC-02 direction in the Critical QC remediation).
+- No install step writes to `/usr/local/bin` before both the sha256 and the signature check pass.
+- Never log presigned URLs, tokens, or the registration secret.
+
+**Historical open decisions (resolved in ADR 010; signing identity provisioning remains pending):**
+- Signing: Ed25519 with an offline key (proposed) or another scheme already used in the organisation?
+- Artifact storage: the existing MinIO bucket used for model artifacts, or a new bucket?
+- Trigger: manual per Edge only, or also a project-wide default that applies on heartbeat?
+- Update window and whether to wait for an idle spool.
+- Rollback threshold: how long a pending update may stay unverified before rolling back (proposed: 10 min,
+  or 3 crash-restarts, whichever is first).
+
+**Historical plan of work (current implementation and rollout follow ADR 010):**
+1. Decision record (ADR) for signing, storage, trigger, and rollback policy.
+2. Backend: migration for `edge_agent_releases` and `edges.desired_agent_version`; release publish and
+   desired-version endpoints (admin only); `agent_update` in the heartbeat response; table + usecase tests.
+3. Agent: updater, verification marker, rollback helper, unit-file change if needed; unit tests for
+   verify/install/rollback; `go build`, `go vet`, `go test ./...`.
+4. Frontend (`frontend-v2`): version and update-state display; admin set-desired control; loading/empty/error
+   states; typecheck and build.
+5. Release 1.9.40 with the updater; manual bootstrap on the three devices in use.
+6. Canary on one Edge, then the fleet.
+
+**Acceptance criteria:**
+- Canary update completes with the spool event count unchanged across the restart (measured before and after).
+- A release whose sha256 does not match is rejected; the installed binary is byte-identical afterwards.
+- A release signed with a different key is rejected.
+- A deliberately broken build (fails health) rolls back automatically; verify this by shipping one on purpose
+  and watching it fail (per the Verification rule: a green check must be able to turn red).
+- A downgrade request is refused unless the release is flagged.
+- Only admins can set a desired version; a member or an unauthorized caller gets 403/401 (tested).
+- No presigned URL, token, or secret appears in the agent log or the backend response logs.
+
+**Known limitations to record when built:** devices without internet still need the backend gateway
+reachable (the same path heartbeat uses); the first update of each device is manual.
 
 ### Phase 10 — Administration, Governance & Security — 🟡
 **Goal:** centralize policies affecting all projects/packages/Edges/Workflows.
@@ -1841,6 +1960,63 @@ duration; stable error code; redacted error message; core resource metrics.
 ---
 
 ## 10. Change Log
+
+### 2026-11-02 (edge-agent 1.9.40 — self-update, agent side; Phase 9.6 In Progress)
+
+- Agent-side self-update: verified staged install (SHA-256 + Ed25519, fail closed without a key), downgrade
+  refusal, pending record, exit-75 restart, 2-minute verification clear, and `edge-agent-update-guard.sh`
+  (ExecStartPre) that restores the previous binary after 3 unverified starts. Unit file and installer updated.
+- Build: `artifacts/edge-agent-linux-arm64-1.9.40` (+ `.sha256`) built **without** `updatePublicKey`, so it
+  cannot self-update until a key is provisioned. `platform_version` 0.1.62, `edge_agent` 1.9.40 (`ai_service` unchanged 0.1.20).
+- Limitations: no backend side, no signing key, no preview/deployment safety gate, not run on a device; see Phase 9.6.
+
+### 2026-11-02 (planning — Edge Agent self-update, Phase 9.6, Planned)
+
+- Added the design, security rules, open decisions, plan of work, and acceptance criteria for Edge Agent
+  self-update (Phase 9.6). No code changed for this item; status `Planned`. The open decisions (signing scheme,
+  artifact storage, trigger, update window, rollback threshold) must be answered before the ADR is written.
+
+### 2026-11-02 (edge-agent 1.9.39 / ai-service 0.1.20 — hardware identity in the heartbeat; In Progress)
+
+- **Edge Agent** reports static hardware (`model`, `module`, `mac`, `ram`, `gpu`) in the heartbeat as an
+  optional `hardware` object (`edge-agent/hardware_info.go`, read once from `/proc/device-tree`, `/proc/meminfo`,
+  `/sys/class/net/e*`). A host without these files omits the field; the heartbeat is unaffected.
+- **AI Service** accepts it as `HeartbeatPayload.Hardware`, trims and cuts every value to 128 runes (the body is
+  untrusted), and stores it under `hardware` in `edges.last_heartbeat_meta`. No migration. The Edge IP is already
+  recorded server-side as `last_heartbeat_ip`, so the Agent does not send it. An old agent without the field, or a
+  new agent against an old backend, keeps working (the heartbeat decoder does not reject unknown fields).
+- Deploy order: `ai-service` first, then the Edge Agent (per `rolling_compatibility`).
+- **Deployed 2026-11-02:** `ai-service:1.10.33-edge-hardware` on `192.168.100.5` (was `1.10.32-migrate-fix`; image
+  built from the whole working tree at the user's choice, so the then-uncommitted quicksetup / Image Measure
+  validation changes shipped with it). `/health` 200 on the host and through `https://tianyan.ai/api/ai/health`.
+  No migration. Rollback: `~/.env.bak-1.10.32-migrate-fix` then `docker compose -f docker-compose.prod.yml up -d --no-deps ai-service`.
+  The Edge Agent 1.9.39 is built but not installed on any device yet.
+- Verified: `go build`, `go vet` pass in both modules; new tests pass (fake `/proc`+`/sys` tree, 8 GB rounding,
+  missing-files host, MAC selection; usecase stores hardware, truncates oversized values, accepts a heartbeat
+  with no hardware). The truncation test was made to fail on purpose once (limit raised) and failed as expected.
+  `go test ./...` in `ai-service` passes; in `edge-agent` only the existing
+  `TestLocalEventStoreKeepsOnlyTheWindowInMemoryAndOnDisk` fails, also on unchanged code.
+- **Remaining (why this stays In Progress):** `asset_no` is set by a person, not read from the device, so it is not
+  sent yet — it needs a backend column plus an admin edit endpoint and UI (or a value written by the installer at
+  registration). No `frontend-v2` change yet, so the hardware is stored but not displayed. Not deployed; the new
+  binary (`artifacts/edge-agent-linux-arm64-1.9.39`) has not run on a device. `deploy/edge-inventory.db` (local
+  SQLite) is unchanged and still the installer's record until the backend becomes the source of truth.
+
+### 2026-11-02 (edge-agent 1.9.38 — default gateway URL is `tianyan.ai`)
+
+- `fixedServerURL` in `edge-agent/config.go` and `edge-agent/.env.example` now point at
+  `https://tianyan.ai/api/ai` instead of `https://ai.dxfa.srt/api/ai`. Same gateway
+  (`192.168.100.9`, unchanged); the gateway cert SAN (`deploy/cert/tianyan.ai.ext`) and the Edge hosts
+  entries (`deploy/cert/dxfa-hosts.sh`) already cover `tianyan.ai`.
+- Verified: `go build`, `go vet` pass. `go test` has one failure,
+  `TestLocalEventStoreKeepsOnlyTheWindowInMemoryAndOnDisk`, which also fails on the unchanged code
+  (pre-existing, unrelated).
+- Limitations: not deployed or run on a device. Already-installed Edges keep the old URL until the
+  new binary is installed, and an Edge whose `/var/lib/edge-agent/config.json` already stores
+  `server_url` is likely to keep the old value after upgrading (the file is loaded over the env
+  default; `server.go:154` rewrites it only on a local-UI save) — not verified on a device.
+  `frontend-v2/lib/aiAuth.ts`
+  default and `ai-service/.env.example` still use `ai.dxfa.srt` names and were not changed.
 
 ### 2026-10-22 (edge-agent 1.9.37 — empty-scene event also after a restart)
 
@@ -6073,3 +6249,208 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
   - The `.deb` files are git-ignored, so the bundle needs `artifacts/jetson-vnc-debs/` locally,
     or `-SkipVnc`.
 
+
+### 2026-10-27 (ai-service: Logic Generator repointed from llama.cpp direct to the Bifrost LLM gateway) — Completed
+
+- **Request:** "เข้าไปเปลี่ยนในโปรเจค AI_PLATFORM หน่อยสิ เหมือน frontend-v2 ใช้ llm อยู่" — found the real call site
+  is `ai-service` (`internal/usecase/quicksetup`, `GenerateLogicCode`), not `frontend-v2`: Quick
+  Setup's "Generate Code" step is fully backend-mediated, per `CLAUDE.md`'s "no component calls the
+  AI backend directly" — no change was needed, or made, in `frontend-v2`.
+- **What changed:** `LOGIC_GENERATOR_BASE_URL` went from `http://192.168.100.26:8080/v1` (direct to
+  the company llama.cpp worker, no governance) to `https://llm.dxfa.srt/v1` (the same gateway
+  `deploy/LLM_GATEWAY_HTTPS.md` documents, now itself repointed from llama.cpp direct to an LLM
+  gateway — see that doc's 2026-10-27 note for the gateway-side change and verification).
+  `LOGIC_GENERATOR_MODEL` gained the gateway's provider prefix: `qwen3.8-27b` -> `llama/qwen3.8-27b`.
+  `ai-service/.env.example` documents both and that `LOGIC_GENERATOR_API_KEY` must now be a gateway
+  virtual key. A dedicated virtual key (`svc-ai-platform-logic-generator`, 120 req/min, expires
+  2027-04-30) was issued on the gateway for this service and handed to the user out of band — not
+  committed anywhere, per the Security Baseline.
+- **Verification:** `go build ./...`, `go vet ./...`, `go test ./...` all pass (no Go source
+  changed — this is a config-template and doc change only; `logic_test.go` constructs its own
+  `httptest.Server` with literal test values and does not read `.env.example`).
+- **Deployed and verified on the real host (2026-10-27).** `192.168.100.5` already resolved
+  `llm.dxfa.srt` and trusted the Root CA (`deploy/cert/install-cert-linux.sh` had already been
+  applied there). Backed up `~jmadmin/.env` to `.env.bak-1.10.32-llm-gateway-20261027T015217Z`,
+  replaced only the three `LOGIC_GENERATOR_*` lines (byte-exact match, diff-checked against the
+  backup), recreated `jmadmin-ai-service-1` (`docker compose up -d --no-deps ai-service`) so the
+  new env took effect. Logs show a clean restart and normal traffic immediately after (edge
+  dashboards, heartbeat, job pull, all 200). A real chat completion issued from `.5` itself through
+  the full path (`.5 -> llm.dxfa.srt -> .9 -> .13 -> Bifrost -> llama.cpp`) returned HTTP 200 with
+  usage stats.
+- **Incident during this change:** a masking command run against the *old* `LOGIC_GENERATOR_API_KEY`
+  (the raw llama.cpp key being retired by this change) had a grouping bug and printed the real value
+  once into the agent's own output before the mistake was caught; subsequent reads used a
+  dummy-value-tested redaction helper instead. That old key is no longer used anywhere after this
+  change, but since it was displayed, whoever owns llama.cpp's key list should treat it as exposed
+  and rotate it independently of this change.
+- **Limitations:** the full Quick Setup "Generate Code" user flow (through a real project/workflow
+  draft) was not exercised — verification was the direct HTTP call the Go client makes, not the
+  feature end to end through the UI.
+
+
+### 2026-11-11 (Edge installer: internal DNS only) - In Progress
+
+- Request: use only DNS 192.168.100.9 in the Jetson Edge installer.
+- Implemented in deploy/install-jetson-edge-remote.sh, including the reused-bundle path:
+  NetworkManager global DNS overrides DHCP/manual DNS, systemd-resolved clears prior
+  global DNS and disables fallback, and resolv.conf uses its local stub. Reloading
+  configuration does not cycle network interfaces. Installation rejects unexpected
+  effective upstream DNS or missing DNS.
+- Verified: full installer bash syntax on the Jetson, plus isolated mocked-command
+  checks for internal-only DNS (pass), another upstream (rejected), and no upstream
+  (rejected). No live network configuration was changed by these checks.
+- Pending: privileged installer run and post-reboot verification on a Jetson. Existing
+  192.168.81.230 resolves tianyan.ai through 192.168.100.9 and HTTPS returns 200, but
+  this does not validate the newly added installer integration.
+
+
+### 2026-11-11 (Edge 192.168.76.97 preview failure) - In Progress
+
+- Diagnosed Camera node's 20-second frame timeout on Agent 1.9.39. Camera ingest
+  remains streaming at 10 FPS. Two local shared-preview WebRTC receiver tests
+  complete ICE but receive zero RTP and zero frames, bypassing backend/frontend.
+- Positive control with the same receiver and a synthetic H.264 sender receives
+  media and decodes three frames. Service and Workflow remain active afterwards.
+- The Edge native preview media path is implicated; exact defect and regression
+  provenance are not proven. No runtime/service restart, binary or config changes.
+- Follow-up: authorized controlled restart/retest, then targeted native diagnosis
+  and Jetson build/verification if needed. Evidence and limitations are recorded
+  in docs/edge-preview-76-97-2026-11-11.md.
+
+
+### 2026-11-11 (Edge Agent 1.9.41: late Workflow preview joins) - In Progress
+
+- Implemented: H.264 preview reuses an existing Workflow decoder and a shared
+  bounded-GOP H.264 encoder so joining mid-stream does not wait for the camera's
+  next SPS/PPS/IDR. Preview-only H.264 keeps passthrough; no extra RTSP connection
+  or decoder is opened. Encoder is released after the last viewer.
+- Version: platform 0.1.63, Edge Agent 1.9.41; Agent ARM64 checksum recorded in
+  platform-version.yaml. Native built on ASUS Orin Nano / DeepStream 7.1 without
+  optional MVS SDK; Agent, native and bundle checksum sidecars are under artifacts/.
+- Verified on Jetson with model-free synthetic Workflows: original runtime fails
+  long-GOP join with ICE completed and zero frames; candidate passes H.264 long-GOP,
+  H.265, and H.264 passthrough with two concurrent viewers across two cycles.
+  First H.264 frames arrive in about 2.0s and 0.26s. Exactly one upstream connection;
+  two viewers share one encoder per cycle; passthrough uses no encoder.
+- Added reusable local-preview and synthetic-join tools using the existing WebRTC
+  test viewer. Update helper checks both binaries, backs them up, requires real
+  decoded preview frames, and restores both binaries if verification fails.
+  Isolated installer success/rollback tests and staged bundle checksums pass.
+- Go vet and ARM64 build pass. Full tests fail only the unchanged fixed-date
+  TestLocalEventStoreKeepsOnlyTheWindowInMemoryAndOnDisk; all others pass with
+  that test explicitly skipped. Not repaired as part of this native change.
+- Pending: user runs staged privileged installer on 192.168.76.97, then real camera
+  and frontend Camera node verification. No production service restart, registry
+  push or release publication. Extra CPU encoding while viewing on Orin Nano is
+  documented. Release remains false; automatic update key is still unprovisioned.
+- Details and install command: docs/edge-agent-1.9.41.md.
+
+
+### 2026-11-11 (1.9.41 installed on 192.168.76.97; real preview verified)
+
+- User ran staged privileged updater. Service started at 12:33:11 Asia/Bangkok;
+  installed Agent and native hashes both match the 1.9.41 bundle.
+- Real order-cam1 preview now passes independently: 10 decoded frames, first
+  frame in 1.56 seconds. Camera remains streaming at 10 FPS, Workflow is assigned
+  and running, Agent active with zero restarts since startup.
+- Frontend Camera node confirmation is still pending; no browser session was
+  available to verify it. Full release/fleet publication remains out of scope.
+
+
+### 2026-11-11 (Edge 1.9.41 staging on 192.168.81.230) - In Progress
+
+- User requested the same upgrade. Confirmed matching ASUS Orin Nano / L4T 36.4.4,
+  no missing candidate libraries and no change to optional MVS linking (absent).
+  Bundle uploaded and checksums verified; native self-tests pass on the target.
+- Pre-update test-cam preview fails and there is no running Workflow. Updated
+  installer readiness to accept idle configured cameras, since preview creates
+  shared ingest on demand. Default frame verification and rollback remain enabled;
+  explicit --skip-preview supports devices whose cameras already fail beforehand.
+- Isolated success, rollback and explicit-skip installer checks pass on .81.230.
+- Pending: user runs staged installer with sudo. Installed binaries remain old;
+  camera media is unverified. No live restart or configuration change performed.
+
+
+### 2026-11-11 (Camera LAN .81.230: duplicate .1.110; selected .1.220) - In Progress
+
+- Confirmed Edge .81.230 now runs both 1.9.41 binaries. RTSP DESCRIBE .1.108
+  authenticates with user-supplied credentials, returns H265 at 20 FPS. Shared
+  preview decodes intermittently (10 frames, first at 18.33s).
+- Root handshake/ARP diagnostic proves another MAC 40:7a:a4:ad:89:7d claims
+  .1.110, conflicting with Edge eth1 MAC 08:bf:b8:88:2a:25. Failed connections
+  transmit SYNs but receive no SYN-ACK; cameras/NVR fail together.
+- User selected .1.220. Prepared guarded root helper, ARP probes before assignment,
+  backs up old address, changes only eth1 IPv4.addresses, retains office .81.230,
+  gateway/routes/DNS, and restores old settings on apply/check failure. Isolated
+  success, rollback and occupied-address tests pass.
+- Pending: user executes sudo python3 /home/edge/set-camera-lan-220.py, then verify
+  new address and stable repeated camera TCP/authentication/decoded preview.
+- Evidence: docs/edge-camera-lan-81-230-2026-11-11.md.
+
+
+### 2026-11-11 (Camera LAN .81.230: .1.220 applied and verified)
+
+- User applied the selected eth1 address .1.220/24; NetworkManager persistence
+  and route source confirmed. Office management .81.230 remains unchanged.
+- All eight cameras and NVR pass follow-up TCP probes: 36/36, mostly 1-3ms.
+  Shared test-cam preview passes twice (11/12 frames; first frames 5.43s/2.69s).
+- User-requested credential test returns authenticated RTSP DESCRIBE 200 for all
+  eight cameras .101-.108, all H265. No stored camera credentials changed.
+- Duplicate-IP remediation verified. Simultaneous eight-camera decoding and
+  frontend viewing remain untested; conflicting device identity not established.
+
+### 2026-11-11 (Phase 9.6: signed manual and auto Edge updates) - In Progress
+
+- Candidate versions: platform 0.1.64, Edge 1.9.42, AI Service 0.1.21, frontend 0.1.28.
+  Production signing identity is not provisioned; final artifact checksum is deliberately null.
+- Accepted ADR 010. Added immutable signed Agent/native pair bundles, offline release CLI,
+  manual root bootstrap and public-key build helper. No private keys or production artifacts added.
+- Backend migration 037, System Admin publication/policy/manual requests, persistent jobs/audit,
+  numeric compatible auto selection, one active job per Edge, bounded authenticated reports,
+  capability/key/guard gating and short-lived private HTTPS downloads are implemented.
+- Agent defers preview, deployment transitions and unhealthy ingest; auto also waits for idle
+  Workflows. Durable pair journal and independent guard restore both binaries on partial swap,
+  power interruption, crash loop or failed native verification. Fixed legacy verification test race.
+- Admin Edge Registry now offers signed publication, Manual/Auto when idle policy, confirmed
+  Update now, explicit downgrade and polling job status using existing authenticated API client.
+- Verified: PostgreSQL 16 isolated schema (migration twice, 8 racing requests -> 1 active job,
+  cross-device/wrong-version reports rejected, terminal immutable, audit); five real Linux guard
+  tests; Go backend race/vet/build; Agent race/vet/build (known pre-existing fixed-date Event test
+  excluded); ARM64 cross-build; frontend production build, typecheck, scoped lint and 60 tests.
+- Pending: trusted production key provisioning, final immutable signed artifacts and checksums,
+  migration/API/UI deployment, one-time bootstrap and update/rollback/spool/camera/Workflow
+  acceptance on a spare Jetson, authenticated browser checks, then approved canary rollout.
+  Devices .76.97 and .81.230 retain 1.9.41. No production service restart or migration executed.
+- Runbook: docs/edge-agent-updates.md. Phase remains In Progress pending hardware acceptance.
+
+### 2026-11-17 (Primary pose model: any YOLO task may hold the primary slot) - In Progress
+
+- Request: the Model node could only be a secondary pose model; a primary had to be `detect`.
+  Decision (user): the primary model may be any supported task; pose primary runs on every frame
+  like detect, no tracking for now, and its Event shape is the existing secondary pose shape.
+- Candidate versions: platform 0.1.65, Edge 1.9.43, AI Service 0.1.22, frontend 0.1.29.
+- ai-service: normalization no longer forces `task=detect` on a primary (only defaults an empty
+  task); validation drops `unsupported_primary_task` and rejects `track=true` on any pose model.
+  Quick Setup context, prompt and synthetic dry-run events understand a pose primary
+  (`event.models["<key>"] = {"task":"pose","people":[...]}`, no detect entry, no zone events).
+- Edge (Go): the manifest forces the tracker off for a pose primary.
+- Native runtime: a pose primary uses the same nvinfer pose config (full frame, tensor output)
+  and the existing pose parser; `emit_primary_pose_metadata` mirrors the detect primary's rate
+  limit (5/s) and one empty-scene event after 1 s without people. The primary's detect entry is
+  omitted from event.models when the pose model is the primary.
+- Frontend: Model Task is selectable on a primary stage; tracking is cleared for pose; only a
+  detect primary is offered as a secondary model's trigger source.
+- Verified: ai-service build/vet and full `go test ./...` pass; new tests for primary pose
+  validation, tracked-pose rejection (made to fail on purpose once), normalization, Quick Setup
+  synthetic events. Edge `go build`/`vet` and the manifest tests pass (tracker invariant
+  also broken on purpose once). Frontend `tsc --noEmit` clean, 60 tests pass.
+- NOT verified: the C++ runtime change has not been compiled (no DeepStream toolchain on this
+  machine) or run on a Jetson; per `rule.md` it is not verified until it is. Needed on device:
+  build, a pose primary on a real camera (events carry people, empty-scene event, FPS), and that
+  a detect-primary + secondary-pose Workflow is unchanged.
+- Pre-existing failures, unrelated: edge `TestLocalEventStoreKeepsOnlyTheWindowInMemoryAndOnDisk`;
+  ai-service `TestDryRun*`/`TestGenerateLogicCodeRunsTheDryRun` (the Python dry-run harness fails
+  on this Windows interpreter).
+- Limits: Image Measure still references only a primary detect or secondary pose model (a pose
+  primary is not yet a valid reference); a camera still requires one zone although a pose primary
+  never fires zone events; no tracking for pose; secondary trigger requires a detect primary.

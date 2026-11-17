@@ -45,6 +45,11 @@ type localLiveRegistry struct {
 var gLocalLive = &localLiveRegistry{sessions: map[string]*localLiveSession{}}
 
 func (r *localLiveRegistry) add(s *localLiveSession) error {
+	bundleMaintenance.RLock()
+	defer bundleMaintenance.RUnlock()
+	if bundleInstalling.Load() {
+		return fmt.Errorf("device update is installing")
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.sessions) >= maxLocalLiveSessions {

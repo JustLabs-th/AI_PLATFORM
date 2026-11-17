@@ -339,6 +339,46 @@ func TestValidateWorkflowGraph_DeepStreamAcceptsDetectToPoseCascade(t *testing.T
 	}
 }
 
+func deepStreamPrimaryPoseDefinition(config string) []byte {
+	return []byte(`{
+		"schema_version":1,"main_node_id":"main1","runtime":{"backend":"deepstream"},
+		"nodes":[
+			{"id":"main1","type":"python_main","data":{"blocks":[{"id":"b1","order":1,"enabled":true,"code":"pass"}]}},
+			{"id":"cam1","type":"camera","data":{"tool_key":"camera-1","config":{"zones":[{"polygon":[[0,0],[1,0],[1,1]]}]}}},
+			{"id":"pose","type":"model","data":{"tool_key":"person-pose","config":` + config + `}},
+			{"id":"event1","type":"event","data":{"tool_key":"event-1","config":{"event_type":"safety.pose","schema_version":1,"output_schema":{"type":"object","properties":{}},"persistence_mode":"full_payload","retention_days":30}}}
+		],"edges":[
+			{"id":"e1","source":"cam1","target":"main1","type":"tool_binding"},
+			{"id":"e2","source":"pose","target":"main1","type":"tool_binding"},
+			{"id":"e3","source":"event1","target":"main1","type":"tool_binding"}
+		]}`)
+}
+
+func TestValidateWorkflowGraph_DeepStreamAcceptsPrimaryPose(t *testing.T) {
+	result := validateWorkflowGraph(deepStreamPrimaryPoseDefinition(`{"stage":"primary","task":"pose","track":false}`))
+	if !result.Valid {
+		encoded, _ := json.Marshal(result.Errors)
+		t.Fatalf("expected a primary pose model to validate, got: %s", encoded)
+	}
+}
+
+func TestValidateWorkflowGraph_DeepStreamRejectsTrackedPose(t *testing.T) {
+	// Deliberately breaks the invariant: a pose model that asks for tracking.
+	result := validateWorkflowGraph(deepStreamPrimaryPoseDefinition(`{"stage":"primary","task":"pose","track":true}`))
+	if result.Valid {
+		t.Fatal("expected tracking on a pose model to fail validation")
+	}
+	found := false
+	for _, validationError := range result.Errors {
+		if validationError.Field == "data.config.track" && validationError.Code == "unsupported" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected an unsupported data.config.track error, got: %#v", result.Errors)
+	}
+}
+
 func TestValidateWorkflowGraph_DeepStreamRejectsUnboundSecondary(t *testing.T) {
 	definition := []byte(`{
 		"schema_version":1,"runtime":{"backend":"deepstream"},"nodes":[

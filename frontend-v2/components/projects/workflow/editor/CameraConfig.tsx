@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { useCameraFrame } from "@/hooks/useCameraFrame";
 import { ZoneEditor, type CameraZone } from "./ZoneEditor";
 import type { EdgeWithCameras } from "@/lib/projectEdgesApi";
+import { edgeCameraId } from "@/lib/workflowEditor/measureConfig";
 
 interface CameraConfigProps {
   projectKey: string;
@@ -23,10 +24,7 @@ export function CameraConfig({ projectKey, nodeKey, config, edges, onChange }: C
   const cameras = (selectedEdge?.cameras ?? []).filter((c) => c.enabled !== false);
 
   // Resolve the live-preview camera id (its UUID, not the camera_key).
-  const liveCameraId = useMemo(() => {
-    if (mode !== "edge_camera" || !config.camera_key) return "";
-    return cameras.find((c) => c.camera_key === config.camera_key)?.id ?? "";
-  }, [mode, config.camera_key, cameras]);
+  const liveCameraId = useMemo(() => edgeCameraId(config, edges), [config, edges]);
 
   // One still frame per camera for drawing; the stream is closed after it.
   const frame = useCameraFrame(projectKey, liveCameraId);

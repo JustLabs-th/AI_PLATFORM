@@ -213,6 +213,17 @@ export interface LogicContext {
     class_names: string[];
     keypoint_count?: number;
   }>;
+  /** Image Measure nodes (ADR 009); absent from ai-service before 0.1.13. */
+  measures?: Array<{
+    node_key: string;
+    operation: string;
+    reference_model: string;
+    center_mode: string;
+    group_count?: number;
+    scale_method: string;
+    scale_entered: boolean;
+    every_n_frames: number;
+  }>;
   events: Array<{
     node_key: string;
     event_type: string;

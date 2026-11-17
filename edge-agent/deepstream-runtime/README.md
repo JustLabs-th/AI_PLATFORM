@@ -76,7 +76,25 @@ that is what a broken preview actually looks like — so the viewer
 (`tools/webrtc_test_viewer.py`, a stand-in for the browser) decodes the stream
 and the assertion is on frame count, never on connection state. It covers both
 codec paths: H.264 passthrough off the encoded tee, and H.265 through the shared
-transcode, where it also asserts that two viewers consume only one NVENC session.
+transcode, where it also asserts that two viewers consume only one encoder.
+
+From Edge Agent 1.9.41, H.264 cameras with an existing Workflow decoder also
+preview from the shared decoded feed, using one bounded-GOP H.264 encoder per
+camera while viewers are present. This avoids a late viewer waiting for the
+camera's next SPS/PPS/IDR beyond the Camera node's 20-second frame deadline.
+Preview-only H.264 still uses passthrough without allocating a decoder/encoder;
+its first-frame delay remains dependent on the camera's GOP. Orin Nano uses
+the software x264 fallback, so viewing a Workflow camera adds CPU encoding cost.
+
+`tools/verify_preview_join.py --runtime /path/to/ai-edge-ingest-manager` tests
+late joins against a 100-second-GOP synthetic H.264 source with a warmed,
+model-free Workflow decoder. It decodes frames, opens two viewers together,
+repeats the session lifecycle, and verifies one upstream RTSP connection and
+one shared encoder per viewing cycle. Use `--passthrough` or `--codec h265`
+for the other paths. It runs unprivileged on a Jetson with the existing
+GStreamer Python bindings and RTSP server library, without real camera access.
+`tools/verify_local_preview.py --camera <key>` instead tests the running
+Agent's shared local preview, counting decoded frames without camera credentials.
 
 Still uncovered: real H.265 *cameras* (the checks use a replayed H.265 clip; no
 real H.265 camera has been available), and glass-to-glass latency, which needs a

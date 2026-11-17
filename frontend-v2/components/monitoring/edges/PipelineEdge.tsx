@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { memo, type CSSProperties } from "react";
 import {
   BaseEdge,
   EdgeLabelRenderer,
@@ -7,6 +7,7 @@ import {
   getStraightPath,
   type EdgeProps,
 } from "@xyflow/react";
+import { useMonitorMode } from "@/components/monitoring/MonitorModeContext";
 
 const PACKET_CONFIG: Record<string, { duration: number; count: number }> = {
   slow: { duration: 4.5, count: 2 },
@@ -17,7 +18,7 @@ const PACKET_CONFIG: Record<string, { duration: number; count: number }> = {
   burst: { duration: 1.5, count: 7 },
 };
 
-export function PipelineEdge(props: EdgeProps) {
+function PipelineEdgeImpl(props: EdgeProps) {
   const { id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, markerEnd, selected, label } = props;
   const data = (props.data || {}) as Record<string, unknown>;
   const lineStyle = String(data.lineStyle || "smoothstep");
@@ -51,7 +52,10 @@ export function PipelineEdge(props: EdgeProps) {
     animationStyle.strokeLinecap = "round";
   } else if (linePattern === "dash_dot") animationStyle.strokeDasharray = "14 7 2 7";
 
-  const packets = PACKET_CONFIG[animationType];
+  // Moving packets are a monitoring view: in Edit mode they only cost frames
+  // (every packet is an SMIL animation repainted every frame).
+  const mode = useMonitorMode();
+  const packets = mode === "monitor" ? PACKET_CONFIG[animationType] : undefined;
 
   const renderPackets = (direction: "forward" | "reverse", opacity = 1) => {
     if (!packets) return null;
@@ -63,7 +67,6 @@ export function PipelineEdge(props: EdgeProps) {
         stroke="var(--color-base-100)"
         strokeWidth={1}
         opacity={opacity}
-        style={{ filter: `drop-shadow(0 0 4px ${direction === "forward" ? stroke : "var(--color-warning)"})` }}
       >
         <animateMotion
           path={edgePath}
@@ -109,3 +112,5 @@ export function PipelineEdge(props: EdgeProps) {
     </>
   );
 }
+
+export const PipelineEdge = memo(PipelineEdgeImpl);

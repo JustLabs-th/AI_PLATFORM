@@ -13,7 +13,7 @@ fi
 : "${HTTP_PROXY:?HTTP proxy URL is required}"
 HTTPS_PROXY="${HTTPS_PROXY:-${HTTP_PROXY}}"
 base_no_proxy="${NO_PROXY:-localhost,127.0.0.1}"
-for entry in .dxfa.srt 192.168.100.0/24 192.168.89.0/24; do
+for entry in .dxfa.srt .digitaltransformation-fa.srt tianyan.ai .tianyan.ai 192.168.100.0/24 192.168.89.0/24; do
   case ",${base_no_proxy}," in
     *",${entry},"*) ;;
     *) base_no_proxy="${base_no_proxy},${entry}" ;;

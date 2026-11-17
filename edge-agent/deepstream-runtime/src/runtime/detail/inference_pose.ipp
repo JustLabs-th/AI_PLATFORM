@@ -304,9 +304,17 @@ void emit_zone_exit_for_lost_track(const WorkflowBranch& branch, int source_id,
 
 constexpr gint64 kPrimaryEmptyAfterUs = 1000000;
 
+// A pose model in the primary slot runs on every frame like a detect primary.
+// Defined after emit_pose_metadata, which it reuses.
+void emit_primary_pose_metadata(WorkflowBranch& branch, const NvDsFrameMeta* frame);
+
 void emit_primary_metadata(WorkflowBranch& branch, const NvDsFrameMeta* frame) {
   if (!frame || branch.models.empty()) return;
   const BranchModel& primary = branch.models.front();
+  if (primary.task == "pose") {
+    emit_primary_pose_metadata(branch, frame);
+    return;
+  }
   if (primary.task != "detect") return;
   const int source_id = static_cast<int>(frame->source_id);
   auto camera = branch.camera_keys.find(source_id);
@@ -447,7 +455,7 @@ std::vector<PosePerson> pose_people_for_frame(const BranchModel& model,
   return {};
 }
 
-void emit_pose_metadata(BranchModel& model, NvDsFrameMeta* frame,
+void emit_pose_metadata(BranchModel& model, const NvDsFrameMeta* frame,
                         const std::vector<PosePerson>& people) {
   WorkflowBranch& branch = *model.owner;
   const int source_id = static_cast<int>(frame->source_id);
@@ -504,7 +512,11 @@ void emit_pose_metadata(BranchModel& model, NvDsFrameMeta* frame,
   json_builder_set_member_name(b, "models");
   json_builder_begin_object(b);
 
+  // When this pose model IS the primary there is no separate detect entry:
+  // event.models carries one entry per model, keyed by tool_key.
   const BranchModel& primary = branch.models.front();
+  const bool pose_is_primary = &primary == &model;
+  if (!pose_is_primary) {
   json_builder_set_member_name(b, primary.tool_key.c_str());
   json_builder_begin_object(b);
   json_builder_set_member_name(b, "task");
@@ -534,6 +546,7 @@ void emit_pose_metadata(BranchModel& model, NvDsFrameMeta* frame,
   }
   json_builder_end_array(b);
   json_builder_end_object(b);
+  }
 
   json_builder_set_member_name(b, model.tool_key.c_str());
   json_builder_begin_object(b);
@@ -576,6 +589,32 @@ void emit_pose_metadata(BranchModel& model, NvDsFrameMeta* frame,
   json_builder_end_object(b);
   json_builder_end_object(b);
   emit_json(b);
+}
+
+void emit_primary_pose_metadata(WorkflowBranch& branch, const NvDsFrameMeta* frame) {
+  BranchModel& primary = branch.models.front();
+  const int source_id = static_cast<int>(frame->source_id);
+  if (branch.camera_keys.find(source_id) == branch.camera_keys.end()) return;
+  const auto people = pose_people_for_frame(primary, frame);
+  const gint64 now = g_get_monotonic_time();
+  if (!people.empty()) {
+    branch.last_primary_object_seen_us[source_id] = now;
+    branch.primary_empty_reported[source_id] = false;
+  } else {
+    // Same empty-scene rule as a detect primary: logic that mirrors what it
+    // sees must learn the scene is empty, once, after a second of nothing.
+    if (branch.primary_empty_reported[source_id]) return;
+    auto seen = branch.last_primary_object_seen_us.find(source_id);
+    if (seen == branch.last_primary_object_seen_us.end()) {
+      branch.last_primary_object_seen_us[source_id] = now;
+      return;
+    }
+    if (now - seen->second < kPrimaryEmptyAfterUs) return;
+    branch.primary_empty_reported[source_id] = true;
+  }
+  if (!people.empty() && now - branch.last_primary_metadata_emit_us[source_id] < 200000) return;
+  branch.last_primary_metadata_emit_us[source_id] = now;
+  emit_pose_metadata(primary, frame, people);
 }
 
 GstPadProbeReturn secondary_output_probe(GstPad*, GstPadProbeInfo* info, gpointer user_data) {

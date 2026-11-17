@@ -1,0 +1,15 @@
+# Compatibility listener while the final client hosts entry is pending.
+# Canonical backend HTTPS now terminates on gateway .9; see ../BACKEND_GATEWAY_CUTOVER.md.
+services:
+  backend-domain-tls:
+    image: registry.digitaltransformation-fa.srt/nginx@sha256:7e89aa6cabfc80f566b1b77b981f4bb98413bd2d513ca9a30f63fe58b4af6903
+    container_name: backend-domain-tls
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    extra_hosts:
+      - "backend-host:host-gateway"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./certs:/etc/nginx/certs:ro

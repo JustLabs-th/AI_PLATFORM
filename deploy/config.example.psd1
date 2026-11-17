@@ -1,5 +1,5 @@
 @{
-    Registry  = "registry.dxfa.srt"
+    Registry  = "registry.digitaltransformation-fa.srt"
     Namespace = "sumitomorubber_thailand"
 
     # Host running ai-service.
@@ -7,15 +7,15 @@
         Host      = "192.168.100.5"
         User      = "jmadmin"
         RemoteDir = "/home/jmadmin"
-        ApiBaseUrl = "https://ai.dxfa.srt/api/ai"
-        HealthUrl = "https://ai.dxfa.srt/api/ai/health"
+        ApiBaseUrl = "https://tianyan.ai/api/ai"
+        HealthUrl = "https://tianyan.ai/api/ai/health"
     }
 
     Frontend = @{
         Host       = "192.168.100.6"
         User       = "jmadmin"
         RemoteDir  = "/home/jmadmin/ai-frontend-v2-cd"
-        FrontendUrl = "https://ai.dxfa.srt/"
+        FrontendUrl = "https://tianyan.ai/"
     }
 
     # GPU worker hosts. Worker-2 (192.168.100.26) is reserved for LLM workloads

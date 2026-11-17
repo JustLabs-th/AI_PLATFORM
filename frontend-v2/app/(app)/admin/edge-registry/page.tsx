@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { Cpu } from "lucide-react";
 import { AdminGuard } from "@/components/auth/AdminGuard";
 import { EdgeCard } from "@/components/admin/edge-registry/EdgeCard";
+import { EdgeUpdatePanel } from "@/components/admin/edge-registry/EdgeUpdatePanel";
 import { RegisterEdgeDialog } from "@/components/admin/edge-registry/RegisterEdgeDialog";
 import { TokenDialog } from "@/components/admin/edge-registry/TokenDialog";
 import { useEdgeRegistry } from "@/hooks/useEdgeRegistry";
@@ -99,6 +100,7 @@ export default function EdgeRegistryPage() {
           </div>
         )}
 
+        <EdgeUpdatePanel edges={edges} />
         <TokenDialog token={token} onClose={() => setToken("")} />
         {confirmDialog}
       </main>

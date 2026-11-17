@@ -5,7 +5,7 @@ gitea_container="${GITEA_CONTAINER:-gitea}"
 admin_user="${GITEA_ADMIN_USER:-015298}"
 owner="${GITEA_REPO_OWNER:-Sumitomorubber_Thailand}"
 repo="${GITEA_REPO_NAME:-AI_PLATFORM}"
-api="${GITEA_API_URL:-https://git.dxfa.srt/api/v1}"
+api="${GITEA_API_URL:-https://git.digitaltransformation-fa.srt/api/v1}"
 bundle="${1:-/tmp/AI_PLATFORM.bundle}"
 token_name="codex-monorepo-import-$(date +%s)"
 work_dir="$(mktemp -d)"
@@ -37,7 +37,7 @@ esac
 EOF
 chmod 0700 "${askpass}"
 
-git -C "${work_dir}/repo.git" remote set-url origin "https://git.dxfa.srt/${owner}/${repo}.git"
+git -C "${work_dir}/repo.git" remote set-url origin "https://git.digitaltransformation-fa.srt/${owner}/${repo}.git"
 GIT_ASKPASS="${askpass}" GIT_TERMINAL_PROMPT=0 GITEA_IMPORT_TOKEN="${token}" \
   git -C "${work_dir}/repo.git" push origin 'refs/heads/*:refs/heads/*'
 

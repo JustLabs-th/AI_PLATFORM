@@ -1,0 +1,6 @@
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:home.digitalx.srt,DNS:coolify.digitalx.srt,DNS:ragflow.digitalx.srt,DNS:bifrost.digitalx.srt,DNS:key-portal.digitalx.srt
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid,issuer

@@ -70,7 +70,8 @@ func (uc *UseCase) Heartbeat(ctx context.Context, tokenHash, ip string, payload 
 		"hostname": payload.Hostname, "capabilities": payload.Capabilities,
 		"resources": payload.Resources, "runtime": payload.Runtime,
 		"tool_health": payload.ToolHealth, "storage": payload.Storage,
-		"cameras": payload.Cameras,
+		"cameras": payload.Cameras, "hardware": payload.Hardware.Sanitized(),
+		"update_status": payload.Update.Sanitized(),
 	})
 	if err != nil {
 		return nil, err

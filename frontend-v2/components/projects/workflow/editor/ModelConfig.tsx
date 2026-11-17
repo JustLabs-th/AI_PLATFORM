@@ -36,7 +36,14 @@ export function ModelConfig({ projectKey, nodeKey, nodes, config, onChange }: Mo
     : [];
   const primaryModels = nodes.filter((n) => {
     const key = String(n.data?.nodeKey || n.data?.tool_key || n.id || "");
-    return n.data.toolType === "model" && key !== nodeKey && String((n.data.config as Record<string, unknown> | undefined)?.stage || "primary") === "primary";
+    const nodeConfig = n.data.config as Record<string, unknown> | undefined;
+    // Only a detect primary publishes classes a secondary model can be triggered by.
+    return (
+      n.data.toolType === "model" &&
+      key !== nodeKey &&
+      String(nodeConfig?.stage || "primary") === "primary" &&
+      String(nodeConfig?.task || "detect") === "detect"
+    );
   });
 
   const patch = (next: Record<string, unknown>) => onChange({ ...config, ...next });
@@ -47,8 +54,8 @@ export function ModelConfig({ projectKey, nodeKey, nodes, config, onChange }: Mo
       <div role="alert" className="alert alert-info text-xs">
         <Info size={14} />
         <span>
-          Primary detection runs continuously. Secondary pose reuses the same decoded frame and
-          runs only during its trigger window.
+          The primary model (detection or pose) runs continuously. A secondary model reuses the
+          same decoded frame and runs only during its trigger window.
         </span>
       </div>
 
@@ -61,8 +68,9 @@ export function ModelConfig({ projectKey, nodeKey, nodes, config, onChange }: Mo
               e.target.value === "primary"
                 ? {
                     stage: "primary",
-                    task: "detect",
-                    track: Boolean(config.track),
+                    // A primary model may be any supported task; tracking only applies to detect.
+                    task,
+                    track: task === "detect" && Boolean(config.track),
                     trigger_model: undefined,
                     trigger_classes: undefined,
                     operate_on: undefined,
@@ -97,7 +105,6 @@ export function ModelConfig({ projectKey, nodeKey, nodes, config, onChange }: Mo
         <legend className="fieldset-legend">Model Task</legend>
         <select
           value={task}
-          disabled={stage === "primary"}
           onChange={(e) => {
             const nextTask = e.target.value;
             patch({
@@ -105,7 +112,7 @@ export function ModelConfig({ projectKey, nodeKey, nodes, config, onChange }: Mo
               model_key: "",
               track: false,
               class_names: undefined,
-              operate_on: nextTask === "pose" ? "full_frame" : config.operate_on,
+              operate_on: stage === "primary" ? undefined : nextTask === "pose" ? "full_frame" : config.operate_on,
             });
           }}
           className="select w-full"
@@ -114,7 +121,9 @@ export function ModelConfig({ projectKey, nodeKey, nodes, config, onChange }: Mo
           <option value="pose">Pose Estimation</option>
         </select>
         <p className="label">
-          {stage === "primary" ? "The primary model must be object detection." : "The selected artifact must have the same task."}
+          {stage === "primary"
+            ? "The primary model runs on every frame. The selected artifact must have the same task."
+            : "The selected artifact must have the same task."}
         </p>
       </fieldset>
 

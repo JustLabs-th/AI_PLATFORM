@@ -60,6 +60,30 @@ func TestNormalizeVisionWorkflowRuntimePreservesTrackingPolicy(t *testing.T) {
 	}
 }
 
+func TestNormalizeVisionWorkflowRuntimeKeepsPrimaryPoseTask(t *testing.T) {
+	definition := []byte(`{
+		"runtime":{"backend":"deepstream"},
+		"nodes":[
+			{"id":"camera1","type":"tool","data":{"toolType":"camera"}},
+			{"id":"pose","type":"tool","data":{"toolType":"model","config":{"stage":"primary","task":"pose"}}},
+			{"id":"legacy","type":"tool","data":{"toolType":"model","config":{"stage":"primary"}}}
+		]
+	}`)
+	var raw map[string]any
+	if err := json.Unmarshal(normalizeVisionWorkflowRuntime(definition), &raw); err != nil {
+		t.Fatal(err)
+	}
+	nodes := raw["nodes"].([]any)
+	pose := nodes[1].(map[string]any)["data"].(map[string]any)["config"].(map[string]any)
+	legacy := nodes[2].(map[string]any)["data"].(map[string]any)["config"].(map[string]any)
+	if pose["task"] != "pose" {
+		t.Fatalf("a primary pose task must survive normalization, got %#v", pose)
+	}
+	if legacy["task"] != "detect" {
+		t.Fatalf("a primary model with no task must still default to detect, got %#v", legacy)
+	}
+}
+
 func TestNormalizeVisionWorkflowRuntimePreservesNonVisionPythonWorkflow(t *testing.T) {
 	definition := []byte(`{
 		"runtime":{"backend":"python"},

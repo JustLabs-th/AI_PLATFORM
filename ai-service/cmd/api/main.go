@@ -8,6 +8,7 @@ import (
 	authuc "ai-service/internal/usecase/auth"
 	captureuc "ai-service/internal/usecase/capture"
 	edgeuc "ai-service/internal/usecase/edge"
+	updateuc "ai-service/internal/usecase/edgeupdate"
 	eventuc "ai-service/internal/usecase/event"
 	livepreviewuc "ai-service/internal/usecase/livepreview"
 	mediauc "ai-service/internal/usecase/media"
@@ -82,6 +83,11 @@ func main() {
 	authUC := authuc.New(authRepo, deptRepo, jwtManager)
 	projectUC := projectuc.New(projectRepo)
 	edgeUC := edgeuc.New(edgeRepo)
+	edgeUpdateUC, err := updateuc.New(repository.NewPostgresEdgeUpdateRepo(db), edgeRepo, s3,
+		getEnv("S3_BUCKET_NAME", "media-bucket"), os.Getenv("EDGE_UPDATE_PUBLIC_KEY"))
+	if err != nil {
+		log.Fatal("invalid Edge update public key configuration")
+	}
 	mediaUC := mediauc.New(mediaRepo, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
 	modelUC := modeluc.New(modelRepo)
 	workflowUC := workflowuc.New(workflowRepo)
@@ -198,7 +204,8 @@ func main() {
 	httphandler.NewModelHandler(api, modelUC, projectUC, mediaUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
 	workerH := httphandler.NewWorkerHandler(api, router, modelUC, mediaUC, projectUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"), jobHub, jwtManager, originPolicy.AllowsRequest)
 	workerH.RegisterImportRoute(router)
-	httphandler.NewEdgeHandler(router, edgeUC, modelUC, mediaUC, projectUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
+	httphandler.NewEdgeHandler(router, edgeUC, modelUC, mediaUC, projectUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"), edgeUpdateUC)
+	httphandler.NewEdgeUpdateHandler(api, router, edgeUpdateUC)
 	httphandler.NewWorkflowHandler(api, router, workflowUC, projectUC, edgeUC, pkgUC, modelUC, quicksetupUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"), deployStatusHub, originPolicy.AllowsRequest)
 	httphandler.NewEventHandler(api, router, eventUC, projectUC, edgeUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
 	httphandler.NewProjectDashboardHandler(api, dashboardRepo, eventRepo, projectUC)

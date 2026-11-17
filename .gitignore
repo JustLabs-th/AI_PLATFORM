@@ -11,6 +11,8 @@ edge-agent/edge-agent-*
 edge-agent/sdk/
 ai-service/bin/
 deploy/edge-agent-*
+!deploy/edge-agent-update-guard.sh
+!deploy/edge-agent-production.service
 deploy/diagnose-*
 deploy/install-edge*.sh
 deploy/install-engine-builder*.sh
@@ -71,3 +73,5 @@ SESSION_CHECKPOINT_*.md
 *_CHECKPOINT_*.md
 CHECKPOINT_*.md
 artifacts/
+secrets/edge-agent-signing.pem
+secrets/edge-agent-signing.pub

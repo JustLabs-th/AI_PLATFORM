@@ -1,28 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { aiFetch } from "@/lib/aiAuth";
-import { indexDeviceInfo, type WorkerDeviceInfo } from "@/lib/workerGpu";
+import type { WorkerDeviceInfo } from "@/lib/workerGpu";
+import { isWorkerConnected, listWorkerDevices, listWorkers, type Worker } from "@/lib/workersApi";
 
-export interface Worker {
-  id: string;
-  worker_key: string;
-  worker_type: string;
-  status: "idle" | "busy" | "offline" | string;
-  last_heartbeat?: string;
-  created_at: string;
-}
+export { isWorkerConnected, type Worker };
 
-const ONLINE_WINDOW_MS = 90_000;
 const REFRESH_INTERVAL_MS = 10_000;
 const CLOCK_TICK_MS = 1_000;
-
-export function isWorkerConnected(worker: Worker, referenceNow: number): boolean {
-  if (!worker.last_heartbeat) return false;
-  const heartbeat = Date.parse(worker.last_heartbeat);
-  const age = referenceNow - heartbeat;
-  return Number.isFinite(heartbeat) && age >= 0 && age <= ONLINE_WINDOW_MS;
-}
 
 export function heartbeatText(value?: string): string {
   if (!value) return "Never";
@@ -50,20 +35,10 @@ export function useWorkerMonitor() {
   const load = useCallback(async (background = false) => {
     if (background) setRefreshing(true);
     try {
-      // A unique URL prevents browser/proxy caches from preserving an old
-      // heartbeat while this screen is polling the workers API.
-      const [response, deviceResponse] = await Promise.all([
-        aiFetch(`/workers?_=${Date.now()}`),
-        // GPU readings are optional: the worker list must still load without them.
-        aiFetch(`/system/device-info?_=${Date.now()}`).catch(() => null),
-      ]);
-      if (!response.ok) throw new Error(`Worker API returned ${response.status}`);
-      const body = await response.json();
-      setWorkers(Array.isArray(body?.data) ? body.data : []);
-      if (deviceResponse?.ok) {
-        const deviceBody = await deviceResponse.json().catch(() => null);
-        setDevices(indexDeviceInfo(deviceBody?.data));
-      }
+      // GPU readings are optional: the worker list must still load without them.
+      const [list, deviceMap] = await Promise.all([listWorkers(), listWorkerDevices().catch(() => null)]);
+      setWorkers(list);
+      if (deviceMap) setDevices(deviceMap);
       setError("");
       setNow(Date.now());
     } catch (cause) {

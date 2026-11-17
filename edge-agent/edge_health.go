@@ -238,7 +238,8 @@ func collectStorageHealth(cfg *Config) StorageHealth {
 func productionHeartbeat(cfg *Config, cameras []CameraStatus) HeartbeatRequest {
 	host, _ := os.Hostname()
 	request := HeartbeatRequest{EdgeKey: cfg.EdgeKey, AppVersion: version, Platform: runtime.GOOS + "/" + runtime.GOARCH,
-		Hostname: host, DeviceType: cfg.DeviceType, Cameras: cameras, Capabilities: RuntimeCapabilities()}
+		Hostname: host, DeviceType: cfg.DeviceType, Cameras: cameras, Capabilities: RuntimeCapabilities(),
+		Hardware: CachedHardwareInfo(), Update: currentBundleReport(cfg)}
 	if health := cachedHeartbeatHealth.Load(); health != nil {
 		request.Resources = health.Resources
 		request.Runtime = health.Runtime

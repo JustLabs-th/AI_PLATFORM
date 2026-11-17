@@ -55,6 +55,10 @@ func beat(client *Client, currentVersion *int) {
 
 	gState.SetOK(*currentVersion, cameras)
 
+	if resp.AgentUpdate != nil {
+		maybeApplyAgentUpdate(*resp.AgentUpdate)
+	}
+
 	if resp.Model != nil && resp.Model.VersionNum > *currentVersion {
 		log.Printf("[heartbeat] new model v%d available (local: v%d)", resp.Model.VersionNum, *currentVersion)
 		if err := SyncModel(cfg, resp.Model); err != nil {

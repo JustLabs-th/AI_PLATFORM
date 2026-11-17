@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -72,17 +73,53 @@ const (
 
 // HeartbeatPayload — body ที่ edge ส่งมาทุก 30 วินาที
 type HeartbeatPayload struct {
-	EdgeKey      string          `json:"edge_key"`
-	AppVersion   string          `json:"app_version"`
-	Platform     string          `json:"platform"`
-	Hostname     string          `json:"hostname"`
-	DeviceType   string          `json:"device_type"`
-	Cameras      []CameraStatus  `json:"cameras"`
-	Capabilities json.RawMessage `json:"capabilities"`
-	Resources    json.RawMessage `json:"resources"`
-	Runtime      json.RawMessage `json:"runtime"`
-	ToolHealth   json.RawMessage `json:"tool_health"`
-	Storage      json.RawMessage `json:"storage"`
+	EdgeKey      string            `json:"edge_key"`
+	AppVersion   string            `json:"app_version"`
+	Platform     string            `json:"platform"`
+	Hostname     string            `json:"hostname"`
+	DeviceType   string            `json:"device_type"`
+	Cameras      []CameraStatus    `json:"cameras"`
+	Capabilities json.RawMessage   `json:"capabilities"`
+	Resources    json.RawMessage   `json:"resources"`
+	Runtime      json.RawMessage   `json:"runtime"`
+	ToolHealth   json.RawMessage   `json:"tool_health"`
+	Storage      json.RawMessage   `json:"storage"`
+	Hardware     *EdgeHardware     `json:"hardware,omitempty"`
+	Update       *EdgeUpdateReport `json:"update_status,omitempty"`
+}
+
+// EdgeHardware is the static identity the Edge reports: what the device is, not
+// how it is doing. It is stored inside the heartbeat meta document.
+type EdgeHardware struct {
+	Model  string `json:"model,omitempty"`
+	Module string `json:"module,omitempty"`
+	MAC    string `json:"mac,omitempty"`
+	RAM    string `json:"ram,omitempty"`
+	GPU    string `json:"gpu,omitempty"`
+}
+
+// maxHardwareField bounds every reported hardware string; the body is untrusted
+// and is persisted on each heartbeat.
+const maxHardwareField = 128
+
+// Sanitized returns a copy with each field trimmed and cut to maxHardwareField
+// runes, or nil when nothing is left.
+func (h *EdgeHardware) Sanitized() *EdgeHardware {
+	if h == nil {
+		return nil
+	}
+	clean := func(s string) string {
+		r := []rune(strings.TrimSpace(s))
+		if len(r) > maxHardwareField {
+			r = r[:maxHardwareField]
+		}
+		return string(r)
+	}
+	out := &EdgeHardware{Model: clean(h.Model), Module: clean(h.Module), MAC: clean(h.MAC), RAM: clean(h.RAM), GPU: clean(h.GPU)}
+	if *out == (EdgeHardware{}) {
+		return nil
+	}
+	return out
 }
 
 type CameraStatus struct {

@@ -195,7 +195,9 @@ func compileDeepStreamManifest(definitionJSON []byte, deployment DeploymentDTO, 
 		if stage == "primary" {
 			primaryCount++
 			primaryMinTrackFrames = maxInt(3, intValue(modelCfg["min_track_frames"], 3))
-			primaryTracking = boolValue(modelCfg["track"])
+			// The native runtime attaches no objects to pose frames, so a pose primary
+			// has nothing for the tracker to follow.
+			primaryTracking = boolValue(modelCfg["track"]) && task == "detect"
 		}
 		classNames := stringSliceValue(modelCfg["class_names"])
 		if task == "detect" && len(classNames) == 0 {
