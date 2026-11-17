@@ -6480,3 +6480,54 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
 - Limits: the transcode is shared per camera, so a still that starts while another viewer already
   holds the 720p transcode gets 720p, and a viewer joining during a still briefly gets full size.
   Nothing deployed: needs ai-service 0.1.23 + frontend 0.1.30 + Edge 1.9.44.
+
+### 2026-11-17 (Pose people inside camera zones: per-person `zones`) - In Progress
+
+- Use case: a primary pose model finds several people and records those standing inside zones.
+  A pose primary attaches no objects, so the native zone events (which key on tracked objects)
+  never fire for it; membership has to come with the pose result itself.
+- Native runtime: every person in `event.models.<pose>.people[]` now carries `zones`, a list of
+  `{id, name}` for each camera zone the person stands in. The anchor is the bottom-centre of the
+  box mapped back from the 640x640 letterbox to the mux frame (the zone-event anchor). Existing
+  bbox/keypoint values are unchanged (still letterbox space, as before).
+- ai-service: `zones` is a known person field for the Quick Setup contract, the prompt explains it
+  (never test coordinates against zone shapes in Python), and synthetic people carry it.
+- Candidate versions: platform 0.1.67, Edge 1.9.45, AI Service 0.1.24.
+- Edge 1.9.44 (still-mode capture) was installed on 192.168.81.230 by the user at 13:20; 1.9.45 is
+  built and staged next. The first 1.9.44 install attempt rolled back automatically because the
+  bundle lacked `webrtc_test_viewer.py` (bundle error, fixed; both binaries were restored).
+- Verified: ai-service build/vet/tests incl. new contract test (made to fail on purpose once).
+  NOT verified: the zones C++ on a real camera (compiled on the Jetson only).
+- Limits: membership is per frame with no dwell or debounce; the project needs a pose model
+  version imported (the editor warns "no trained model versions"); the camera node still needs
+  at least one zone.
+
+### 2026-11-17 (Pretrained YOLO26 pose models seeded into every project) - In Progress
+
+- Request: official Ultralytics models usable without training. Scope chosen by the user: pose only
+  (the Edge runtime has no parser for seg/classify/OBB/semantic/depth yet), delivered by seeding
+  every project automatically.
+- Downloaded (2026-11-17, https://github.com/ultralytics/assets/releases/download/v8.4.0/):
+  `yolo26n-pose.pt` (7,878,574 B) and `yolo26s-pose.pt` (24,151,790 B), kept under
+  `artifacts/pretrained/pose-yolo26/` (git-ignored). Zip magic checked; not yet loaded by
+  Ultralytics. Licence: AGPL-3.0 (Ultralytics).
+- ai-service 0.1.25: `CatalogSeeder` (`usecase/model/catalog.go`) uploads each checkpoint once to
+  `models/pretrained/catalog/<file>` and adds a pretrained model version (`task_type=pose`,
+  `keypoint_count=17`, `class_names=["person"]`) to every project that lacks it, at startup and
+  after each project creation. Idempotent by version name; a missing weights file is skipped.
+  The existing `pretrained_models` library/`use-pretrained-model` route was not usable for this: it
+  forces `task_type=detect` and stores no metadata.
+- Weights are read from `PRETRAINED_DIR` (default `/app/pretrained`), mounted read-only from
+  `./pretrained` by `docker-compose.prod.yml`; the host directory is not created by the service.
+- Verified: ai-service build/vet and full test suite (new tests: idempotent seeding, shared
+  upload across projects, missing file; the idempotency check made to fail on purpose once),
+  compose security test.
+- NOT done: deployment (needs `~/pretrained/*.pt` on the backend host first), and a real Edge
+  engine build of these two checkpoints. A checkpoint has not been opened with Ultralytics.
+- Deployed 2026-11-17 14:05: ai-service 0.1.25 on 192.168.100.5 with `~/pretrained/yolo26{n,s}-pose.pt`
+  (SHA-256 matches the downloads), shipped with `docker save | ssh docker load` (registry push has
+  no credentials here). Log: "catalog checked for 3 projects"; ai_db has both pretrained pose
+  versions in each of the 3 live projects (curing-detection, mixing-chemical-out, size-mark-
+  detection); the 11 soft-deleted projects were correctly skipped. Backups on the host:
+  `docker-compose.prod.yml.bak-0.1.22`, `.env.bak-0.1.22`. Frontend 0.1.30 and Edge 1.9.45 are not
+  deployed. Still open: a real TensorRT engine build of these checkpoints on an Edge.

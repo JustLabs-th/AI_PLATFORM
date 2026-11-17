@@ -17,10 +17,17 @@ var (
 
 type UseCase struct {
 	repo repository.ProjectRepository
+	// onCreate runs after a project is created (best effort, never fails Create).
+	onCreate func(ctx context.Context, projectID string)
 }
 
 func New(repo repository.ProjectRepository) *UseCase {
 	return &UseCase{repo: repo}
+}
+
+// SetOnCreate registers a hook that runs after every successful Create.
+func (uc *UseCase) SetOnCreate(hook func(ctx context.Context, projectID string)) {
+	uc.onCreate = hook
 }
 
 // Caller carries the identity context for access-control checks.
@@ -61,6 +68,9 @@ func (uc *UseCase) Create(ctx context.Context, key, name, description, taskType 
 		UserID:    caller.UserID,
 		Role:      domain.ProjectRoleOwner,
 	})
+	if uc.onCreate != nil {
+		uc.onCreate(ctx, p.ID)
+	}
 	return p, nil
 }
 

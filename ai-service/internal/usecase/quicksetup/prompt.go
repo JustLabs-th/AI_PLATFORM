@@ -111,7 +111,7 @@ func writeModels(b *strings.Builder, lc LogicContext) {
 		}
 		fmt.Fprintf(b, "### \"%s\" — %s, %s\n", model.NodeKey, label, version)
 		if model.Task == "pose" {
-			fmt.Fprintf(b, "event.models[\"%s\"].people is a list (at most 10) of {confidence, bbox, keypoints}; each keypoint is {index, x, y, confidence}.", model.NodeKey)
+			fmt.Fprintf(b, "event.models[\"%s\"].people is a list (at most 10) of {confidence, bbox, zones, keypoints}; each keypoint is {index, x, y, confidence}. zones is the list of {id, name} of the camera zones the person is standing in (their feet, the bottom-centre of the box, are inside the zone); it is empty when the person is in no zone, so use it to find who is inside a zone and never test coordinates against zone shapes yourself.", model.NodeKey)
 			if model.KeypointCount > 0 {
 				fmt.Fprintf(b, " Each person has %d keypoints.", model.KeypointCount)
 			}

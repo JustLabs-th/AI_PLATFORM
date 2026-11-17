@@ -463,6 +463,13 @@ void emit_pose_metadata(BranchModel& model, const NvDsFrameMeta* frame,
   if (camera == branch.camera_keys.end()) return;
   const float input_width = 640.0F;
   const float input_height = 640.0F;
+  // Where each person stands, for the per-person `zones` list: the raw pose tensor is in
+  // the 640x640 network input, which nvinfer letterboxes the mux frame into, so undo that
+  // before comparing with the camera's frame-normalized zone polygons.
+  const double lb_mux_w = std::max(1, branch.mux_width), lb_mux_h = std::max(1, branch.mux_height);
+  const double lb_scale = std::min(input_width / lb_mux_w, input_height / lb_mux_h);
+  const double lb_pad_x = (input_width - lb_mux_w * lb_scale) / 2, lb_pad_y = (input_height - lb_mux_h * lb_scale) / 2;
+  const auto camera_zones = branch.zones.find(source_id);
 
   std::string snapshot_path;
   auto snapshot_source = branch.snapshot_sources.find(source_id);
@@ -564,6 +571,24 @@ void emit_pose_metadata(BranchModel& model, const NvDsFrameMeta* frame,
     json_builder_add_double_value(b, std::clamp(person.top / input_height, 0.0F, 1.0F));
     json_builder_add_double_value(b, std::clamp(person.width / input_width, 0.0F, 1.0F));
     json_builder_add_double_value(b, std::clamp(person.height / input_height, 0.0F, 1.0F));
+    json_builder_end_array(b);
+    // Zones the person stands in. The anchor is the bottom-centre of the box (where the
+    // feet meet the floor), the same anchor a detect zone event uses.
+    json_builder_set_member_name(b, "zones");
+    json_builder_begin_array(b);
+    if (camera_zones != branch.zones.end()) {
+      const Point anchor{(person.left - lb_pad_x) / (lb_mux_w * lb_scale) + (person.width / (lb_mux_w * lb_scale)) / 2,
+                         (person.top - lb_pad_y) / (lb_mux_h * lb_scale) + person.height / (lb_mux_h * lb_scale)};
+      for (const Zone& zone : camera_zones->second) {
+        if (!point_in_polygon(anchor, zone.polygon)) continue;
+        json_builder_begin_object(b);
+        json_builder_set_member_name(b, "id");
+        json_builder_add_string_value(b, zone.id.c_str());
+        json_builder_set_member_name(b, "name");
+        json_builder_add_string_value(b, zone.name.c_str());
+        json_builder_end_object(b);
+      }
+    }
     json_builder_end_array(b);
     json_builder_set_member_name(b, "keypoints");
     json_builder_begin_array(b);

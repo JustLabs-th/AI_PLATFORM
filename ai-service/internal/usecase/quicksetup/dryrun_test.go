@@ -81,9 +81,32 @@ func TestPrimaryPoseSyntheticEventsCarryPeople(t *testing.T) {
 			t.Fatal("a pose result must not carry detect objects")
 		}
 		people := entry["people"].([]any)
+		if _, has := people[0].(map[string]any)["zones"]; !has {
+			t.Fatalf("every person must carry the zones list, got %v", people[0])
+		}
 		if len(people) == 0 || len(people[0].(map[string]any)["keypoints"].([]any)) != 17 {
 			t.Fatalf("expected people with 17 keypoints, got %v", people)
 		}
+	}
+}
+
+func TestContractKnowsPersonZonesOnAPrimaryPoseModel(t *testing.T) {
+	resolver := fakeResolver{versions: map[string]domain.ModelVersion{
+		"pose": modelVersion(t, "person-pose", 1, "pose", map[string]any{"keypoint_count": 17}),
+	}}
+	lc := buildContext(t, primaryPoseDraft, resolver)
+	good := `def main(event):
+    pose = event.get("models").get("pose-1")
+    for person in pose.people:
+        if person.zones:
+            return EventLog(payload={"people": len(pose.people)})
+    return None`
+	if reason := contractValidationError(good, lc); reason != "" {
+		t.Fatalf("person.zones must be a known field, got: %s", reason)
+	}
+	bad := strings.Replace(good, "person.zones", "person.zone", 1)
+	if reason := contractValidationError(bad, lc); !strings.Contains(reason, "pose people have no field") {
+		t.Fatalf("a misspelled field must be rejected, got: %q", reason)
 	}
 }
 

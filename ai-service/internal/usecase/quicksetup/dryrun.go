@@ -325,11 +325,21 @@ func syntheticEvents(lc LogicContext) []dryRunEvent {
 		}
 		people := make([]any, 0, min(count, 10))
 		for p := 0; p < min(count, 10); p++ {
+			// Alternate: in the first zone of the camera, then in none.
+			personZones := []any{}
+			if p%2 == 0 {
+				for _, camera := range lc.Cameras {
+					if len(camera.Zones) > 0 {
+						personZones = append(personZones, map[string]any{"id": camera.Zones[0].ID, "name": camera.Zones[0].Name})
+						break
+					}
+				}
+			}
 			keypoints := make([]any, keypointCount)
 			for k := range keypoints {
 				keypoints[k] = map[string]any{"index": k, "x": 0.4 + 0.01*float64(k), "y": 0.3 + 0.02*float64(k), "confidence": 0.8}
 			}
-			people = append(people, map[string]any{"confidence": 0.9, "bbox": []float64{0.3, 0.2, 0.3, 0.6}, "keypoints": keypoints})
+			people = append(people, map[string]any{"confidence": 0.9, "bbox": []float64{0.3, 0.2, 0.3, 0.6}, "zones": personZones, "keypoints": keypoints})
 		}
 		return map[string]any{"task": "pose", "people": people}
 	}
@@ -388,7 +398,7 @@ func syntheticEvents(lc LogicContext) []dryRunEvent {
 			frame(eventKindPose, map[string]any{
 				primary.NodeKey: map[string]any{"task": "detect", "objects": objects(1, false)},
 				model.NodeKey: map[string]any{"task": "pose", "people": []any{
-					map[string]any{"confidence": 0.9, "bbox": []float64{0.3, 0.2, 0.3, 0.6}, "keypoints": keypoints},
+					map[string]any{"confidence": 0.9, "bbox": []float64{0.3, 0.2, 0.3, 0.6}, "zones": []any{}, "keypoints": keypoints},
 				}},
 			})
 		}

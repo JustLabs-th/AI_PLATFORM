@@ -11,6 +11,9 @@ services:
       S3_SECRET_KEY: "${S3_SECRET_KEY:-${MINIO_SECRET_KEY:?S3_SECRET_KEY is required}}"
       S3_PUBLIC_URL: "${S3_PUBLIC_URL:?Set the trusted external S3 origin}"
       EDGE_UPDATE_PUBLIC_KEY: "${EDGE_UPDATE_PUBLIC_KEY:-}"
+    volumes:
+      # Official pretrained weights (yolo26*-pose.pt), read-only; see PRETRAINED_DIR.
+      - ./pretrained:/app/pretrained:ro
     ports:
       - "8084:8084"
     depends_on:

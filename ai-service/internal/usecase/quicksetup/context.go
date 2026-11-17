@@ -107,7 +107,7 @@ var (
 	zoneEventFields  = []string{"camera_key", "track_id", "class_id", "class_name", "confidence",
 		"zone_id", "zone_name", "inside", "transition", "bbox", "occurred_at"}
 	objectFields   = []string{"track_id", "class_id", "class_name", "confidence", "bbox"}
-	personFields   = []string{"confidence", "bbox", "keypoints"}
+	personFields   = []string{"confidence", "bbox", "zones", "keypoints"}
 	keypointFields = []string{"index", "x", "y", "confidence"}
 	// measurementFields mirror add_measurements_json in the Edge runtime
 	// (deepstream-runtime measure_node.ipp).

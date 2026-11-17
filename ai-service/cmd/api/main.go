@@ -147,6 +147,17 @@ func main() {
 	go livePreviewHub.RunSweeper(context.Background(), 10*time.Second)
 	modelUC.SetJobLease(getEnvDuration("JOB_LEASE_SECONDS", modeluc.DefaultJobLease))
 	go modelUC.RunLeaseSweeper(context.Background(), 30*time.Second)
+	// Official pretrained checkpoints (YOLO26 pose) every project starts with: the
+	// weights are read from PRETRAINED_DIR, uploaded once, and added to each project.
+	catalogSeeder := modelUC.NewCatalogSeeder(s3, getEnv("S3_BUCKET_NAME", "media-bucket"), getEnv("PRETRAINED_DIR", "/app/pretrained"), modeluc.DefaultCatalog)
+	projectUC.SetOnCreate(func(ctx context.Context, projectID string) {
+		go func() {
+			if err := catalogSeeder.SeedProject(context.WithoutCancel(ctx), projectID); err != nil {
+				log.Printf("[pretrained] seeding new project %s failed: %v", projectID, err)
+			}
+		}()
+	})
+	go seedExistingProjects(catalogSeeder, projectUC)
 	livePreviewUC := livepreviewuc.New(livePreviewHub, livepreviewuc.Config{
 		IdleTimeout:    getEnvDuration("LIVE_PREVIEW_IDLE_SECONDS", 120*time.Second),
 		MaxSessionTime: getEnvDuration("LIVE_PREVIEW_MAX_SESSION_SECONDS", 900*time.Second),
