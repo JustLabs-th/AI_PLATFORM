@@ -30,6 +30,10 @@ type LiveSession struct {
 const (
 	LivePreviewModeRaw = "raw"
 	LivePreviewModeAI  = "ai"
+	// LivePreviewModeStill is a raw preview at the camera's own resolution. The zone
+	// editor opens it only long enough to grab one frame; the regular raw preview
+	// is capped at 1280x720 so a long-running viewer stays cheap.
+	LivePreviewModeStill = "still"
 
 	LiveSessionStatusPending = "pending"
 	LiveSessionStatusActive  = "active"

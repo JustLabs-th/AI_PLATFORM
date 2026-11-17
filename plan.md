@@ -6462,3 +6462,21 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
   pose-primary path is still unbuilt/unverified, so a pose-primary Workflow validates now but an
   Edge on the old runtime would emit no Events for it. Rollback: `docker-compose.prod.yml.bak-0.1.21`
   and `.env.bak-0.1.21` on 100.5, `docker-compose.yml.bak-0.1.28` on 100.6 (old images remain).
+
+### 2026-11-17 (Zone editor frame at the camera's own resolution) - In Progress
+
+- Problem: the zone editor's "Capture frame" decoded one frame from the WebRTC preview, which the
+  native runtime caps at 1280x720 / 2 Mbps (x264 software on Orin Nano), so a 2K camera looked soft.
+- Added preview mode `still` (raw preview at source resolution, 8 Mbps) end to end: ai-service
+  accepts `mode=still` (domain/usecase/handler enum), the Agent forwards it, the native
+  `ensure_preview_transcode(full_resolution)` skips the 720p cap, and `useCameraFrame.capture`
+  requests it (JPEG quality 0.92). Live view and every other viewer stay at 720p.
+- Candidate versions: platform 0.1.66, Edge 1.9.44, AI Service 0.1.23, frontend 0.1.30.
+- Verified: ai-service build/vet and livepreview + handler tests (the still rule made to fail on
+  purpose once), Edge build/vet and tests, frontend `tsc --noEmit` and 60 tests.
+- NOT verified: the C++ change is not compiled or run on a Jetson. Needed on device: the grab on
+  cam02-curing-unit3 (H.265, 2K) returns a 2560x1440 frame, x264 at that size keeps up for the
+  ~2 s of a grab, and a normal preview afterwards is still 720p.
+- Limits: the transcode is shared per camera, so a still that starts while another viewer already
+  holds the 720p transcode gets 720p, and a viewer joining during a still briefly gets full size.
+  Nothing deployed: needs ai-service 0.1.23 + frontend 0.1.30 + Edge 1.9.44.

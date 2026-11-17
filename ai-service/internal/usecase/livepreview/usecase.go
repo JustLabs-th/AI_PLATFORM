@@ -223,7 +223,7 @@ func (uc *UseCase) CreateWithOptions(ctx context.Context, camera *domain.Camera,
 	if mode == "" {
 		mode = domain.LivePreviewModeRaw
 	}
-	if mode != domain.LivePreviewModeRaw && mode != domain.LivePreviewModeAI {
+	if mode != domain.LivePreviewModeRaw && mode != domain.LivePreviewModeAI && mode != domain.LivePreviewModeStill {
 		return nil, ErrBadSignal
 	}
 	if mode == domain.LivePreviewModeAI && options.DeploymentID == "" {

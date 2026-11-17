@@ -696,7 +696,7 @@ func (m *IngestManager) StartMVSPreviewMode(ctx context.Context, sessionID strin
 	if mode == "" {
 		mode = "raw"
 	}
-	if mode != "raw" && mode != "ai" {
+	if mode != "raw" && mode != "ai" && mode != "still" {
 		return nil, fmt.Errorf("unsupported preview mode %q", mode)
 	}
 	if mode == "ai" && deploymentID == "" {

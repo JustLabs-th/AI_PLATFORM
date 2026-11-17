@@ -60,7 +60,8 @@ export interface LiveSignalsResult {
 }
 
 export interface LivePreviewOptions {
-  mode?: "raw" | "ai";
+  /** "still" is a raw preview at the camera's own resolution, for grabbing one frame. */
+  mode?: "raw" | "ai" | "still";
   deploymentId?: string;
 }
 

@@ -265,6 +265,9 @@ constexpr int kPreviewMaxHeight = 720;
 // camera's own GOP happens to be.
 constexpr guint kPreviewIdrInterval = 30;
 constexpr guint kPreviewBitrate = 2000000;  // 2 Mbps, ample for 720p preview
+// A "still" session (zone editor frame grab) keeps the camera's own resolution for
+// the couple of seconds it lives, so it gets the bitrate to match.
+constexpr guint kPreviewStillBitrate = 8000000;
 
 GstPadProbeReturn preview_input_probe(GstPad*, GstPadProbeInfo* info, gpointer user_data) {
   auto* source = static_cast<CameraSource*>(user_data);
@@ -293,7 +296,10 @@ GstPadProbeReturn preview_output_probe(GstPad*, GstPadProbeInfo* info, gpointer 
 // camera keyframe when a viewer joins an already-running decoder.
 // Requires decode, which it does not build itself: callers hold the decision
 // about whether this camera is allowed to occupy a decoder session.
-bool ensure_preview_transcode(Manager& manager, CameraSource& source) {
+// full_resolution (a "still" session) skips the 1280x720 cap. The transcode is shared by
+// every viewer of the camera, so it only takes effect when the transcode is created for
+// that session; a viewer that joins an existing 720p transcode keeps getting 720p.
+bool ensure_preview_transcode(Manager& manager, CameraSource& source, bool full_resolution = false) {
   if (source.preview_tee) return true;
   if (!source.nvmm_tee) return false;
 
@@ -332,10 +338,14 @@ bool ensure_preview_transcode(Manager& manager, CameraSource& source) {
   // the browser-safe I420 format consumed by x264enc. Asking nvvideoconvert to
   // do the download, colour conversion, and scaling in one step produced a
   // valid WebRTC connection but no decodable media.
-  GstCaps* scaled = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING,
-                                        hardware_encoder ? "NV12" : "I420",
-                                        "width", G_TYPE_INT, kPreviewMaxWidth,
-                                        "height", G_TYPE_INT, kPreviewMaxHeight, nullptr);
+  GstCaps* scaled = full_resolution
+      ? gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING,
+                            hardware_encoder ? "NV12" : "I420", nullptr)
+      : gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING,
+                            hardware_encoder ? "NV12" : "I420",
+                            "width", G_TYPE_INT, kPreviewMaxWidth,
+                            "height", G_TYPE_INT, kPreviewMaxHeight, nullptr);
+  const guint preview_bitrate = full_resolution ? kPreviewStillBitrate : kPreviewBitrate;
   if (hardware_encoder)
     gst_caps_set_features(scaled, 0, gst_caps_features_new("memory:NVMM", nullptr));
   g_object_set(caps, "caps", scaled, nullptr);
@@ -346,7 +356,7 @@ bool ensure_preview_transcode(Manager& manager, CameraSource& source) {
   // parameter sets and shows nothing at all.
   if (hardware_encoder) {
     g_object_set(encoder,
-                 "bitrate", kPreviewBitrate,
+                 "bitrate", preview_bitrate,
                  "insert-sps-pps", TRUE,
                  "idrinterval", kPreviewIdrInterval,
                  "iframeinterval", kPreviewIdrInterval,
@@ -355,7 +365,7 @@ bool ensure_preview_transcode(Manager& manager, CameraSource& source) {
   } else {
     g_object_set(encoder, "tune", 0x00000004, "speed-preset", 1,
                  "key-int-max", static_cast<guint>(kPreviewIdrInterval),
-                 "bitrate", static_cast<guint>(kPreviewBitrate / 1000), "bframes", 0, nullptr);
+                 "bitrate", static_cast<guint>(preview_bitrate / 1000), "bframes", 0, nullptr);
   }
   g_object_set(parse, "config-interval", -1, nullptr);
   g_object_set(tee, "allow-not-linked", TRUE, nullptr);
@@ -418,7 +428,8 @@ bool ensure_preview_transcode(Manager& manager, CameraSource& source) {
   gst_object_unref(encoder_src);
   log_line(source.spec.camera_key,
            std::string("preview transcode ready (") +
-               (hardware_encoder ? "NVENC" : "x264 fallback") + ")");
+               (hardware_encoder ? "NVENC" : "x264 fallback") + ")" +
+               (full_resolution ? " at source resolution" : ""));
   return true;
 }
 
@@ -474,14 +485,15 @@ bool build_preview_session(Manager& manager, CameraSource& source, PreviewSessio
   // feed can start a bounded-GOP encoder immediately, shared by all viewers.
   // Preview-only H.264 retains passthrough and does not allocate a decoder.
   GstElement* feed_tee = nullptr;
+  const bool full_resolution = session.mode == "still";
   if (source.spec.source_kind == "mvs") {
-    if (!ensure_preview_transcode(manager, source)) {
+    if (!ensure_preview_transcode(manager, source, full_resolution)) {
       emit_preview_state(session.session_id, "failed", "could not start MVS preview transcode");
       return false;
     }
     feed_tee = source.preview_tee;
   } else if (source.codec == "h264" && source.nvmm_tee) {
-    if (!ensure_preview_transcode(manager, source)) {
+    if (!ensure_preview_transcode(manager, source, full_resolution)) {
       emit_preview_state(session.session_id, "failed",
                          "could not start shared H.264 preview transcode");
       return false;
@@ -490,7 +502,7 @@ bool build_preview_session(Manager& manager, CameraSource& source, PreviewSessio
   } else if (source.codec == "h264") {
     feed_tee = source.tee;
   } else if (source.codec == "h265") {
-    if (!ensure_decode(manager, source) || !ensure_preview_transcode(manager, source)) {
+    if (!ensure_decode(manager, source) || !ensure_preview_transcode(manager, source, full_resolution)) {
       emit_preview_state(session.session_id, "failed",
                          "could not start H.265 preview transcode");
       return false;

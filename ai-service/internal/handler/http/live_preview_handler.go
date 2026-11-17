@@ -26,7 +26,7 @@ import (
 type CreateLiveSessionInput struct {
 	ProjectKey   string `path:"project_key"`
 	CameraID     string `path:"camera_id"`
-	Mode         string `query:"mode" default:"raw" enum:"raw,ai"`
+	Mode         string `query:"mode" default:"raw" enum:"raw,ai,still"`
 	DeploymentID string `query:"deployment_id"`
 }
 

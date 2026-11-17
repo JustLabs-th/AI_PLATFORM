@@ -153,7 +153,7 @@ void handle_start_preview(Manager& manager, JsonObject* obj) {
     emit_preview_state(session_id, "failed", "camera is not configured on this Edge");
     return;
   }
-  if (preview_mode != "raw" && preview_mode != "ai") {
+  if (preview_mode != "raw" && preview_mode != "ai" && preview_mode != "still") {
     emit_preview_state(session_id, "failed", "unsupported preview mode");
     return;
   }

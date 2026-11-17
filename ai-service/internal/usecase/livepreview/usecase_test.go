@@ -166,6 +166,21 @@ func TestCreate_RejectsDisabledCamera(t *testing.T) {
 	}
 }
 
+func TestCreateStillModeIsAcceptedAndUnknownModesAreNot(t *testing.T) {
+	uc := newTestUseCase(newFakeHub(), time.Now())
+	session, err := uc.CreateWithOptions(context.Background(), testCamera, "project-1", "user-1", CreateOptions{Mode: domain.LivePreviewModeStill})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.Mode != domain.LivePreviewModeStill {
+		t.Fatalf("still mode was not preserved: %+v", session)
+	}
+	// The allow-list must still reject anything else.
+	if _, err := uc.CreateWithOptions(context.Background(), testCamera, "project-1", "user-1", CreateOptions{Mode: "hd"}); !errors.Is(err, ErrBadSignal) {
+		t.Fatalf("expected an unknown mode to be rejected, got %v", err)
+	}
+}
+
 func TestCreateAIRequiresDeploymentAndPreservesSelection(t *testing.T) {
 	uc := newTestUseCase(newFakeHub(), time.Now())
 	if _, err := uc.CreateWithOptions(context.Background(), testCamera, "project-1", "user-1", CreateOptions{Mode: domain.LivePreviewModeAI}); !errors.Is(err, ErrBadSignal) {

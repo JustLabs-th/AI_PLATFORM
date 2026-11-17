@@ -31,7 +31,7 @@ async function grabFrame(stream: MediaStream): Promise<string> {
   canvas.getContext("2d")?.drawImage(video, 0, 0);
   video.pause();
   video.srcObject = null;
-  return canvas.toDataURL("image/jpeg", 0.85);
+  return canvas.toDataURL("image/jpeg", 0.92);
 }
 
 /**
@@ -57,7 +57,8 @@ export function useCameraFrame(projectKey: string, cameraId: string) {
     if (!cameraRef.current || modeRef.current !== "idle") return;
     setError("");
     setModeBoth("grabbing");
-    void startLive(cameraRef.current);
+    // A still keeps the camera's own resolution; the regular preview is capped at 720p.
+    void startLive(cameraRef.current, { mode: "still" });
   }, [setModeBoth, startLive]);
 
   const startLiveView = useCallback(() => {
