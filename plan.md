@@ -6531,3 +6531,46 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
   detection); the 11 soft-deleted projects were correctly skipped. Backups on the host:
   `docker-compose.prod.yml.bak-0.1.22`, `.env.bak-0.1.22`. Frontend 0.1.30 and Edge 1.9.45 are not
   deployed. Still open: a real TensorRT engine build of these checkpoints on an Edge.
+- Deployed 2026-11-17: frontend-v2 0.1.30 on 192.168.100.6 (zone editor frame via preview mode
+  `still`); healthy, gateway 200; rollback `docker-compose.yml.bak-0.1.29` (0.1.29 image remains).
+  At 2K the frame needs an Edge on 1.9.44+ (81.230 has it); the zones field needs 1.9.45.
+
+### 2026-11-18 (Edge 192.168.81.230 reinstalled on Jetson Orin NX 16GB; 1.9.45 installed) - Completed
+
+- The device was swapped for an ASUS PE1100N / Jetson Orin NX 16GB (15.6 GB RAM, 8 cores, L4T
+  36.4.4) and reinstalled at 1.9.42 (hostname jetson-desktop; the 8 cameras are still configured).
+  That is why the zone editor failed with "unsupported preview mode": the old native runtime does
+  not know preview mode `still`. SSH key login was gone; password login was used (key not re-added).
+- Built the native runtime on the device (cmake, 0 errors; same SHA-256 as the Nano build) and
+  installed Edge 1.9.45 with the staged `install.sh`: preview check PASS (10 frames, first frame
+  7.7 s on cam01-curing-unit3). The backup of the 1.9.42 binaries is under
+  `/var/lib/edge-agent/backups/preview-1.9.45-20261118-125851`.
+- Open: the 2K still and `person.zones` have not been exercised from the browser yet; the pose
+  Workflow deployment (TensorRT engine for the YOLO26 checkpoints) is still to be retried on this
+  16 GB device, where the earlier "signal: killed" build may no longer occur.
+
+### 2026-11-18 (Native crash with pose at batch 8 fixed; pose skeleton overlay in the live view) - In Progress
+
+- Crash: after the engine build, `ai-edge-ingest-manager` segfaulted ~3 s after the pose branch
+  attached and was restarted every 30 s (Orin NX 16GB, 8 cameras, batch 8). Cause, confirmed in
+  DeepStream's own source on the device (`gstnvinfer_meta_utils.cpp`: `out_buf_ptrs_host[i]` is
+  already the frame's slice, host buffer + elements x size x frame index): `pose_people_for_frame`
+  added `frame->batch_id` again, reading past the buffer for frames 4-7. Fixed (no extra offset).
+  It also made secondary-pose results of every camera after the first wrong (pre-existing).
+  Edge 1.9.46 with the fix was installed by the user at 13:43:11: 0 segfaults since, ingest
+  process stable. The 6 events seen at 13:36 came from the buggy build and are not trusted.
+- Overlay: the live view drew only detect `objects`, so a pose model showed nothing. The native
+  `preview_overlay` now carries `people` (`bbox`, `in_zone`, `keypoints [[x,y,confidence]]`, letterbox
+  undone) for a pose primary; the frontend draws a COCO-17 skeleton (amber when the person's feet are
+  in a zone, green otherwise) via `lib/poseSkeleton.ts` (+tests; bone rule made to fail once).
+  Backend and agent relay the overlay JSON untouched, so only native + frontend changed.
+- Candidate versions: platform 0.1.70, Edge 1.9.47, frontend 0.1.31 (ai-service unchanged, 0.1.25).
+- Verified: frontend `tsc --noEmit` clean, 64 tests pass; the native overlay code compiles on the
+  Orin NX (0 errors, 0 warnings in `inference_pose.ipp`). NOT verified: the overlay on a live
+  camera, and Edge 1.9.47 is not installed (bundle: `artifacts/edge-update-1.9.47`, native binary at
+  `~/build-1.9.47/deepstream-runtime/build/ai-edge-ingest-manager` on 192.168.81.230).
+- Limits: overlay is for a pose PRIMARY only (a secondary pose's tensors are not available at the
+  overlay probe); it is shown in AI preview mode with a running deployment.
+- Deployed 2026-11-18: frontend-v2 0.1.31 on 192.168.100.6 (pose skeleton overlay in the live view);
+  healthy, gateway 200; rollback `docker-compose.yml.bak-0.1.30` (0.1.30 image remains). The overlay
+  needs Edge 1.9.47 (not installed yet); with older Edges the live view is unchanged.

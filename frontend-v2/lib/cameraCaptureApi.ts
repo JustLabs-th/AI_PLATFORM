@@ -42,6 +42,8 @@ export interface LiveOverlayZone {
 export interface LiveOverlayMetadata {
   frame_num: number;
   objects: LiveOverlayObject[];
+  /** Pose people (a pose model in the primary slot); untrusted, see parsePoseOverlayPeople. */
+  people?: unknown;
   zones: LiveOverlayZone[];
 }
 

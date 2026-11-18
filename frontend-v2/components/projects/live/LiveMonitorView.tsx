@@ -5,6 +5,7 @@ import { Play, Square } from "lucide-react";
 import { useCameraLivePreview } from "@/hooks/useCameraLivePreview";
 import type { EdgeCameraStatus } from "@/lib/projectEdgesApi";
 import type { WorkflowDeployment } from "@/lib/deploymentsApi";
+import { parsePoseOverlayPeople } from "@/lib/poseSkeleton";
 import { DetectionOverlay } from "./DetectionOverlay";
 
 type Mode = "raw" | "ai";
@@ -45,6 +46,7 @@ export function LiveMonitorView({ projectKey, deployment, cameras }: LiveMonitor
     previewState === "connecting" || previewState === "live" || previewState === "reconnecting";
   const objects = mode === "ai" ? overlay?.objects ?? [] : [];
   const zones = mode === "ai" ? overlay?.zones ?? [] : [];
+  const people = mode === "ai" ? parsePoseOverlayPeople(overlay?.people) : [];
 
   return (
     <div className="flex flex-col gap-3">
@@ -151,6 +153,7 @@ export function LiveMonitorView({ projectKey, deployment, cameras }: LiveMonitor
             {mode === "ai" && (
               <DetectionOverlay
                 objects={objects}
+                people={people}
                 zones={zones}
                 width={videoSize.width}
                 height={videoSize.height}

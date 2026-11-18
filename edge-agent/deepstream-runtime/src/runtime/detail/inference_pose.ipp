@@ -445,7 +445,11 @@ std::vector<PosePerson> pose_people_for_frame(const BranchModel& model,
     for (guint i = 0; i < tensor->num_output_layers; ++i) {
       NvDsInferLayerInfo layer = tensor->output_layers_info[i];
       layer.buffer = tensor->out_buf_ptrs_host[i];
-      auto people = parse_pose_tensor(layer, static_cast<int>(frame->batch_id),
+      // nvinfer already hands over THIS frame's slice (gstnvinfer_meta_utils.cpp: host buffer +
+      // numElements * elementSize * frame index), so no batch offset is added here. Adding
+      // frame->batch_id again read past the end of the buffer for frames 4-7 of a batch of 8
+      // and crashed the native process.
+      auto people = parse_pose_tensor(layer, 0,
                                       static_cast<float>(model.inference.confidence),
                                       static_cast<float>(model.inference.iou),
                                       std::min(10, model.inference.max_objects));
@@ -684,6 +688,19 @@ void emit_preview_overlays(const WorkflowBranch& branch, const NvDsFrameMeta* fr
   }
   if (sessions.empty()) return;
 
+  // A pose primary has no objects to draw; its people come from the tensor output. Parsed
+  // once per frame, only when a viewer is subscribed. Coordinates are in the 640x640
+  // letterboxed network input, so map them back to the mux frame (normalized 0-1).
+  std::vector<PosePerson> overlay_people;
+  if (!branch.models.empty() && branch.models.front().task == "pose") {
+    overlay_people = pose_people_for_frame(branch.models.front(), frame);
+  }
+  const double ov_mux_w = std::max(1, branch.mux_width), ov_mux_h = std::max(1, branch.mux_height);
+  const double ov_scale = std::min(640.0 / ov_mux_w, 640.0 / ov_mux_h);
+  const double ov_pad_x = (640.0 - ov_mux_w * ov_scale) / 2, ov_pad_y = (640.0 - ov_mux_h * ov_scale) / 2;
+  auto ov_x = [&](double v) { return std::clamp((v - ov_pad_x) / (ov_mux_w * ov_scale), 0.0, 1.0); };
+  auto ov_y = [&](double v) { return std::clamp((v - ov_pad_y) / (ov_mux_h * ov_scale), 0.0, 1.0); };
+
   for (const auto& session_id : sessions) {
     JsonBuilder* b = json_builder_new();
     json_builder_begin_object(b);
@@ -724,6 +741,45 @@ void emit_preview_overlays(const WorkflowBranch& branch, const NvDsFrameMeta* fr
       json_builder_end_array(b);
       json_builder_end_object(b);
       object_count++;
+    }
+    json_builder_end_array(b);
+    // people: [{confidence, bbox [x,y,w,h], in_zone, keypoints [[x,y,confidence], ...]}]
+    json_builder_set_member_name(b, "people");
+    json_builder_begin_array(b);
+    const auto overlay_zones = branch.zones.find(source_id);
+    for (const auto& person : overlay_people) {
+      const double box_x = ov_x(person.left), box_y = ov_y(person.top);
+      const double box_w = person.width / (ov_mux_w * ov_scale), box_h = person.height / (ov_mux_h * ov_scale);
+      bool in_zone = false;
+      if (overlay_zones != branch.zones.end()) {
+        const Point anchor{box_x + box_w / 2, box_y + box_h};  // feet: bottom-centre of the box
+        for (const Zone& zone : overlay_zones->second) {
+          if (point_in_polygon(anchor, zone.polygon)) { in_zone = true; break; }
+        }
+      }
+      json_builder_begin_object(b);
+      json_builder_set_member_name(b, "confidence");
+      json_builder_add_double_value(b, person.confidence);
+      json_builder_set_member_name(b, "bbox");
+      json_builder_begin_array(b);
+      json_builder_add_double_value(b, box_x);
+      json_builder_add_double_value(b, box_y);
+      json_builder_add_double_value(b, std::clamp(box_w, 0.0, 1.0));
+      json_builder_add_double_value(b, std::clamp(box_h, 0.0, 1.0));
+      json_builder_end_array(b);
+      json_builder_set_member_name(b, "in_zone");
+      json_builder_add_boolean_value(b, in_zone);
+      json_builder_set_member_name(b, "keypoints");
+      json_builder_begin_array(b);
+      for (const auto& point : person.keypoints) {
+        json_builder_begin_array(b);
+        json_builder_add_double_value(b, ov_x(point.x));
+        json_builder_add_double_value(b, ov_y(point.y));
+        json_builder_add_double_value(b, point.confidence);
+        json_builder_end_array(b);
+      }
+      json_builder_end_array(b);
+      json_builder_end_object(b);
     }
     json_builder_end_array(b);
     json_builder_set_member_name(b, "zones");
