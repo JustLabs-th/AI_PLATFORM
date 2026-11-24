@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/x509"
 	"fmt"
 	"log"
 	"net"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"ai-service/internal/repository"
+	authuc "ai-service/internal/usecase/auth"
 	"ai-service/internal/usecase/hostmetrics"
 	"ai-service/pkg/nodeexporter"
 	"ai-service/pkg/proxmox"
@@ -29,6 +31,64 @@ func validateRequiredSecrets() error {
 		}
 	}
 	return nil
+}
+
+// loadSSOConfig reads OIDC_* settings (ADR 011). SSO is off unless OIDC_ENABLED is true.
+// When it is on, any problem is a startup error: a half-configured login gate must not
+// quietly run. Errors name settings, never their values; the secret is read from the
+// environment only.
+func loadSSOConfig(get func(string) string) (authuc.SSOConfig, error) {
+	raw := strings.TrimSpace(get("OIDC_ENABLED"))
+	if raw == "" {
+		return authuc.SSOConfig{}, nil
+	}
+	enabled, err := strconv.ParseBool(raw)
+	if err != nil {
+		return authuc.SSOConfig{}, fmt.Errorf("OIDC_ENABLED must be true or false")
+	}
+	if !enabled {
+		return authuc.SSOConfig{}, nil
+	}
+	cfg := authuc.SSOConfig{
+		Enabled:         true,
+		IssuerURL:       strings.TrimSpace(get("OIDC_ISSUER_URL")),
+		ClientID:        strings.TrimSpace(get("OIDC_CLIENT_ID")),
+		ClientSecret:    get("OIDC_CLIENT_SECRET"),
+		RedirectURL:     strings.TrimSpace(get("OIDC_REDIRECT_URL")),
+		UserClaims:      splitList(get("OIDC_USER_CLAIMS")),
+		RequiredRole:    strings.TrimSpace(get("OIDC_REQUIRED_ROLE")),
+		CAFile:          strings.TrimSpace(get("OIDC_CA_FILE")),
+		FrontendOrigins: splitList(get("OIDC_FRONTEND_ORIGINS")),
+	}
+	if len(cfg.UserClaims) == 0 {
+		cfg.UserClaims = append([]string(nil), authuc.DefaultSSOUserClaims...)
+	}
+	if cfg.RequiredRole == "" {
+		cfg.RequiredRole = authuc.DefaultSSORole
+	}
+	if err := cfg.Validate(); err != nil {
+		return authuc.SSOConfig{}, err
+	}
+	if cfg.CAFile != "" {
+		pem, err := os.ReadFile(cfg.CAFile)
+		if err != nil {
+			return authuc.SSOConfig{}, fmt.Errorf("OIDC_CA_FILE cannot be read")
+		}
+		if !x509.NewCertPool().AppendCertsFromPEM(pem) {
+			return authuc.SSOConfig{}, fmt.Errorf("OIDC_CA_FILE contains no PEM certificate")
+		}
+	}
+	return cfg, nil
+}
+
+func splitList(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 // newHostRepository builds the Proxmox host metrics source from PROXMOX_*

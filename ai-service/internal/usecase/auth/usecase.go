@@ -29,6 +29,8 @@ type UseCase struct {
 	repo     repository.AuthRepository
 	deptRepo repository.DepartmentRepository
 	jwt      *jwt.Manager
+
+	passwordMode PasswordLoginMode
 }
 
 func New(repo repository.AuthRepository, deptRepo repository.DepartmentRepository, jwtManager *jwt.Manager) *UseCase {
@@ -79,6 +81,9 @@ func (uc *UseCase) Login(ctx context.Context, employeeID, password string) (*dom
 			return nil, fmt.Errorf("record login failure: %w", recordErr)
 		}
 		return nil, ErrInvalidCredentials
+	}
+	if uc.PasswordLoginMode() == PasswordLoginAdmins && !user.IsAdmin {
+		return nil, ErrPasswordLoginRestricted
 	}
 	if err := uc.repo.ResetLoginFailures(ctx, user.ID); err != nil {
 		return nil, fmt.Errorf("reset login failures: %w", err)

@@ -14,8 +14,14 @@ services:
     volumes:
       # Official pretrained weights (yolo26*-pose.pt), read-only; see PRETRAINED_DIR.
       - ./pretrained:/app/pretrained:ro
-    # The host's /etc/hosts entry does not reach the container: LLM gateway for logic generation.
+      # Company root CA so the Keycloak SSO client can verify sso.digitalx.srt (ADR 011). Set
+      # OIDC_CA_FILE=/etc/ai-service/srt-platform-root-ca.crt in .env. The file must exist on the host
+      # (public certificate, see deploy/KEYCLOAK_SSO.md); Docker would otherwise create a directory.
+      - ./certs/srt-platform-root-ca.crt:/etc/ai-service/srt-platform-root-ca.crt:ro
+    # The identity provider's name is not in internal DNS yet; keep in step with the hosts alias list.
     extra_hosts:
+      - "sso.digitalx.srt:192.168.100.3"
+      # LLM gateway for logic generation; the host's /etc/hosts entry does not reach the container.
       - "llm.dxfa.srt:192.168.100.9"
     ports:
       - "8084:8084"

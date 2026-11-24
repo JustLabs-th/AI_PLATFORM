@@ -39,6 +39,11 @@ type DepartmentRepository interface {
 type AuthRepository interface {
 	GetUserByEmployeeID(ctx context.Context, employeeID string) (*domain.User, error)
 	GetUserByID(ctx context.Context, id string) (*domain.User, error)
+	// GetUserBySSOSubject returns the user bound to an OIDC subject (any active state), or nil.
+	GetUserBySSOSubject(ctx context.Context, subject string) (*domain.User, error)
+	// BindSSOSubject sets users.sso_subject only while it is still NULL and reports whether it did.
+	// It never overwrites an existing binding; a subject already bound to someone else is an error.
+	BindSSOSubject(ctx context.Context, userID, subject string) (bool, error)
 	ListUsers(ctx context.Context, limit, offset int) ([]domain.User, int, error)
 	CreateUser(ctx context.Context, u *domain.User) error
 	UpdateUser(ctx context.Context, u *domain.User) error

@@ -36,6 +36,29 @@ func (r *postgresAuthRepo) GetUserByID(ctx context.Context, id string) (*domain.
 	return &u, err
 }
 
+func (r *postgresAuthRepo) GetUserBySSOSubject(ctx context.Context, subject string) (*domain.User, error) {
+	var u domain.User
+	err := r.db.GetContext(ctx, &u, `SELECT * FROM users WHERE sso_subject=$1`, subject)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (r *postgresAuthRepo) BindSSOSubject(ctx context.Context, userID, subject string) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE users SET sso_subject=$2, updated_at=NOW() WHERE id=$1 AND sso_subject IS NULL`,
+		userID, subject)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 func (r *postgresAuthRepo) ListUsers(ctx context.Context, limit, offset int) ([]domain.User, int, error) {
 	var total int
 	if err := r.db.QueryRowxContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&total); err != nil {

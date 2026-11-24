@@ -30,6 +30,10 @@ var workerPaths = []string{
 	"/v1/auth/refresh",
 	"/v1/auth/logout",
 	"/v1/auth/setup",
+	// SSO login (ADR 011): the browser is not authenticated yet; state, cookie and one-time
+	// ticket are checked inside the handlers.
+	"/v1/auth/sso/",
+	"/v1/auth/config", // which sign-in methods exist; no secrets
 	"/health",
 }
 

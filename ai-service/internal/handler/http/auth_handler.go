@@ -190,6 +190,9 @@ func (h *AuthHandler) createStreamTicket(ctx context.Context, input *StreamTicke
 func (h *AuthHandler) login(ctx context.Context, input *LoginInput) (*AuthTokenOutput, error) {
 	token, err := h.uc.Login(ctx, input.Body.EmployeeID, input.Body.Password)
 	if err != nil {
+		if errors.Is(err, authuc.ErrPasswordLoginRestricted) {
+			return nil, huma.Error403Forbidden(err.Error())
+		}
 		return nil, huma.Error401Unauthorized(err.Error())
 	}
 	return &AuthTokenOutput{Body: token}, nil

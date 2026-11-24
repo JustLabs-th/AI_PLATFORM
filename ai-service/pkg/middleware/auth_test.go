@@ -132,3 +132,29 @@ func TestAuth_ExemptsOnlyExactWorkerJobCallbacks(t *testing.T) {
 		})
 	}
 }
+
+// SSO login (ADR 011) runs before the browser has a token, but only its own three endpoints and
+// nothing next to them may skip JWT.
+func TestAuth_SSOLoginRoutesArePublicAndNothingElseIs(t *testing.T) {
+	handler := Auth(jwt.NewManager("test-secret"), nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodGet, "/v1/auth/sso/start", http.StatusOK},
+		{http.MethodGet, "/v1/auth/sso/callback", http.StatusOK},
+		{http.MethodPost, "/v1/auth/sso/exchange", http.StatusOK},
+		{http.MethodGet, "/v1/auth/me", http.StatusUnauthorized},
+		{http.MethodPost, "/v1/auth/stream-ticket", http.StatusUnauthorized},
+		{http.MethodGet, "/v1/auth/ssox", http.StatusUnauthorized},
+		{http.MethodGet, "/v1/auth/config", http.StatusOK},
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != tc.want {
+			t.Errorf("%s %s: status %d, want %d", tc.method, tc.path, rec.Code, tc.want)
+		}
+	}
+}

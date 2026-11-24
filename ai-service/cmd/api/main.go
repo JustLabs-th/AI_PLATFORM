@@ -20,6 +20,7 @@ import (
 	workflowuc "ai-service/internal/usecase/workflow"
 	"ai-service/pkg/jwt"
 	apimiddleware "ai-service/pkg/middleware"
+	"ai-service/pkg/oidcclient"
 	"ai-service/pkg/secretbox"
 	"ai-service/pkg/storage"
 	"context"
@@ -45,6 +46,15 @@ var appVersion = "dev"
 func main() {
 	_ = godotenv.Load()
 	if err := validateRequiredSecrets(); err != nil {
+		log.Fatal(err)
+	}
+	// SSO settings are validated at startup (fail closed); see ADR 011.
+	ssoConfig, err := loadSSOConfig(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
+	passwordMode, err := authuc.ParsePasswordLoginMode(os.Getenv("AUTH_PASSWORD_LOGIN"), ssoConfig.Enabled)
+	if err != nil {
 		log.Fatal(err)
 	}
 	db := initDB()
@@ -182,6 +192,7 @@ func main() {
 
 	// router
 	router := chi.NewMux()
+	router.Use(apimiddleware.RedactSensitiveQuery) // before Logger: keeps codes, tickets and tokens out of the access log
 	router.Use(middleware.Logger)
 	router.Use(middleware.Recoverer)
 	router.Use(middleware.RequestID)
@@ -216,6 +227,23 @@ func main() {
 
 	// handlers
 	httphandler.NewAuthHandler(api, authUC, streamTickets)
+	authUC.SetPasswordLoginMode(passwordMode)
+	httphandler.RegisterAuthConfigRoute(router, authUC, ssoConfig.Enabled)
+	if ssoConfig.Enabled {
+		idp, err := oidcclient.New(oidcclient.Config{
+			IssuerURL: ssoConfig.IssuerURL, ClientID: ssoConfig.ClientID, ClientSecret: ssoConfig.ClientSecret,
+			RedirectURL: ssoConfig.RedirectURL, CAFile: ssoConfig.CAFile,
+		})
+		if err != nil {
+			log.Fatalf("SSO: %v", err)
+		}
+		sso, err := authuc.NewSSO(authUC, ssoConfig, idp)
+		if err != nil {
+			log.Fatalf("SSO: %v", err)
+		}
+		httphandler.RegisterSSORoutes(router, sso)
+		log.Printf("SSO enabled for issuer %s (required role %q)", ssoConfig.IssuerURL, ssoConfig.RequiredRole)
+	}
 	httphandler.NewDashboardHandler(api, projectUC, edgeUC)
 	httphandler.NewMediaHandler(api, router, mediaUC, projectUC, s3)
 	httphandler.NewEventImportHandler(api, eventimportuc.New(eventRepo, mediaRepo, s3, getEnv("S3_BUCKET_NAME", "media-bucket")), projectUC)
