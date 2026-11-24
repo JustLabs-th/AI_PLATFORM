@@ -2172,7 +2172,20 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
-### 2026-11-24 (Event snapshots into a dataset, with scoped pre-annotation) — Built and tested locally, NOT deployed
+### 2026-11-24 (Event snapshots into a dataset, with scoped pre-annotation) — Deployed (ai-service 0.1.33, ai-worker 1.10.20, frontend 0.1.41)
+
+- **Deployed 17:1x (Edge-local clock) in this order:** ai-worker 1.10.20 on `192.168.100.25` (idle at the time; image built on the host as a code-only layer on
+  `ai-worker:1.10.19-gpu-metrics`, `build-1.10.20/`, compose backup `docker-compose.yml.bak-pre-1.10.20`; `WORKER_IMAGE` is passed on the command line, it is not stored in `.env`),
+  then ai-service, then frontend `ai-frontend-v2:0.1.41` on `192.168.100.6`. ai-service ran migration 039 (state current, 41 files). Checks after: ai-service `healthy` with
+  RestartCount 0 and SSO still enabled; the new route answers 401 without a token through `https://tianyan.ai/api/ai`; frontend container healthy, `/` 200.
+- **Incident, ai-service 0.1.32 (about one minute of downtime):** the container crash-looped at startup with `panic: duplicate name: Item ... existing type: eventimport.Item`. huma
+  registers response schemas by Go type name and already uses "Item" for the anonymous list elements of the workflow handler. Rolled back to 0.1.31 at once, renamed the types
+  (`EventImage`, `SkippedEvent`, `ImportResult`; JSON unchanged), shipped as **0.1.33**, removed the broken 0.1.32 image from the host. Every unit test had passed because the
+  collision only happens when all handlers register in one process. Added a regression test (registers the import route, then a route with anonymous list items; it reproduces the
+  production panic when the old name is put back) and a pre-deploy smoke boot: the built image against a throwaway Postgres 16 plus a stub object-storage endpoint, then `/health`,
+  the route in `/openapi.json`, and 401 without a token. Lesson kept: boot the real image before shipping a new route.
+- Still **not exercised**: the whole flow with a real user in the browser, a real object-storage `Copy`, and an auto-label run on the GPU worker (the worker image was only smoke-tested
+  with `_scope_images`). Frontend 0.1.41 was built from the working tree, so it also carries other sessions' uncommitted frontend edits, as 0.1.40 did.
 
 - **Why:** the snapshots the Edge attaches to Events were never usable for fine-tuning: evidence is deleted with its Event (`event_evidence` cascades,
   Event retention is 30 days) and no path led from an Event to a dataset.
