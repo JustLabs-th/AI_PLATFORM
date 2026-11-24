@@ -1035,6 +1035,8 @@ func (h *WorkflowHandler) generateQuickSetupCode(ctx context.Context, input *Gen
 		if errors.Is(err, quicksetupuc.ErrInvalidGeneration) {
 			return nil, huma.Error422UnprocessableEntity(err.Error())
 		}
+		// The error names the gateway host/path and the failure (DNS, TLS, status); it never carries the key.
+		log.Printf("logic generation failed: %v", err)
 		return nil, huma.Error502BadGateway("failed to reach generation service")
 	}
 

@@ -14,6 +14,9 @@ services:
     volumes:
       # Official pretrained weights (yolo26*-pose.pt), read-only; see PRETRAINED_DIR.
       - ./pretrained:/app/pretrained:ro
+    # The host's /etc/hosts entry does not reach the container: LLM gateway for logic generation.
+    extra_hosts:
+      - "llm.dxfa.srt:192.168.100.9"
     ports:
       - "8084:8084"
     depends_on:

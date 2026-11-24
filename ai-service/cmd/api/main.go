@@ -108,9 +108,14 @@ func main() {
 		getEnvDuration("LOGIC_GENERATOR_TIMEOUT_SECONDS", 45*time.Second),
 		quicksetupuc.WithAPIKey(getEnv("LOGIC_GENERATOR_API_KEY", "")),
 		quicksetupuc.WithModelResolver(modelUC),
+		// The gateway certificate is signed by the company root CA, the same file the SSO client trusts.
+		quicksetupuc.WithRootCAFile(getEnv("LOGIC_GENERATOR_CA_FILE", getEnv("OIDC_CA_FILE", ""))),
 		// Empty disables the sandboxed dry-run of generated logic.
 		quicksetupuc.WithDryRunPython(getEnv("LOGIC_DRYRUN_PYTHON", "python3")),
 	)
+	if err := quicksetupUC.ConfigError(); err != nil {
+		log.Printf("logic generator: %v; using system roots only", err)
+	}
 	eventUC := eventuc.New(eventRepo, workflowRepo)
 	go eventUC.RunRetentionSweeper(context.Background(), getEnvDuration("EVENT_RETENTION_SWEEP_SECONDS", 1*time.Hour))
 	captureHub := hub.NewCaptureHub()

@@ -9,8 +9,12 @@ package quicksetup
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -39,6 +43,8 @@ type UseCase struct {
 	client  *http.Client
 	models  ModelResolver
 	dryRun  *dryRunner
+
+	configErr error
 }
 
 type Option func(*UseCase)
@@ -60,6 +66,38 @@ func WithDryRunPython(python string) Option {
 		}
 	}
 }
+
+// WithRootCAFile makes the generation client trust the PEM certificates in
+// path in addition to the system roots (the internal gateway is signed by the
+// company root CA). An empty path keeps the system roots only; an unreadable
+// or non-PEM file is an error so a misconfiguration fails at startup.
+func WithRootCAFile(path string) Option {
+	return func(uc *UseCase) {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			return
+		}
+		pem, err := os.ReadFile(path)
+		if err != nil {
+			uc.configErr = fmt.Errorf("logic generator CA file cannot be read")
+			return
+		}
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM(pem) {
+			uc.configErr = fmt.Errorf("logic generator CA file contains no PEM certificate")
+			return
+		}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+		uc.client.Transport = transport
+	}
+}
+
+// ConfigError reports an option that could not be applied.
+func (uc *UseCase) ConfigError() error { return uc.configErr }
 
 func New(baseURL, model string, timeout time.Duration, opts ...Option) *UseCase {
 	uc := &UseCase{
