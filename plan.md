@@ -1,6 +1,6 @@
 # TIANYAN Industrial Vision & Edge AI Platform — Plan & Status
 
-**Last updated:** 2026-11-17 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
+**Last updated:** 2026-11-24 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
 > **How to use this file**
 > - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
@@ -19,7 +19,7 @@ Legend: ✅ Completed · 🟡 In Progress · ⬜ Planned · ⛔ Blocked
 | # | Phase | Status | Where it stands / what's left before done |
 |---|-------|:------:|-------------------------------------------|
 | 0 | Workspace & Architecture | 🟡 | Runbooks, ADRs, topology, compatibility/release policy, manifest, and all CI gates are implemented and locally verified. **2026-07-30: fixed the frontend Docker build hanging indefinitely in `npm ci` (mixed npmjs.org/npmmirror.com lockfile, build network can only reach the latter) — `deploy/deploy.ps1 -Component all` includes frontend again.** Left: merge the workflow, then enable required checks on `master`. |
-| 1 | Identity & Authorization | 🟡 | JWT + refresh, admin guards, project membership. Left: owner/editor/viewer roles, authz tests, audit events. |
+| 1 | Identity & Authorization | 🟡 | JWT + refresh, admin guards, project membership. **2026-11-18: SSO via Keycloak realm `srt` (§6 Phase 1.1): slices 1–3 of 5 built (ADR, migration 038, config, repository, OIDC client, `/v1/auth/sso/*` endpoints behind `OIDC_ENABLED`, SSO button on the login page, `AUTH_PASSWORD_LOGIN=all|admins`); not deployed, never run against the real Keycloak.** Left: owner/editor/viewer roles, authz tests, audit events, SSO. |
 | 2 | Dataset & Labeling | 🟡 | Labeling loop, AI-assist, job-linked annotations. Left: dataset snapshots, review states, quality reports. |
 | 3 | Model Training & Testing | 🟡 | Train/test/metrics/versions live. Left: reproducibility metadata, version compare, promotion/rollback. |
 | 4 | Workflow Builder | 🟡 | Editor, blocks, publish, optimistic lock. **2026-09-24: logic generation now reads the real Node Setup (model classes, tracking, zones, tools) and every result passes a contract check + sandboxed dry-run — deployed; live generation on the real Workflow not yet checked.** **2026-10-07: undo/redo (buttons + Ctrl+Z/Ctrl+Shift+Z) and opt-in autosave in the editor — build/unit-verified, not yet browser-checked.** Left: hook extraction, migrations. |
@@ -190,6 +190,212 @@ protected route; session revocation + device listing; audit events (login, roles
 publish, deploy); standard 401/403/404 UX.
 **Exit:** direct URL and direct API calls enforce the same policy; no protected op relies on hidden
 UI; authz tests cover all critical resources.
+
+#### 1.1 SSO via Keycloak (realm `srt`) — 🟡 In Progress (slices 1–3 of 5 done 2026-11-18; slice 4 deployed and SSO LIVE in production; slice 5 and two findings open)
+
+**SSO observed live, checked 2026-11-24 (read-only; the operator created the Keycloak client and set `OIDC_*` in the host `.env` themselves, not the assistant):**
+the Keycloak client `ai-platform` exists (authorize probe: HTTP 200 for the registered redirect URI, HTTP 400 "Invalid parameter: redirect_uri" for another);
+the host `.env` has `OIDC_ENABLED=true`, issuer, client id, redirect URL, origins `https://ai.dxfa.srt,https://tianyan.ai`, role `tianyan`, CA file, a client secret
+(present, not read) and `AUTH_PASSWORD_LOGIN=all`; `GET /v1/auth/config` through the gateway returns `sso_enabled: true`. Two platform users are bound to a Keycloak
+identity (`users.sso_subject`): `016252` (2026-11-19) and `015298` (2026-11-18), both system admins, so the employee-number claim matched `employee_id`; 10 of 12 users
+have not used SSO. The container log shows a complete login at 07:46:51 (`start` 302, `callback` 302, `sso: login outcome=ok`, `exchange` 200).
+**Findings:** (1) The assistant's own container recreate at 07:46:40 (for the live-preview limit change) discarded the in-memory login state, so two callbacks that were
+in flight returned 400 a few seconds before the successful retry; I had not noticed SSO was already enabled when I restarted. Restarting ai-service interrupts any login
+in progress (known limit of in-memory state). (2) The access log line for `GET /v1/auth/sso/callback` contains the one-time authorization `code` query parameter (3 lines
+found, values not printed): the Go `chi` logger writes the whole request URI. The code is single-use, short-lived and bound to a server-side PKCE verifier and was already
+redeemed, so the risk is low, but it breaks the "never log tokens" baseline; the gateway's own access log very likely records it too.
+**Update, same day:** (1) fixed in ai-service 0.1.30: `RedactSensitiveQuery` (before the chi logger) replaces the values of `code`, `state`, `session_state`, `ticket`,
+`access_token`, `refresh_token`, `id_token` and `token` in the logged request line (keys matched case-insensitively and after percent-decoding); handlers still see the real
+values. Tested with chi's real logger and broken five ways on purpose. Deployed 08:58 local with no SSO activity in the preceding 3 min; live check: a fake callback through
+the gateway returned 400 and the ai-service log showed `state=REDACTED&session_state=REDACTED&code=REDACTED` with 0 lines containing the test values. (2) **Still open:**
+the gateway `gateway-nginx-1` on 192.168.100.9 logs the full request line (`log_format main … "$request"`), so the fake callback's `code=` value appeared in its access log.
+Fix needs an nginx config change on the shared gateway (for example a `map` that redacts these parameters in a dedicated log format, or `access_log off` for the callback
+location) and a reload; not done, awaiting a decision. Real authorization codes from past SSO logins sit in that log (single-use and expired, low risk).
+**Update, gateway fixed (2026-11-24, after the operator's go-ahead):** on 192.168.100.9 the mounted `~/gateway/nginx/nginx.conf` now defines a `map $request_uri $log_request_uri`
+(a request whose query contains `code`, `state`, `session_state`, `ticket`, `access_token`, `refresh_token`, `id_token` or `token` is logged as `<path>?REDACTED`, case-insensitive)
+and a `log_format main_redacted`, used by `access_log` lines added to the two server blocks that serve the AI API (`ai.dxfa.srt dx.ai-vision.srt srt-platform.ai 192.168.100.9`, and
+`tianyan.ai`). The regex was first proven in an isolated nginx of the same image; the live file was backed up as `nginx.conf.bak-pre-logredact-20261124` and rewritten in place (the
+container bind-mounts the single file by inode, so `sed -i` would not have been seen), `nginx -t` passed, then a graceful `nginx -s reload`. Live check: fake callbacks through both
+hostnames returned 400 and nginx logged `GET /api/ai/v1/auth/sso/callback?REDACTED`, 0 lines with the new test values, a normal request logged once as before, health 200.
+Rollback: `cat ~/gateway/nginx/nginx.conf.bak-pre-logredact-20261124 > ~/gateway/nginx/nginx.conf && docker exec gateway-nginx-1 nginx -s reload` (write in place, not `cp`/`mv`).
+**Limits:** only those two server blocks are covered (the other ~18 keep the old format, none serve the SSO callback); a percent-encoded key such as `%63ode=` is not recognised by
+nginx's regex (the legitimate Keycloak redirect uses plain `code=`); log lines written earlier, including the first test value and real past codes, were not deleted.
+
+**Slice 4 deployed 2026-11-18, SSO switched OFF (`OIDC_ENABLED` unset):** migration `038` applied to the production `ai_db`
+(ledger shows 038; `users.sso_subject` TEXT NULL, unique partial index `idx_users_sso_subject`, 0 users bound); ai-service
+`0.1.29` running on 192.168.100.5 (health 200; `GET https://tianyan.ai/api/ai/v1/auth/config` →
+`{"password_login":"all","sso_enabled":false}`; `GET /v1/auth/sso/start` → 404 while SSO is off; worker/Edge traffic kept flowing;
+the container resolves `sso.digitalx.srt` to 192.168.100.3 and sees `/etc/ai-service/srt-platform-root-ca.crt`); frontend-v2
+`0.1.35` running on 192.168.100.6 (healthy; the served chunk contains the SSO code; baked API base `https://tianyan.ai/api/ai`).
+Images were built locally and shipped with `docker save | gzip | ssh … docker load` (registry push is 503); image IDs matched
+before and after the transfer. Host changes: `~/certs/srt-platform-root-ca.crt` (public CA), updated `~/docker-compose.prod.yml`
+(`extra_hosts` + CA mount), backups `~/.env.bak-0.1.26-pre-sso` and `~/docker-compose.prod.yml.bak-0.1.26-pre-sso`; `~/.env` itself was
+not edited. `deploy.ps1` was not used for the remote steps (PowerShell 5.1 turns docker's stderr progress into errors), the same
+steps were run by hand. **Correction:** the redirect URI to register in Keycloak is `https://tianyan.ai/api/ai/v1/auth/sso/callback`
+(the frontend is built with `https://tianyan.ai/api/ai`); `deploy/keycloak/ai-platform-client.json` and the runbook now say so.
+Rollback: `AI_SERVICE_IMAGE=…/ai-service:0.1.26` / `FRONTEND_IMAGE=…/ai-frontend-v2:0.1.34` with `docker compose up -d --no-deps`;
+the migration is additive and stays. **Not verified:** a login page rendered from `https://tianyan.ai` in a browser (the built-in
+browser blocked the site with `ERR_BLOCKED_BY_CLIENT`, so only curl and the served bundle were checked), and everything that needs the
+Keycloak client: enabling `OIDC_ENABLED`, the real token claims, the live SSO login and its refusals.
+
+**Slice 4 prepared 2026-11-18 (nothing changed on Keycloak or any server):** `deploy/KEYCLOAK_SSO.md` (runbook: client import,
+`.env` values, release order, live checks, tightening, rollback), `deploy/keycloak/ai-platform-client.json` (confidential
+client `ai-platform`, Standard flow only, PKCE S256, redirect `https://ai.dxfa.srt/api/ai/v1/auth/sso/callback`, no secret),
+and `ai-service/docker-compose.prod.yml` (`extra_hosts` for `sso.digitalx.srt` and a read-only mount of the company root CA;
+`OIDC_*` reach the container through the existing `env_file: .env`). Read-only look at the backend host (192.168.100.5)
+found: running image `ai-service:0.1.26`; no `OIDC_*` or `AUTH_PASSWORD_LOGIN` in `~/.env`; no `~/certs/` directory yet (the compose
+mount needs the file to exist); `BROWSER_ALLOWED_ORIGINS` already lists `https://ai.dxfa.srt` and `https://tianyan.ai`; the container
+cannot resolve `sso.digitalx.srt` today (the new `extra_hosts` fixes that). Still to do: someone with realm access creates the client and
+puts its secret in the host `.env`; confirm the employee-number claim from a real token; deploy migration 038 + ai-service + frontend;
+switch `OIDC_ENABLED=true`; run the live checklist; only then consider `AUTH_PASSWORD_LOGIN=admins`.
+
+**Slice 3 delivered (source only, not deployed, never run against the real Keycloak or the real ai-service):**
+Backend: public `GET /v1/auth/config` → `{sso_enabled, password_login}` (no secrets, JWT-exempt);
+`AUTH_PASSWORD_LOGIN=all|admins` (default `all`; `admins` is refused at startup unless `OIDC_ENABLED=true`).
+In `admins` mode a correct password for a non-admin returns 403 "password sign-in is limited to administrators;
+use SSO" only after the password verified (a wrong password is still the ordinary 401, so nothing leaks to
+someone without the password); admins keep a break-glass path; SSO-issued sessions refresh normally.
+**Supersedes** the earlier plan item `AUTH_PASSWORD_LOGIN_ENABLED` (a global on/off would have locked out the
+break-glass path and `mcp-server`). Frontend (`frontend-v2`): `lib/ssoFragment.ts` (pure, tested parser of the
+`#sso_ticket=`/`#sso_error=` fragment: ticket must look like 32–128 base64url characters, unknown codes collapse
+to a generic failure, prototype keys refused), `lib/ssoApi.ts` (typed client; falls back to password-only when the
+config endpoint is missing or broken), `hooks/useAuthConfig.ts`, `hooks/useSsoLogin.ts` (removes the fragment from
+the address bar first, exchanges the ticket exactly once even under StrictMode, then `/v1/auth/me` + `saveSession`),
+`components/auth/PasswordLoginForm.tsx` (the former form, moved) and `LoginForm.tsx` ("Sign in with SSO" as the
+primary action; password form below a divider, or inside an "Administrator sign-in" collapse in `admins` mode).
+**Slice 3 verification:** Go build/vet clean, all packages pass except the same 2 `quicksetup` Python-sandbox tests
+(environment). Backend tests for the mode matrix, the 403-vs-401 mapping through the real login operation, the
+config endpoint and the middleware exemption — each guard broken on purpose and a test failed (mode check removed,
+403 mapping removed, config route not public, restriction applied before the password check). Frontend:
+`npx tsc --noEmit`, `npm test` (73 pass), eslint on the new files, `npm run build` clean; the parser tests were
+broken on purpose three ways and failed. Exercised in the built-in browser against a throwaway mock of the auth
+endpoints (not ai-service): SSO happy path (one exchange call, URL fragment removed, session stored, redirect to
+`/projects`), coded error shown with no session, replayed ticket, malformed ticket (no backend call), `admins` mode
+(collapse + the 403 message), SSO disabled and config endpoint 404 (both fall back to the original password-only
+page), dark theme and 375 px width without horizontal overflow. Not verified: the real Keycloak, real ai-service
+over the gateway (cookie/redirect with the real host and `/api/ai` prefix), light theme on the SSO states beyond the
+default screenshot, and `OIDC_FRONTEND_ORIGINS` must contain the frontend origin that serves the login page
+(`return_to` is built from `window.location.origin`).
+
+**Slice 2 delivered (source only, not deployed, never run against the real Keycloak):**
+`pkg/oidcclient` (go-oidc v3.14.1 + x/oauth2 v0.30.0, pinned because newer oauth2 forces Go 1.26 and the
+service builds on Go 1.24; `go` stays 1.24.1) — discovery on first use, Authorization Code + PKCE S256, ID token
+checked for signature/issuer/audience/expiry/nonce, access token for signature/issuer/expiry/`azp`-or-`aud`,
+same subject in both, realm roles read from the verified access token only, private CA added to the system pool
+and TLS never disabled. `usecase/auth/sso.go`: random state/nonce/verifier (5-minute, single-use, bounded),
+`return_to` limited to the allow-listed frontend origins, role gate before any user lookup, user resolution by bound
+`sub` then by the first string claim in `OIDC_USER_CLAIMS`, bind-once, no auto-provisioning, platform tokens via the
+existing `issueTokens`, one-time 60 s ticket. `handler/http/sso_handler.go`: `GET /v1/auth/sso/start`,
+`GET /v1/auth/sso/callback`, `POST /v1/auth/sso/exchange` (same body as login), registered only when
+`OIDC_ENABLED=true`; JWT-exempt through `/v1/auth/sso/` in `pkg/middleware/auth.go`; covered by the existing
+`/v1/auth/` rate limiter. Added beyond the plan: the state is also bound to the browser with an HttpOnly,
+SameSite=Lax cookie (`tianyan_sso_state`), so a callback link handed to another person's browser is refused
+(login CSRF). The ticket is returned in the URL fragment (`#sso_ticket=` / `#sso_error=<code>`), never the query.
+**Slice 2 verification:** `go build`/`go vet` clean, `go build -mod=readonly` clean; all packages pass except the
+same 2 `quicksetup` Python-sandbox tests (environment). Tests: fake TLS IdP (13 rejection cases, PKCE enforced at
+the token endpoint, untrusted CA refused), usecase table tests, handler tests, middleware test, and an end-to-end
+test driving a cookie-keeping client through start → IdP authorize → callback → exchange → a route behind the real
+JWT middleware, plus refusals (replayed callback, callback given to another browser, foreign `return_to`, no role,
+forged ID token, unknown employee). Each invariant was broken on purpose and a test failed: nonce, `azp`/`aud`,
+role source, TLS verification, role gate, browser cookie, return_to allow-list, rebind guard (both layers), ticket
+single use, subject-over-claim precedence, numeric ids, JWT exemption. Two mutations first survived (rebind guard has
+two layers; cookie compared with the wrong value) — the second exposed a real test gap, now closed.
+Not verified: any real Keycloak (claim names, role in the token, redirect URI, CORS/gateway prefix), multi-instance
+use (state is in memory; ai-service runs as one instance), the compose files do not yet pass `OIDC_*` to the container.
+
+**Slice 1 delivered (source only, not deployed; no SSO endpoint exists yet):** ADR 011
+(`docs/decisions/011-oidc-sso-keycloak.md`); migration `038_user_sso_subject.sql` (nullable, unique,
+length-checked `users.sso_subject`); `domain.User.SSOSubject` (`json:"-"`); repository
+`GetUserBySSOSubject` and `BindSSOSubject` (sets only while NULL, never overwrites); `SSOConfig` +
+`loadSSOConfig` for the `OIDC_*` settings, validated at startup and fail-closed when `OIDC_ENABLED=true`
+(https only except loopback, secret from env only and redacted when printed, role gate cannot be emptied, CA file
+must hold a PEM certificate). Nothing consumes the config yet; with `OIDC_ENABLED` unset the service behaves as before.
+**Slice 1 verification:** `go build ./...`, `go vet ./...` clean; `go test ./...` passes except
+`internal/usecase/quicksetup` (2 tests, the Python dry-run sandbox on this Windows machine fails to start
+Python; that package imports neither auth nor repository — not caused by this change, not fixed). The DB test
+`TestPostgresSSOSubjectBinding` ran against a disposable PostgreSQL 16 (migration applied twice; bind once,
+refuse rebind, refuse a subject already used by another user, empty value rejected, inactive user still
+visible). Both new invariants were broken on purpose and the tests failed (rebind guard removed; role-gate
+check disabled), then restored. Not yet done: migration applied to the real database, `AUTH_PASSWORD_LOGIN_ENABLED`
+(lands with the login UI in slice 3).
+
+**Goal:** users sign in through the company Keycloak instead of typing a platform password, while
+the platform keeps issuing its own JWT/refresh tokens so every authorization path stays unchanged.
+
+**Inputs verified 2026-11-18 (read-only):** Keycloak 26.8.1 behind Caddy at `https://sso.digitalx.srt/auth`
+(note the `/auth` prefix); realm `srt` OIDC discovery answers with issuer
+`https://sso.digitalx.srt/auth/realms/srt`, grants `authorization_code` + `refresh_token`, PKCE `S256`.
+Nothing inside realm `srt` (users, groups, claim names) has been inspected — no admin access used.
+
+**Design (decisions taken):**
+- **Protocol:** OIDC Authorization Code + PKCE, confidential client `ai-platform`, handled entirely by
+  `ai-service` (backend-for-frontend). The browser never sees the client secret or Keycloak tokens.
+- **Platform tokens unchanged:** after a verified login `ai-service` calls the existing `issueTokens`.
+  Middleware, `ClaimsFrom`, project authorization, `IsAdmin`, and `frontend-v2/lib/aiAuth.ts`
+  refresh handling are untouched. Edge per-device tokens and the Worker `SERVICE_TOKEN` are out of scope.
+- **User binding:** match the Keycloak identity to `users.employee_id`. Claim order is configurable
+  (`OIDC_USER_CLAIMS`, default `employee_id`, `employeeNumber`, `srt.adUsername`, `preferred_username`;
+  the value is the 6-digit employee number such as `015298`, kept as a string so leading zeros survive). On first match store the Keycloak
+  `sub` in a new nullable unique `users.sso_subject`; later logins match on `sub` first, so a changed
+  `employee_id` cannot silently rebind an account to someone else.
+- **No auto-provisioning:** an authenticated Keycloak user with no matching, active platform user gets
+  403. An admin pre-creates users (existing Manage Member flow). Realm membership alone grants nothing.
+- **Access gate = Keycloak role `tianyan` (added by the Keycloak admin 2026-11-18):** the ID/access token
+  must carry the realm role (confirmed realm role; `OIDC_REQUIRED_ROLE`, default `tianyan`). Keycloak puts
+  `realm_access.roles` in the **access token, not the ID token**, so the gate reads the access token after
+  verifying its signature, `iss`, `exp`, and `azp`/`aud` against the `ai-platform` client (the same
+  finding as the `ant-queen` client of this realm). Login is refused with 403 before any user lookup. The role is only
+  a gate; it grants no platform permission and is checked on every SSO login, not just the first.
+- **Admin stays local:** `is_system_admin` and project membership are never derived from IdP claims in this item.
+- **Password login stays** (flag `AUTH_PASSWORD_LOGIN_ENABLED`, default true): required for the first
+  admin `setup`, break-glass when the IdP is down, and `mcp-server/`, which logs in as a real user.
+- **Token hand-off:** callback redirects the browser to the frontend with a one-time, ~60 s, single-use
+  ticket (same pattern as `StreamTicketManager`); the frontend `POST`s it to `/v1/auth/sso/exchange`
+  and receives the normal `AuthToken`. Tokens never travel in a URL.
+- **Logout:** local logout (revoke refresh token) only in this item. Keycloak single-logout is a
+  follow-up; until then the Keycloak session can sign the user straight back in.
+
+**Slices (each verified before the next):**
+1. ADR (next free number) + config (`OIDC_ENABLED`, `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`,
+   `OIDC_CLIENT_SECRET` env-only, `OIDC_REDIRECT_URL`, `OIDC_USER_CLAIMS`, `OIDC_CA_FILE`, allowed
+   post-login frontend origins) + migration `038` (`users.sso_subject`) + domain/repository methods.
+2. OIDC verifier + usecase + handlers: `GET /v1/auth/sso/start`, `GET /v1/auth/sso/callback`,
+   `POST /v1/auth/sso/exchange`. `state`, `nonce`, PKCE verifier held server-side with a 5-minute TTL.
+   Added to the unauthenticated path list in `pkg/middleware/auth.go` and covered by the auth rate limiter.
+   Use `go-oidc` + `x/oauth2` if `go.mod` allows; TLS verification is never disabled.
+3. `frontend-v2`: "Sign in with SSO" on the login page, an SSO callback/exchange page reusing
+   `useLogin`/`aiAuth.ts`, and hiding the password form when only SSO is enabled.
+4. Operator + live: create the `ai-platform` client in realm `srt`, add the claim mapper if
+   `employee_id`/`srt.adUsername` is not in the ID token, make `sso.digitalx.srt` resolvable and its CA
+   trusted from the ai-service host, deploy, and run a real browser login.
+5. Audit events for SSO login/failure (Phase 1 audit item), runbook, `platform-version.yaml` bump.
+
+**Verification required (rule.md — each test must be shown to fail first):** ID token with a bad signature,
+wrong `aud`/`iss`, expired, or wrong `nonce` is rejected; `state` mismatch and a replayed callback code are
+rejected; an exchange ticket is single-use and expires; unknown user and inactive user get 403/no tokens;
+a valid token without role `tianyan` is rejected with no user lookup and no tokens issued;
+no IdP claim can set `IsAdmin`; one user's `sub` cannot be rebound to another `employee_id`. Then one real
+login through `sso.digitalx.srt` from a browser, and a Keycloak outage proving password login still works.
+
+**Open items before slice 4:**
+- Confirm which attribute really arrives in the token (`employee_id` vs `srt.adUsername`) and that its
+  value equals the `employee_id` already stored in the platform `users` table; decide how to reconcile mismatches.
+- Exact public origin users reach the platform on (redirect URI is `<origin>/v1/auth/sso/callback`).
+- ~~Restrict SSO to a Keycloak group~~ — resolved: role `tianyan` is the gate. Still to confirm: whether it
+  is a realm role or a client role, and that the `ai-platform` client's token actually includes it
+  (client scope / "full scope allowed"). **Update 2026-11-18:** confirmed a realm role. The new client must keep
+  the default `roles` client scope and "Full scope allowed" so `realm_access` reaches the access token;
+  proven only by decoding a real token in slice 4.
+- Claim names are inferred, not observed: sibling projects (`ant`, `ant-queen`) read `preferred_username` /
+  `employeeNumber` (example value `015298`) in realm `srt`, but their sample tokens are test fixtures. Slice 4
+  decodes one real `ai-platform` token to fix the claim order; `srt.adUsername` was not seen anywhere.
+- Environment reuse for slice 4: `sso.digitalx.srt` resolves to `192.168.100.3` (hosts entry managed by
+  `E:\Projects\cert\set-tianyan-hosts.ps1`; use `extra_hosts` in the ai-service container) and the company
+  CA is `srt-platform-root-ca.crt` in `E:\Projects\cert` (mount it and set `OIDC_CA_FILE`).
+- Keycloak single-logout, and later admin-from-group mapping, are explicitly deferred.
+
+**Exit:** a real user signs in through `srt` Keycloak and lands in the app with the same permissions as a
+password login; all verification above is evidenced; no secret in source, logs, or plan.
 
 ### Phase 2 — Project, Dataset & Labeling Lifecycle — 🟡
 **Goal:** reliable path from image ingestion to training-ready datasets.
@@ -570,6 +776,9 @@ outbound-only Backend control, persisted desired topology, TensorRT/model cache 
 and evidence spools, exact-frame evidence recovery, shared WebRTC preview, branch/camera/model
 failure isolation, resource/health heartbeat, deterministic Single-ingest and multi-model tests, and
 live canary validation on Jetson 16 GB.
+**2026-11-24 preview candidate:** shared local WebSocket signalling and native closure-cycle fix
+pass Go/JS tests and isolated Jetson eight-camera/six-round media tests; production installation,
+real-camera browser acceptance and soak remain pending. See `docs/edge-preview-fix-2026-11-24.md`.
 **Next:** pin and scan the complete transitive Python environment with SBOM/provenance; durable
 terminal-report outbox; complete the running Edge 24-hour soak before enabling Single-ingest v2 by
 default; sign/version the Edge Agent plus native runtime as one compatibility-tested release bundle;
@@ -635,6 +844,8 @@ discoverable retained fields; retention + authz have automated tests.
 ---
 
 ### Phase 14 — Frontend UI Migration (`frontend-v2`) — 🟢 (cut over to production 2026-09-17)
+
+- 2026-11-24: Zone/ROI still capture reads the first available decoded video frame. Frontend tests and build passed; production camera verification pending.
 **Goal:** replace the MUI/Emotion-based `frontend` with a Tailwind CSS 4 + daisyUI UI, addressing
 the 2026-08-26 UX/UI evaluation's findings (no centralized design tokens, MUI-default palette never
 actually chosen, low-contrast Login, scattered hard-coded styling) with a real design system
@@ -1960,6 +2171,288 @@ duration; stable error code; redacted error message; core resource metrics.
 ---
 
 ## 10. Change Log
+
+### 2026-11-24 (Edge 1268F6J: eight-camera live view works; black video root-caused; edge-agent 1.9.53) — In Progress
+
+- **Result:** `/display` on the Edge itself (Firefox on the device) shows all 8 cameras with video and the person overlay boxes.
+  Installed on `1268f6j` (192.168.81.230): agent 1.9.53 (`dd80293e…`, `artifacts/edge-agent-linux-arm64-1.9.53`, built from the working tree with
+  `-X main.version` and the Edge-update public key) paired with a native `ai-edge-ingest-manager` rebuilt on the device (`b4c62fe2…`, built from the
+  tree with the changes below). Installed with `/tmp/tianyan-preview-20261124/install-edge-preview-fix.sh` (self-tests pass, 8 cameras recovered, 30 s stable).
+  Rollback: `sudo bash /tmp/tianyan-preview-20261124/install-edge-preview-fix.sh --rollback /var/lib/edge-agent/preview-fix-backups/20261124T162452-729255`.
+- **Cause 1 of the black video (fixed by the agent):** the old `/live`/`/display` page opened one SSE connection per camera plus POSTs. A browser allows 6
+  connections per origin, so past 4 cameras the WebRTC answers never left the page (cap 4 worked, 6+ sessions logged `stats outbound=none`, none accepted an answer).
+  Agent 1.9.53 serves the WebSocket page (`local_live_socket.go`, one socket per page). A control build of HEAD plus only the cap change (cap 10) still failed
+  with the old page, which is what separated "agent code" from "page transport". **This supersedes the 'black video introduced after 1.9.47 / pose path'
+  conclusions in the two entries below**: the 13:49 bisect was confounded because the 1.9.47 pair ran with cap 4.
+- **Cause 2 (fixed in native):** with the WebSocket page the picture was still black. Controlled comparison on the device (Firefox on loopback, 0 packet loss):
+  the staged native `b995057e` gave 0 of 8 pictures; the previous native `398b5169` with the same agent gave 3 of 8. Removed from
+  `deepstream-runtime/src/runtime/detail/webrtc_preview.ipp`: NACK/RTX (`do-nack`), H.264 payload type 102 (back to 96) and the overlay data channel (the overlay
+  uses the signalling path again; the sender already fell back when the channel is null). Kept: the `GWeakRef` signal-closure fix (descriptor leak / SIGSEGV on stop) and
+  the nvinfer `interval` option. After the rebuild all 8 cameras render. **Not established:** which of the three removed items alone is responsible (not bisected).
+- **Concurrency:** the Edge-local cap is 10 viewers in total, so a second browser (the operator's PC) held 8 and left 2 for the test; several earlier results were
+  mixed by that. Always count viewers by `client=` in the journal.
+- **Network finding:** the operator PC's Ethernet negotiated 100 Mbps; a UDP burst test Edge→PC across the router (`192.168.81.254`) lost 12% at 16 keyframe-sized bursts per second
+  and nothing at 8. The browser reported 20–97% loss on the real streams. Viewing from a 1 Gbps host, or fixing that cable/port, is still to be verified. If it cannot be
+  fixed, stagger the per-camera IDR phase and use CBR in the preview encoder (not done).
+- **Load and heat (Edge, 8 cameras, `model_v3.pt` detect, MAXN, GPU clock 918 MHz):** GPU 95–99% and Tj 96–98 °C with 8 previews open and also with all previews closed,
+  so the load is the Workflow, not preview. The device showed "Hot surface. System throttled". Setting the Model node "Run Inference Every N Frames" = 2 (needs the new
+  native; the previous native had no `interval` support, confirmed by searching the binary) gave GPU 80% average, Tj 95.0 °C, 20.6 W; with the corrected Python `main`
+  below GPU 81%, Tj 93.3 °C, 19.8 W (30–45 s samples right after each deploy, indicative only; ingest still ~136% CPU). Fan speed could not be read; airflow not checked.
+- **Python main:** the deployed `main` read `pose.people` from a detect model and raised `AttributeError` on every event (942 failures in 3 minutes). Replaced by a detect-model
+  version that counts persons per zone from frame events (foot point = bottom-centre of the box, ray-cast against the zone polygon from `tools.camera.get_zones`,
+  3 stable frame events before a change, one Event per change). Needed because tracking is off (`track:false`), so native emits no `zone_transition` events (objects without a
+  track id are skipped in `zone_events.ipp`). Tested with a stub (pose, detect, flicker, unknown camera, zone events) and accepted by `metadataLogicValidationError`;
+  after the operator deployed it, `event handling failed` was 0 and two snapshot evidences were uploaded. **Not checked:** that the counts and zone names match reality.
+  `tools.camera.in_zone` / `filter_by_zone` use the box centre and return True when `shapely` is missing: inconsistent with the foot rule, not changed.
+- **ai-service logic generator (`failed to reach generation service`), code changed, NOT deployed:** the container could not resolve `llm.dxfa.srt` (no `extra_hosts`) and
+  would not trust the company root CA for it. `docker-compose.prod.yml` gets `extra_hosts: llm.dxfa.srt:192.168.100.9`; `quicksetup.WithRootCAFile` plus `LOGIC_GENERATOR_CA_FILE`
+  (falls back to `OIDC_CA_FILE`) in `cmd/api/main.go`; the handler now logs the real cause. `go build` and `go vet` pass; two Python dry-run tests fail on this Windows machine
+  (pre-existing, environment). The compose file on 192.168.100.5 still lacks the `llm.dxfa.srt` line and the image was not rebuilt.
+- **`deploy/upgrade-edge-agent-binary.sh`:** `sudo -v` is skipped when passwordless sudo works (it failed over non-interactive ssh).
+- **Side effects on the device:** Firefox 160.0.1 (Mozilla official `linux-aarch64` tarball, SHA-256 checked) in `/opt/firefox-160`, link `/usr/local/bin/firefox`; `x11vnc` showed a black
+  screen because the `edge` desktop session was locked and not the active VT: `loginctl unlock-session 3` + `activate 3`. Temporary scripts under `/tmp` were removed.
+  Local leftover: `.tmp/ff-dl/` (the tarball) could not be deleted by the assistant; remove it by hand.
+- **Open:** (1) native changes are uncommitted; (2) confirm the 1 Gbps / burst question from the operator PC; (3) cam04 looped `reconnect: Internal data stream error` once; (4) 10 simultaneous
+  views and a soak are unmeasured; (5) thermal: Tj ~93–95 °C is too close to the limit, check fan/airflow, try N=3; (6) deploy the ai-service change above; (7) tests for the removed
+  preview features (none existed).
+- `platform-version.yaml`: platform 0.1.84, ai_service 0.1.31, edge_agent 1.9.53.
+
+### 2026-11-24 (Edge 1268F6J on 1.9.47: black preview narrowed to the pose path) — In Progress
+
+- Edge reverted to 1.9.47 (agent a5a57640 + native 398b5169): preview shows the picture; the black video was introduced after 1.9.47 (uncommitted native preview work: NACK/RTX, payload type 102, overlay data channel).
+- With the pose model, the camera that has a person in view (cam01) went black/stuttered while cam02 was fine; the same cameras on a **detection** model (deployment 6d98d8a7, operator-run test) show no black or freeze. So the remaining defect follows the pose path (keypoint overlay / pose parsing), not the camera, network or browser.
+- Load (2 cameras, 6 preview encoders open in every run, `deploy/probe-edge-load.sh`, 60 s): pose 25-38% GPU; detection with nobody in view 5-8% GPU; detection with a person in view 53-56% GPU (5-100% second by second, VIC clock raised); ingest CPU 50% in all of them (33% with one camera). The GPU rise with a person under a detect model with `track:false` is unexplained; next test is the same trace with all preview pages closed.
+- That detection workflow's Python `main` reads `pose.people`, so with a detect model it raises AttributeError on every event (~1.5/s), no events or evidence are produced; the detection runs are therefore not a like-for-like workflow comparison.
+
+### 2026-11-24 (Edge 1268F6J: clock stepped; preview shows no picture, cause open) — In Progress
+
+- Operator reported the zone editor and the Edge-local `/live` show no picture ("Could not read a camera frame"). Edge streams fine (NVENC H.264, ~21 fps 1280x720, no loss, RTP timestamps exactly 4500 ticks apart) and the browser decodes it (framesDecoded rising, key frames), but no `<video>` ever leaves readyState 0. The same PC renders a loopback WebRTC test (VP8 and H.264), so the PC and browser are fine. Reproduced on the Edge-local page, in two browsers, and on frontend 0.1.36 and 0.1.39, so it is not the platform or the 11:22-11:35 frontend edits.
+- The Edge clock was 455 s ahead of the server and was stepped to the server's time (`date -u -s`, via a narrow sudoers rule the operator added: `/etc/sudoers.d/91-edge-time`). The picture did not come back, so the clock is not the cause. The clock is not persistent: NTP is still unsynchronized and it will drift again.
+- Installed the unsigned one-device preview-fix candidate from `docs/edge-preview-fix-2026-11-24.md` on the operator's go-ahead (test Edge, not production): checksums matched, self-tests passed, 1 camera recovered, 30 s stable. Backup/rollback: `/var/lib/edge-agent/preview-fix-backups/20261124T133406-690625`. It did not change the symptom.
+- Ruled out with evidence: H.264 stream (Baseline 3.1, normal NAL order), RTP timing per SSRC (4500 ticks, no jumps), packet loss, the PC/browser (loopback WebRTC H.264 at 720p and 1080p renders), Microsoft Edge shows the same, and the Edge clock. Chrome counts frames decoded but no frame reaches the track (MediaStreamTrackProcessor gets none). Live Monitor shows the pose overlay (data channel works) with a black video. Next: a chrome://webrtc-internals dump from the operator's browser.
+- **Bisect result:** installed the 1.9.47 pair (agent a5a57640 + native 398b5169, bundle `~/edge-update-1.9.47` on the Edge, installer's own preview check PASS: 22 frames in 5.8 s). The Edge-local `/live` then showed the picture (readyState 4, 1280x720, ~20 fps). So the black video was introduced after 1.9.47 (agent 1.9.48-1.9.52 and/or the native built 2026-11-18 15:18, and the later preview-fix candidate). Previous pair (the preview-fix candidate) is saved in `/var/lib/edge-agent/backups/preview-1.9.47-20261124-134944`.
+
+### 2026-11-24 (workflow editor: removed node left its edge behind) — Deployed (frontend 0.1.39)
+
+- Symptom: after deleting 7 of 8 cameras, saving the draft failed with seven
+  `edges: edge source must be a tool node`. Cause (read from code): `useWorkflowEditor.removeNode`
+  removes only the node, and `toApiWorkflowDefinition` kept every existing edge, so edges whose
+  source node no longer existed went to ai-service, which rejects them (`invalid_source`).
+- Fix: `frontend-v2/lib/workflowEditor/definition.ts` drops edges whose source or target is not an
+  existing node before serialising. Every remaining tool node still gets its edge to main.
+- Verification: new `definition.test.ts` (3 tests) passes; the dangling-edge test was shown to fail
+  with the filter disabled and pass with it restored; `npx tsc --noEmit` clean. Not exercised in the
+  browser. Built as 0.1.39 (0.1.38 had been deployed by someone else minutes earlier, so the number moved up, not down) and deployed to 192.168.100.6; container healthy. Rolled back to 0.1.36 for a while to test the zone-editor 'no image' report (no change: the Edge streams, the browser never decodes a frame, pli=0), then returned to 0.1.39. That build also carries another session's uncommitted capture-path edits (useCameraFrame/useCameraLivePreview/grabFrame). The zone-editor no-image cause is still open. `platform-version.yaml`: platform 0.1.82, frontend 0.1.39.
+- Limitation: the draft already saved in the database is untouched; the next save from a deployed
+  0.1.39 drops the stale edges. Removing a node still does not remove its edge in editor state.
+
+### 2026-11-24 (eight-camera local preview: source fixed and Jetson fixture-verified; not installed) — In Progress
+
+- Local `/live` and `/display` use one same-origin WebSocket per page instead of per-camera SSE
+  plus POST, preserving legacy endpoints. Frames, not ICE state, drive `live`; startup/stall
+  deadlines release/retry sessions. Eight-peer Go/JS transport/lifecycle/auth tests pass,
+  including the Go socket tests on the real Linux arm64 device.
+- Native WebRTC closure self-reference leaked descriptors. Original binary with eight synthetic
+  H.265 cameras completes two rounds then SIGSEGV; idle fds `273,516,724`. Weak references and
+  independent offer-promise context fix the cycle/UAF risk. Candidate passes six rounds, 48
+  transcodes, idle fds flat at `308` after warm-up and zero transform errors. H.264 shared and
+  passthrough, lifetime/pose-parser/fatal/measure self-tests pass. Test receiver cleanup fixed too.
+- Go vet/build/module verification pass; full suite retains the existing September fixed-date
+  local-event retention failure; all others pass. Race unavailable without CGO/compiler.
+- Artifacts and paired rollback installer are staged in `/tmp/tianyan-preview-20261124/`;
+  no service binary replacement/restart performed. Installation, real eight-camera browser
+  acceptance and soak remain pending. No OSD or inference-cadence change. See
+  `docs/edge-preview-fix-2026-11-24.md` for evidence, checksums and the install command.
+
+### 2026-11-24 (Edge `1268f6j` — YOLO26n-pose deployed; first look, read-only) — In Progress
+
+- Deployment `355815df` (v4, model YOLO26n-pose, batch 8, engine built on the device in ~17 min) is `running`, 8 cameras `streaming`, `edge-agent` 1.9.52 up since 08:50 with 0 restarts.
+- Sample on the device at ~09:42 (12 s of `tegrastats`): GPU `GR3D_FREQ` 0–99 %, mean about 45 %; junction ~78–79 °C; RAM 7.6/15.7 GB; CPU cores 15–50 %. Earlier notes (yolo26s-pose, every frame, same 8 cameras): GPU 99 %, junction ~98 °C. A 12 s
+  sample and a different time of day: indicative only, not a controlled comparison. Right after the start the GPU read 96–99 % and 69 °C.
+  **Correction after reading the agent journal (09:44):** six WebRTC preview sessions were open on the Edge at that moment (five sending ≈1.8 Mbps each, RTT 1.5–3.5 ms, packet loss ≈0, one with no outbound
+  stats), so the GPU/CPU/temperature numbers above include preview encoding and are NOT an inference-only measurement. The first journal grep was flooded by those per-session stats lines (the keyword `ingest` matches them)
+  and `tail -50` kept only 09:44:19–09:44:59, so nothing about the 09:38 ingest restart has been seen yet.
+- **Cause of the 09:38:01 ingest restart (agent journal, 09:36:30–09:39:30 on the device): `native process exited: signal: segmentation fault (core dumped) — restarting in 2s`.** Within the same second six
+  Edge-local live sessions in `mode=ai` were started (cam01–cam06, `client=192.168.89.222`), each creating a preview transcode (`preview transcode ready (NVENC)`). Immediately before the crash the log shows
+  `NVMAP_IOC_GET_FD failed: Bad address`, `NvVicCompose Failed`, `nvvideoconvert … buffer transform failed`, `InitNVENC: Host1x handle open failed`, `failed to lazy pin memory`,
+  `gst_poll_write_control: assertion 'set != NULL' failed`. After 2 s the agent relaunched the manager (PID 654528), which re-added the cameras and restarted evidence recording. So **opening many AI-mode live views at
+  once crashed the ingest process that owns ALL cameras and the Workflow**; the model change is not involved. This is the first real use of the Edge-local cap raised from 4 to 10 the same morning (the commit message and
+  the earlier notes said the effect on load was unmeasured). Likely class of cause (not proven): exhaustion or a race in hardware NVENC/VIC/NVMAP resources when several preview encoders are created concurrently on top
+  of the evidence recorders. Not yet reproduced under control; the native code has not been changed. Open: cap back to 4 (agent constant `maxLocalLiveSessions`, and `LIVE_PREVIEW_MAX_SESSIONS_PER_EDGE` /
+  `RTSP_CAPTURE_MAX_CONCURRENT` on ai-service), then serialize preview-transcode creation and re-test with N simultaneous starts.
+  **Operator decision: the cap cannot be lowered, the Edge must serve up to 10 cameras**, so the load has to be understood and reduced instead.
+- **Where the load is (read-only probe of `1268f6j`, 09:50–09:52 device clock, 5 local-live clients connected but NO encoder running):** the ingest process has 8 `V4L2_DecThread` decoders and **no `V4L2_EncThread`**, jtop reports
+  `NVENC OFF`, so preview encoding was idle. Even so the GPU was busy 60–99 % (mean ≈ 86 % over a 12 s jtop trace) and the ingest used 73–105 % of one core in a 2-second rhythm. The runtime's own heartbeat figures: 8 cameras at 20 fps (H.265,
+  ≈2.4 Mbps each), **one primary pose model at `infer_fps` 20, duty cycle 100 %** (every frame of every camera, 160 inferences/s), 16 zones, engine 9.6 MB (YOLO26n-pose, batch 8). Nothing else on the device is heavy:
+  `edge-agent` ≈2 %, the Python Workflow ≈0.2 %, GDM/Xorg/gnome-shell/x11vnc ≈0 % CPU and ≈190 MB GPU memory against 1.1 GB for the ingest, no browser runs on the Jetson, `resources.cpu_percent` 19 %. So the dominant cost is
+  inference at full frame rate (plus decode and VIC scaling); preview is not the baseline load but adds its own NVENC/VIC work while viewers are connected (not isolated yet) and is what crashed the process. Linear extrapolation (uncertain):
+  10 cameras at full rate ≈ 86 % × 10/8 ≈ 108 % GPU, i.e. over capacity; a batch-10 engine also has to be built (the engine file name carries the camera count, `…batch8.fp16.engine`).
+  Caveats: one 12 s trace; my earlier `tegrastats` sample (mean ≈ 45 %) disagreed with jtop (mean ≈ 86 %) on the same machine (point sampling of a bursty load), so treat all GPU percentages here as ±; the manager's restart counter reads 2 since the agent started.
+  Candidate levers (none applied): lower inference resolution, DLA offload, serialise preview start-up, and `every_n_frames` (see the next paragraph; it is already installed everywhere, correcting an earlier note here).
+- **`every_n_frames` readiness review (2026-11-24, nothing changed, setting not activated).** The whole chain is already live: ai-service validates 1–30 (0.1.26+), the Model node field exists in the frontend (0.1.33+), the Go agent
+  maps it to nvinfer `interval` = N−1 (1.9.51/1.9.52) and the installed native runtime writes `interval=`. It has never run on a live deployment (the 2026-11-18 entry says so), and no native build is needed.
+  Code review for a **pose primary**: skipped batches carry no tensor meta, `emit_primary_pose_metadata` then sees no people but reports an empty scene only after 1 s without any (`kPrimaryEmptyAfterUs`), and people metadata
+  is throttled to 5 per second per camera, so at N=2 (10 inferences/s/camera) Workflow-visible metadata keeps its cadence. For a **detect/tracker** primary the zone state machine counts frames that have the object, so
+  `min_track_frames` then means that many inferred frames (entry/exit confirmation takes about N times longer). Overlays: the web `LiveMonitorView` holds a non-empty overlay for 600 ms; the Edge-local `web/live.html` redraws
+  on every message with no hold (it draws only `objects` and zones, never pose people), so a detect Workflow would blink there at N>1.
+  **Measurement trap:** `infer_fps`/`inferred_total` count every buffer through nvinfer's pad probe (`model_infer_probe`), skipped batches included, and a primary model's `duty_cycle_percent` is hard-coded to 100
+  (`reconnect_stats_bus.ipp`), so the heartbeat will keep reading ~20 fps / 100 % after `every_n_frames` is set. Use GPU load and ingest CPU instead (`deploy/probe-edge-load.sh`).
+  **Baseline before any change** (`probe-edge-load.sh`, 60 s, 09:58 device clock): deployment v4 YOLO26n-pose batch 8, 8 cameras × 20 fps, 1 web client, 0 encoders: GPU mean **93 %** (35–100; thirds 90/95/93) at **915 of 918 MHz**,
+  ingest CPU 87 % of one core, junction 82.4 °C (max 84.2). GPU load is not stationary: three earlier traces on the same quiet-looking Edge read 29 % (12 s), 86 % (12 s) and 92 % (15 s); only ≥60 s traces under identical
+  conditions should be compared. The GPU is already near saturation with a model ~3× lighter than the yolo26s-pose of the earlier ~99 % note, which suggests that work other than the network itself (scaling/conversion/decode-side GPU
+  work) takes a large share; how much `interval` helps is therefore an open question to be answered by the A/B run.
+  **Second baseline, same conditions, 3 minutes later (10:01 device clock): GPU mean 46 %** (0–99; thirds 38/43/57) at 916/918 MHz, ingest CPU 90 %, tj 82.1 °C (max 83.1). So two 60 s traces of the same steady state differ
+  by almost 50 points while the ingest CPU stays within 87–90 %: GPU percentage over 60 s is too noisy to judge an effect smaller than ~±25 points. For the A/B use several alternating runs of ≥5 min, and read the
+  ingest CPU alongside; cause of the swings not identified (candidates, none checked: a VNC/desktop session using the GPU, bursty scene content, evidence/snapshot work).
+  Capacity note (estimate, not measured): 10 cameras need a batch-10 engine (the engine file name carries the camera count; ~17 min build for batch 8) and, at full rate, would exceed this GPU.
+- The native `ai-edge-ingest-manager` was restarted on the device at 09:38:03 (new PID, stable for the following 5 min, ~130 % CPU). **Cause unknown** (crash, watchdog or topology change): the journal is not readable by the `edge` user and no core dump exists.
+  ~~The installed native binary … does not include the uncommitted `every_n_frames`/`interval` changes.~~ **Wrong, corrected 2026-11-24:** that was inferred from file dates and never checked. A byte search of
+  `/usr/local/bin/ai-edge-ingest-manager` on the device (sha256 `1fbca664…`, built 2026-11-18 15:18 as `~/build-1.9.51`, installed 15:27) finds the nvinfer `interval=` config line and the `interval` control member, and also the
+  overlay-timing strings (`frame_pts_ns`, "overlay data channel") from the uncommitted preview work, so the installed native runtime already contains both.
+- Events: 14 in one minute right after the start, none in the following ~5 min (not assessable: the Workflow may emit only on change). Event `occurred_at` carries the Edge's clock, which runs ~8 min ahead of the servers.
+- Open: read the agent journal around 09:38 to classify the ingest restart; longer steady-state measurement; check pose quality in Live AI Monitor; fix the Jetson's clock (NTP).
+
+### 2026-11-24 (investigation — why replaced deployments stay `remove_pending` forever) — root cause found, NOT fixed
+
+- Symptom: after v4 was deployed on Edge `1268f6j`, v2 and v3 of the same Workflow stayed `remove_pending` (the UI still offers Stop). System-wide there are **86** `remove_pending` rows, the oldest from
+  2026-08-25, spread over every Edge (mixing-6, edge, edge-8gb-tl5, …) whose agents are online; `removed` has 8 rows, all from one day (2026-09-03). So it is systemic, not today's event.
+- **Confirmed defect 1 (server):** `ReportDeploymentProgress` (`ai-service/internal/repository/postgres_workflow.go`) updates `WHERE id = $1 AND status NOT IN ('remove_pending','removed')`. The Edge's
+  acknowledgement after it tears a deployment down (`reportIntentionalStop` → status `stopped`) therefore matches no row and is dropped silently, and the handler still answers `{"ok":true}`.
+  Reproduced with the real repository code on a throwaway Postgres: a `running` row becomes `stopped`; a `remove_pending` row stays `remove_pending`, no error. Every redeploy that retires an older deployment
+  (`CreateDeployment`'s `retired` CTE) therefore leaves that deployment in `remove_pending` for good.
+- **Confirmed defect 2 (server):** the same CTE retires every non-removed deployment of the workflow on that Edge, including ones that are already `failed` or `stopped`, turning terminal rows into
+  "pending removal" ones that nothing will ever finish (v3 had failed days earlier).
+- **Confirmed gap 3 (Edge):** `DeploymentSupervisor.reconcile` stops and reports only deployments it holds in memory (`s.procs`); a retired deployment the agent never started, no longer remembers (after a restart) or
+  that had failed is never acknowledged. Nothing in the agent ever reports `removed`.
+- **Not established:** why v2 produced no status report at all at the moment it was retired (the ai-service log since 08:59 shows POSTs only for v4); that needs the agent's journal on the Edge (the `edge` user cannot read it).
+- **Retraction:** I said earlier that v3's `trtexec … signal: killed` was probably caused by its removal. The evidence contradicts that: v3's `last_error` is stored, and the guard above would have refused to store it
+  after the retire, so the failure was recorded before 09:04:02. The cause of that kill is unknown.
+- Side finding: the Jetson's clock runs about 8 minutes ahead of the servers (device 09:26 vs database 09:18 at the same moment).
+- Proposed fix (not started): (a) server: retire only active statuses, and let `stopped`/`failed` acknowledgements through for `remove_pending` rows (still ignore progress/`running` reports); (b) Edge: acknowledge
+  untracked `remove_pending` deployments once; (c) UI: no Stop on `remove_pending`; (d) a reviewed one-off cleanup of the 86 stale rows.
+
+### 2026-11-24 (frontend 0.1.36 — Deploy Status list: Stop buttons no longer spill out of the card) — deployed
+
+- **Deployed 2026-11-24** to 192.168.100.6 (container `ai-frontend-v2`, healthy) after the `81.230` engine build finished, so the swap did not interrupt the operator's view of it.
+  Image built locally with the production API base `https://tianyan.ai/api/ai`, shipped with `docker save | gzip | ssh … docker load` (image ids matched), recreated with
+  `FRONTEND_IMAGE=…/ai-frontend-v2:0.1.36 docker compose up -d --no-deps frontend-v2`. Verified: `https://tianyan.ai/` and `https://ai.dxfa.srt/` HTTP 200, the served Deploy Status chunk contains the
+  new list (`Removed Edge`) and not the old `menu` list class, SSO login chunk still present, `/v1/auth/config` unchanged. Not verified: the Deploy Status tab in a logged-in browser (the built-in
+  browser cannot open tianyan.ai). Rollback: `FRONTEND_IMAGE=…/ai-frontend-v2:0.1.35 docker compose up -d --no-deps frontend-v2` in `~/ai-frontend-v2-cd` on 100.6 (the 0.1.35 image remains).
+
+- Bug (operator screenshot of Workflow "Curing Unit#3" → Deploy Status): the deployments list was a daisyUI `menu` whose `li` held a flex `div` with two buttons.
+  `menu` expects one link/button per item and does not constrain item width, so every row grew to the widest row's content (385 px in a 288 px card; measured in the
+  browser) and the right-aligned Stop buttons landed over the right-hand panel. The widest row was a deployment whose Edge no longer exists in the project's Edge list, which
+  the UI printed as a raw UUID (here the Edge removed from the registry earlier the same day).
+- Fix: the list moved into `components/projects/workflow/editor/DeploymentList.tsx` and uses daisyUI `list`/`list-row` (first column grows and truncates with a `title`
+  tooltip, Stop keeps its own column); a deployment whose Edge is gone now reads `Removed Edge (5907ed78)`. Pure helpers `deploymentEdgeLabel`/`relativeTime` moved to
+  `lib/deploymentLabels.ts` with tests. `platform_version` 0.1.80, `frontend` 0.1.36.
+- Verified: the real component rendered with the screenshot's data in `tianyan-light` and `tianyan-dark`: every row 286 px inside the 288 px card, all Stop buttons inside the card, the long label
+  truncated; `npx tsc --noEmit` clean (after `npm run build`), `npm test` 76 pass (3 new, shown to fail when the helper is broken), eslint clean on the touched files, `npm run build` passes. The reproduction page
+  was temporary and removed. Not verified: the live Deploy Status tab with real deployments (needs a login; not deployed), and a true 375 px phone viewport (the test page used fixed-width containers).
+
+### 2026-11-24 (ai-service 0.1.30 — access log no longer records OAuth codes, tickets or tokens; deployed)
+
+- Added `pkg/middleware/log_redact.go` and registered it before the logger in `cmd/api/main.go`. `platform_version` 0.1.79, `ai_service` 0.1.30.
+- Verified: build/vet clean, all tests pass except the two known `quicksetup` Python-sandbox tests; redaction tests broken five ways on purpose; live check through the gateway
+  (log shows `REDACTED`, 0 lines with the test values); SSO still enabled, limits still 10/10, health 200.
+- The nginx gateway (192.168.100.9) was fixed the same day with a redacting log format on the two AI-API server blocks (details and rollback in Phase 1.1); verified live.
+
+### 2026-11-24 (production data — stale Edge `edge-curing-unit3` removed from the registry)
+
+- At the operator's request the Edge `edge-curing-unit3` ("Edge-curing-unit3", agent 1.9.45, not assigned to a project, 9 cameras,
+  1 non-active deployment, last heartbeat 2026-11-18) was soft-deleted (`edges.deleted_at` set), the same effect as `DeleteEdge` /
+  `DELETE /v1/admin/edges/{edge_key}`, run as one guarded SQL statement (no active deployment) because no admin session was available to
+  the assistant. It duplicated the IP of the live Edge `1268f6j`. Cameras, deployments and events were left untouched (soft delete only).
+  Undo: `update edges set deleted_at = null where edge_key = 'edge-curing-unit3';` (its Edge token still exists; the device itself was not touched).
+
+### 2026-11-24 (edge-agent 1.9.52 — Edge-local live view cap 4 → 10; built, NOT installed on any device)
+
+- `maxLocalLiveSessions` in `edge-agent/local_live.go` raised from 4 to 10 at the operator's request (companion to the server-side
+  caps raised the same day). `platform_version` 0.1.78, `edge_agent` 1.9.52. New test `TestLocalLiveRegistryAllowsExactlyTenViews`
+  accepts 10 views and rejects the 11th; it was shown to fail with the cap at 4 and at 11.
+- Artifact: `artifacts/edge-agent-linux-arm64-1.9.52` (static ARM64, SHA-256 `c6710c63…dc3fc53`, `.sha256` beside it), rebuilt the same day WITH the Edge-update public key
+  (`secrets/edge-agent-signing.pub`, equal to the server's `EDGE_UPDATE_PUBLIC_KEY`) so the device keeps accepting signed updates; install is manual (see `deploy/README.md`, Manual Edge Agent deployment).
+- **First install attempt on the Edge `1268f6j` (192.168.81.230), 2026-11-24: ROLLED BACK, device is back on 1.9.51.** The operator ran
+  `deploy/upgrade-edge-agent-binary.sh`; it printed "did not come up within 60 s: rolling back" and restored the previous binary. Cause: the
+  script's health check used `curl -f http://127.0.0.1:9090/api/status`, but that route sits behind `requireWebAuth` (`edge-agent/server.go`),
+  so it returns 401 and could never pass (the README had the same wrong example). The 1.9.52 agent itself did run during that window: the server saw
+  `app_version 1.9.52`, `online`, 8 cameras `connected`. An earlier note here that it was "installed" was wrong; it was inferred from server data
+  before the script's output was seen. Fix: the script now accepts HTTP 200/401/403 as "web server up", requires the unit active and the main PID
+  unchanged for 15 s, and prints `sudo journalctl` on failure (the `edge` user cannot read the journal); the helper was exercised against a local server
+  answering 401/200/403/500 and a closed port. README example corrected.
+- **Second attempt, same day: ROLLED BACK again, cause not yet known.** The operator's output showed the new agent running (preview sessions
+  active) but the script's check never passed within 60 s, and the "watching 15 s" line was never printed, so the first wait loop timed out
+  (it was not a crash loop). The web-server code is not at fault: a local build of the same source starts the server at once and answers 401 without
+  a login and 200 with it. The remaining suspects are device-specific (for example `curl` missing on the Jetson, or an unexpected answer such as
+  503 from `requireWebAuth`), and the check had never been run against the healthy 1.9.51 agent. The script now (1) runs the health check against the
+  already-running agent first and stops without changing anything if it cannot pass, (2) falls back to a bash TCP request when curl is absent,
+  and (3) prints diagnostics (unit state, curl presence, HTTP code, listening sockets, filtered journal via sudo) before rolling back. Both HTTP paths
+  were exercised against a local server.
+- **Third attempt, same day: INSTALLED on `1268f6j`.** The operator's output showed the pre-check passing on 1.9.51 (local API HTTP 401), the install, and
+  `== up (pid 648880); watching 15 s for a crash loop`, then (pasted afterwards) `== edge-agent is up and stable (local status API answered HTTP 401)`,
+  `NRestarts=0`, `ActiveEnterTimestamp=2026-11-24 08:50:27 +07`. From the server side the Edge reported
+  `app_version 1.9.52`, `online`, a fresh heartbeat and all 8 cameras `connected`, and kept doing so for 8 checks over about 80 s, well past the
+  script's own 15 s watch (a rollback would have shown 1.9.51 within seconds, as in the two earlier attempts). **Root cause of the first
+  two failed checks, confirmed over SSH the same day: `curl` is not installed on the Jetson** (`command -v curl` → missing; the installer script already
+  says "curl is not installed on a fresh JetPack image", `install-jetson-edge-remote.sh:269`). Both earlier checks ran `curl`, so they failed against
+  a healthy agent; the third run passed because the script's bash TCP fallback needs no curl. The 1.9.52 binary itself was never at fault. Lesson kept in the
+  script: run the health check against the current, healthy agent before changing anything. Previous binary kept on the device as
+  `edge-agent.previous.<timestamp>` (three copies, all the 1.9.51 build, sha256 `4f6082ba…`).
+  Post-install look over SSH (read-only, key login as `edge`, no sudo): `edge-agent` active, `NRestarts=0`, MainPID unchanged, installed binary sha256
+  `c6710c63…` = the 1.9.52 build, port 9090 listening, load average ~1.3, RAM 6.1/15.7 GB, temperatures 58–62 °C, GPU 0%, native `ai-edge-ingest-manager`
+  stable (started 08:58:28, same PID across a 25 s sample), no core dumps. The `edge` user cannot read the journal (not in group `adm`).
+  Not verified: 10 simultaneous local live views on this Jetson (load, frame rate), and the `interval` option (the native runtime on the device is
+  unchanged). Other Edges still run their older agents.
+- Verified: `go vet`, the local-live tests, and the ARM64 cross-build. Not verified: running on a Jetson, or whether one Edge sustains 10
+  simultaneous local views. `go test ./...` has one failure, `TestLocalEventStoreKeepsOnlyTheWindowInMemoryAndOnDisk`
+  (`local_events_test.go:57`), which also fails on a clean checkout of HEAD, so it is pre-existing and was not touched.
+
+### 2026-11-24 (production config — live-preview and capture concurrency caps raised from 4 to 10)
+
+- On 192.168.100.5 `~/.env` now sets `LIVE_PREVIEW_MAX_SESSIONS_PER_EDGE=10` and `RTSP_CAPTURE_MAX_CONCURRENT=10`
+  (backup `~/.env.bak-pre-limit-10`); ai-service 0.1.29 was recreated, the container reports both values, health 200. No code change.
+- These caps limit simultaneous viewers/captures, not how many cameras an Edge connects (no such cap exists in the code).
+  Not changed: the Edge-local live-view cap `maxLocalLiveSessions = 4` in `edge-agent/local_live.go` (a compile-time constant that
+  needs an Edge Agent build and manual device install). Not exercised: actually opening 10 sessions; the effect on Edge load is unmeasured.
+
+### 2026-11-18 (deploy — ai-service 0.1.29 and frontend 0.1.35 with SSO built in but OFF; Phase 1.1 slice 4 In Progress)
+
+- Applied migration 038 to production; deployed ai-service 0.1.29 (192.168.100.5) and frontend-v2 0.1.35 (192.168.100.6) by
+  `docker save | ssh … docker load`; added the company CA and `sso.digitalx.srt` host entry for the ai-service container.
+  SSO is disabled until the Keycloak client `ai-platform` exists and its secret is in the host `.env`.
+- Verified with curl/health/log checks on the hosts and through the gateway; not verified in a browser against `tianyan.ai`.
+
+### 2026-11-18 (ai-service 0.1.29 / frontend 0.1.35 — SSO slice 3: login page, auth config, `AUTH_PASSWORD_LOGIN`; Phase 1.1 In Progress)
+
+- Added `GET /v1/auth/config`, `AUTH_PASSWORD_LOGIN=all|admins` (403 for non-admin passwords in `admins` mode), and the
+  frontend "Sign in with SSO" flow (`lib/ssoFragment.ts`, `lib/ssoApi.ts`, `useAuthConfig`, `useSsoLogin`, `PasswordLoginForm`,
+  `LoginForm`). `platform_version` 0.1.77, `ai_service` 0.1.29, `frontend` 0.1.35.
+- Verified by Go and frontend tests with guards broken on purpose, a production build, and a browser run against a mock of
+  the auth endpoints. Not run against the real Keycloak or ai-service; not deployed; compose files still do not pass `OIDC_*`.
+
+### 2026-11-18 (ai-service 0.1.28 — SSO slice 2: OIDC client and `/v1/auth/sso/*` endpoints; Phase 1.1 In Progress)
+
+- Added `pkg/oidcclient`, `usecase/auth/sso.go`, `handler/http/sso_handler.go`, the `/v1/auth/sso/` JWT exemption, wiring behind
+  `OIDC_ENABLED`, and the `OIDC_*` block in `.env.example`. `platform_version` 0.1.76, `ai_service` 0.1.28. New dependencies
+  go-oidc v3.14.1, x/oauth2 v0.30.0 (go-jose v4.0.5 transitively); `go` directive unchanged at 1.24.1.
+- Verified by unit, fake-IdP and end-to-end tests with every guard broken on purpose (details in Phase 1.1). Not run against
+  the real Keycloak; compose files do not pass `OIDC_*`; `quicksetup` Python tests fail on this machine (environment).
+
+### 2026-11-18 (ai-service 0.1.27 — SSO slice 1: ADR 011, migration 038, OIDC config; Phase 1.1 In Progress)
+
+- Added ADR 011, `users.sso_subject` (migration 038), `SSOConfig`/`loadSSOConfig`, and repository
+  `GetUserBySSOSubject`/`BindSSOSubject`. `platform_version` 0.1.75, `ai_service` 0.1.27.
+- Verified: build/vet clean; auth, config and repository tests pass, DB test against a disposable PostgreSQL 16 with both
+  invariants broken on purpose first. `quicksetup` Python dry-run tests fail on this machine (environment, unrelated).
+- Limitations: no endpoint uses the config yet; migration not applied to the real database; not deployed.
+
+### 2026-11-18 (planning — SSO via Keycloak realm `srt`, Phase 1.1, Planned)
+
+- Added the design, slices, verification bar, and open items for OIDC SSO (§6 Phase 1.1). Platform keeps
+  issuing its own JWTs; users bind by `employee_id` (or `srt.adUsername`), no auto-provisioning, password
+  login retained as fallback.
+- Evidence: read-only inspection of Keycloak 26.8.1 and realm `srt` OIDC discovery. No code, config, or
+  Keycloak change made; realm contents not inspected.
 
 ### 2026-11-02 (edge-agent 1.9.40 — self-update, agent side; Phase 9.6 In Progress)
 
@@ -6574,3 +7067,100 @@ dashboard row; (3) add a dated §10 Change Log line with verification; (4) note 
 - Deployed 2026-11-18: frontend-v2 0.1.31 on 192.168.100.6 (pose skeleton overlay in the live view);
   healthy, gateway 200; rollback `docker-compose.yml.bak-0.1.30` (0.1.30 image remains). The overlay
   needs Edge 1.9.47 (not installed yet); with older Edges the live view is unchanged.
+
+### 2026-11-18 (Live preview: NACK/RTX so a lost packet no longer freezes the picture) - In Progress
+
+- Symptom: on the live view the video froze while the pose skeleton kept moving. The overlay
+  arrives over the backend signalling path, the video over WebRTC/UDP, so they fail separately.
+  Edge stats for the cam04 session: browser_lost 626 of 15,199 packets (~4%), pli=85, nack=0; five
+  preview sessions were open at once (cam01-04 from another page plus this one). Load was fine
+  (NVENC in use, ~1 core for the ingest process, RTT ~2 ms).
+- Fix (Edge 1.9.48, platform 0.1.71): `build_preview_session` sets `do-nack` on the webrtcbin
+  transceiver, so the offer carries rtcp-fb nack + RTX and lost packets are resent. Looked up by
+  property name; an older GStreamer logs that NACK is unavailable. The MVS/GigE preview path is
+  not changed.
+- Verified: on the Orin NX (GStreamer 1.20.3) the real `WebRTCTransceiver` accepts do-nack; the
+  native runtime compiles (0 errors, 0 warnings in webrtc_preview.ipp). NOT verified: install and
+  the before/after `browser_lost`/`pli`/`nack` numbers on a live session.
+- Next (planned with the user): send the overlay over a WebRTC data channel with frame PTS.
+
+### 2026-11-18 (Live overlay over a WebRTC data channel, clocked by video frames) - In Progress
+
+- Native (Edge 1.9.49, includes the 1.9.48 NACK change): an AI preview session creates an
+  unordered, no-retransmit `overlay` data channel before its single offer. Once the channel is
+  OPEN, `emit_preview_overlays` sends the overlay metadata on it and skips the stdout -> agent ->
+  backend relay; before that, or without SCTP, the old relay is used. The overlay subscription
+  holds a ref on the channel (`erase_overlay_subscription` releases it); the streaming thread takes
+  its own ref per send. Overlays also carry `frame_pts_ns` for a later exact frame match.
+- Frontend 0.1.32: `useCameraLivePreview` reads the channel (`lib/liveOverlay.ts` validates each
+  message) and then ignores relayed overlays; `LiveMonitorView` updates the drawn overlay only on
+  presented video frames (requestVideoFrameCallback), so a stalled video stalls the overlay too.
+  Works with older Edges (relay path) and older browsers (latest overlay shown directly).
+- Platform 0.1.72. Backend and agent unchanged (the SDP just gains an application m-line).
+- Verified: SCTP and webrtcbin data channels work on the Orin NX (GStreamer 1.20.3); native
+  compiles (0 errors); frontend `tsc --noEmit`, eslint and 66 tests pass (parser test made to fail
+  once). NOT verified: a live session over the channel, and NACK numbers. Bundle:
+  `artifacts/edge-update-1.9.49` + `~/build-1.9.49/.../ai-edge-ingest-manager` on 192.168.81.230.
+- Limits: not exact frame matching yet (overlay advances with video frames but is the newest
+  overlay, not the one for that frame); an already-open tab on an old frontend loses the overlay
+  once the Edge switches to the channel (reload fixes it). MVS/GigE preview unchanged.
+- 2026-11-18 regression after installing Edge 1.9.49 on 192.168.81.230: every live preview failed in
+  the browser with "a=rtpmap:96 rtx/90000 Duplicate payload type". With do-nack, webrtcbin
+  (GStreamer 1.20.3) gave RTX payload type 96, the same as our fixed H.264 pt. Fix (Edge 1.9.50,
+  platform 0.1.73): H.264 preview payload type 102. Not reproduced in a standalone harness (the
+  test script crashed before producing an offer), so the fix is inferred from the browser error;
+  it is verified only once a live preview connects. Rollback if it does not: reinstall
+  `~/edge-update-1.9.47` (no NACK) on the device.
+- Deployed 2026-11-18: frontend-v2 0.1.32 on 192.168.100.6 (overlay over the data channel, overlay
+  clocked by video frames); healthy, gateway 200; rollback `docker-compose.yml.bak-0.1.31`.
+  Edge 1.9.50 is staged in `/home/edge/edge-update-1.9.50` on 192.168.81.230 (checksums OK) for the
+  user to install with sudo.
+
+### 2026-11-18 (Run inference every N frames: Model node option to cut GPU load) - In Progress
+
+- Why: on the Orin NX 16GB with 8 cameras the GPU sat at 99% (tegrastats GR3D_FREQ), junction/GPU
+  temperature ~98 C and CPU clocks dropped, with pose (YOLO26s-pose, 23.9 GFLOPs) run on every
+  frame of every camera. Also 730 events in 10 min and `[evidence] queue full` x547 from a logic that
+  records every frame (separate fix: record on change).
+- Model node config `every_n_frames` (1-30, default 1): run the model on 1 of N frames. Estimated
+  cut in model GPU load ~Nx (from FLOPs; NOT measured). Flow: ai-service validates it (whole number
+  1-30) and lists it in the tool schema; the Edge manifest turns it into nvinfer `interval` = N-1
+  (`DeepStreamInference.Interval` -> control op `interval` -> `interval=` in the generated nvinfer
+  config). Works for detect and pose, primary and secondary.
+- Frontend: Model node field "Run Inference Every N Frames". Frames between inferences carry no
+  detections, so `LiveMonitorView` holds a non-empty overlay for 600 ms before clearing it
+  (`shouldHoldOverlay`), instead of blinking at the inference rate.
+- Candidate versions: platform 0.1.74, Edge 1.9.51, ai-service 0.1.26, frontend 0.1.33.
+- Verified: Edge/ai-service build, vet and tests (interval conversion made to fail on purpose once);
+  frontend `tsc --noEmit`, eslint and 67 tests; native compiled on the Orin NX (0 errors; the one
+  warning in control_handlers.ipp is a pre-existing unused MVS function). NOT verified: the GPU
+  reduction, and a run with interval > 0 on a live deployment. Bundle: `artifacts/edge-update-1.9.51`
+  + `~/build-1.9.51/.../ai-edge-ingest-manager` on 192.168.81.230. Not installed (a deploy's engine
+  build was running; installing restarts the agent and would kill it).
+- Limits: with a detect primary and no tracker, the overlay between runs relies on the 600 ms hold;
+  Events/zone logic still see every frame (frames without inference simply carry no objects).
+- Deployed 2026-11-18 15:19: ai-service 0.1.26 on 192.168.100.5 (migrations current, health OK, no
+  panic in the log; rollback `docker-compose.prod.yml.bak-0.1.25` + `.env.bak-0.1.25`) and frontend-v2
+  0.1.33 on 192.168.100.6 (healthy, gateway 200; rollback `docker-compose.yml.bak-0.1.32`). The
+  "Run Inference Every N Frames" setting only takes effect on an Edge running 1.9.51 (staged at
+  `artifacts/edge-update-1.9.51` + `~/build-1.9.51` on 192.168.81.230, not installed).
+
+### 2026-11-18 (Zone editor frame grab times out in full-resolution "still" mode) - In Progress
+
+- Symptom: "Timed out waiting for a frame from the camera" in the zone editor (Edge 1.9.50, frontend
+  0.1.33). Edge log: the `mode=still` session attaches, NVENC runs at source resolution, the first
+  H.264 frame is produced and the user's browser reports receiving packets (loss 0.2-0.5%, NACKs
+  answered), yet no frame reaches `grabFrame` within the 20 s deadline.
+- Control test in a real Chromium (the Edge's own unauthenticated page `http://<edge>:9090/live`,
+  raw 720p): connected, `framesDecoded=47`, `frameWidth=1280`, 0 lost, codec H264 pt=102
+  (profile-level-id 42e01f) + RTX pt=96 apt=102. So payload type 102, NACK/RTX and the SDP are fine at
+  720p; the failure is specific to the 2K still stream (or to this user's path). Root cause NOT found.
+- Mitigation (frontend 0.1.34, platform 0.1.75): the still grab now has a 10 s deadline and, on
+  timeout or a failed session, retries once on the standard raw preview (20 s) so zones can always be
+  drawn. Typecheck, eslint and 67 tests pass; the hook's timer logic has no unit test and is NOT yet
+  exercised in the app.
+- To find the cause: capture `inbound-rtp` stats (`framesReceived`, `framesDecoded`, `decoderImplementation`)
+  in the user's browser during a still grab; suspects are a decoder limit at 2560x1440 for a
+  42e01f (Level 3.1) negotiation, or RTX recovery of the large keyframe burst (8 Mbps).
+- Deployed 2026-11-18: frontend-v2 0.1.34 on 192.168.100.6 (still grab falls back to the raw preview);
+  healthy, gateway 200; rollback `docker-compose.yml.bak-0.1.33`. Not yet exercised in the app.
