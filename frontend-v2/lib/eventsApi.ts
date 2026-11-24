@@ -1,6 +1,12 @@
 "use client";
 
 import { aiFetch } from "@/lib/aiAuth";
+import {
+  chunkEventIds,
+  emptyImportResult,
+  mergeImportResults,
+  type EventImportResult,
+} from "@/lib/eventImport";
 
 export type PersistenceMode = "none" | "full_payload" | "aggregate_only";
 
@@ -109,4 +115,33 @@ export async function listEventEvidence(
   const body = await res.json().catch(() => null);
   if (!res.ok) throw new Error(await readError(res, "Failed to load evidence"));
   return Array.isArray(body?.data) ? (body.data as EventEvidence[]) : [];
+}
+
+/**
+ * `POST /v1/projects/{key}/datasets/{id}/images/from-events` — copy the snapshot of each Event into the
+ * dataset (so it outlives the Event's retention). More than 100 ids are sent as several requests and the
+ * results merged; a failed request throws, and whatever earlier requests imported stays in the dataset
+ * (re-running is safe: already-imported Events come back under `existing`).
+ */
+export async function importEventsToDataset(
+  projectKey: string,
+  datasetId: string,
+  eventIds: readonly string[]
+): Promise<EventImportResult> {
+  const parts: EventImportResult[] = [];
+  for (const chunk of chunkEventIds(eventIds)) {
+    const res = await aiFetch(
+      `/projects/${encodeURIComponent(projectKey)}/datasets/${encodeURIComponent(datasetId)}/images/from-events`,
+      { method: "POST", body: { event_ids: chunk } }
+    );
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(await readError(res, "Failed to add events to the dataset"));
+    const data = body?.data;
+    parts.push({
+      imported: Array.isArray(data?.imported) ? data.imported : [],
+      existing: Array.isArray(data?.existing) ? data.existing : [],
+      skipped: Array.isArray(data?.skipped) ? data.skipped : [],
+    });
+  }
+  return parts.length > 0 ? mergeImportResults(parts) : emptyImportResult();
 }

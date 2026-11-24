@@ -26,12 +26,12 @@ async function readError(res: Response, fallback: string): Promise<string> {
 /**
  * Start an auto-label pass: a `predict` job over `datasetId` with
  * `save_annotations: true`, so the model's detections are written into the
- * dataset as real (`source: "ai_assist"`) annotations. Returns the job id;
+ * dataset as real (`source: "ai_assist"`) annotations — only for `imageIds` when given. Returns the job id;
  * poll `getJob` for progress. `POST /v1/projects/{key}/jobs`.
  */
 export async function createAutoLabelJob(
   projectKey: string,
-  input: { datasetId: string; modelVersionId: string; confidence?: number }
+  input: { datasetId: string; modelVersionId: string; confidence?: number; imageIds?: string[] }
 ): Promise<Job> {
   const res = await aiFetch(`/projects/${encodeURIComponent(projectKey)}/jobs`, {
     method: "POST",
@@ -41,6 +41,8 @@ export async function createAutoLabelJob(
       model_version_id: input.modelVersionId,
       ...(input.confidence != null ? { confidence: input.confidence } : {}),
       save_annotations: true,
+      // Limits the pass to these images (at most 500); omitted = every image in the dataset.
+      ...(input.imageIds && input.imageIds.length > 0 ? { image_ids: input.imageIds } : {}),
     },
   });
   const body = await res.json().catch(() => null);

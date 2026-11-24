@@ -24,7 +24,14 @@ function formatDateTime(iso: string): string {
   }
 }
 
-export function EventRow({ projectKey, event }: { projectKey: string; event: WorkflowEvent }) {
+interface EventRowProps {
+  projectKey: string;
+  event: WorkflowEvent;
+  selected: boolean;
+  onToggleSelected: () => void;
+}
+
+export function EventRow({ projectKey, event, selected, onToggleSelected }: EventRowProps) {
   const [open, setOpen] = useState(false);
   const [evidence, setEvidence] = useState<EventEvidence[] | null>(null);
   const [evidenceLoading, setEvidenceLoading] = useState(false);
@@ -71,6 +78,15 @@ export function EventRow({ projectKey, event }: { projectKey: string; event: Wor
   return (
     <>
       <tr className="cursor-pointer hover:bg-base-200/50" onClick={toggle}>
+        <td className="w-8" onClick={(e) => e.stopPropagation()}>
+          <input
+            type="checkbox"
+            className="checkbox checkbox-xs"
+            checked={selected}
+            onChange={onToggleSelected}
+            aria-label={`Select event ${event.event_id}`}
+          />
+        </td>
         <td className="w-8">
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </td>
@@ -90,7 +106,7 @@ export function EventRow({ projectKey, event }: { projectKey: string; event: Wor
       </tr>
       {open && (
         <tr>
-          <td colSpan={8} className="bg-base-200/40">
+          <td colSpan={9} className="bg-base-200/40">
             <div className="flex flex-col gap-3 px-2 py-3">
               <div>
                 <p className="mb-1 font-mono text-[0.65rem] tracking-wide text-base-content/45 uppercase">
