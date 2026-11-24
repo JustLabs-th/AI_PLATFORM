@@ -15,6 +15,17 @@ from worker.dataset import _fetch_export, _download_image, _tls_verify
 log = logging.getLogger("predict_job")
 
 
+def _scope_images(images: list[dict[str, Any]], image_ids: Any) -> list[dict[str, Any]]:
+    """Keep only the requested images; no list (or an empty one) keeps every image."""
+    if not image_ids:
+        return images
+    wanted = {str(i) for i in image_ids}
+    scoped = [img for img in images if str(img.get("id")) in wanted]
+    if not scoped:
+        raise RuntimeError("none of the requested images were found in the dataset")
+    return scoped
+
+
 def predict_job(
     payload: dict[str, Any],
     report: Callable[[int, str, Optional[dict[str, Any]]], None],
@@ -64,6 +75,10 @@ def predict_job(
             images = [img for img in images if img["id"] == image_id_filter]
             if not images:
                 raise RuntimeError(f"image {image_id_filter} not found in dataset")
+
+        # Scope to a list of images (pre-annotating images just imported from Event evidence) so images
+        # that already carry annotations are not predicted on again. Absent/empty = the whole dataset.
+        images = _scope_images(images, payload.get("imageIds"))
 
         # Build class_name → label_id map (lowercase for case-insensitive match)
         name_to_label_id: dict[str, str] = {}
