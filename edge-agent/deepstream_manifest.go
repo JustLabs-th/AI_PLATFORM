@@ -49,6 +49,22 @@ type DeepStreamInference struct {
 	IoU        float64  `json:"iou"`
 	MaxObjects int      `json:"max_objects"`
 	ClassNames []string `json:"class_names,omitempty"`
+	// Interval is nvinfer's `interval`: how many consecutive batches to skip between two
+	// inferences (0 = every frame). Authors set "every_n_frames"; Interval is N-1.
+	Interval int `json:"interval,omitempty"`
+}
+
+// deepStreamInterval converts the Model node's "every_n_frames" (run inference on 1 of N
+// frames, default 1) into nvinfer's skip count, clamped to 0..29.
+func deepStreamInterval(value any) int {
+	n := intValue(value, 1)
+	if n < 1 {
+		n = 1
+	}
+	if n > 30 {
+		n = 30
+	}
+	return n - 1
 }
 
 type DeepStreamModel struct {
@@ -205,7 +221,8 @@ func compileDeepStreamManifest(definitionJSON []byte, deployment DeploymentDTO, 
 		}
 		inference := DeepStreamInference{ToolKey: toolKey, ModelPath: modelPath,
 			EnginePath: strings.TrimSuffix(modelPath, filepath.Ext(modelPath)) + fmt.Sprintf(".batch%d.fp16.engine", len(sources)),
-			Precision:  "fp16", Confidence: floatValue(modelCfg["confidence"], .5), IoU: floatValue(modelCfg["iou"], .45), MaxObjects: intValue(modelCfg["max_det"], 300), ClassNames: classNames}
+			Precision:  "fp16", Confidence: floatValue(modelCfg["confidence"], .5), IoU: floatValue(modelCfg["iou"], .45), MaxObjects: intValue(modelCfg["max_det"], 300), ClassNames: classNames,
+			Interval: deepStreamInterval(modelCfg["every_n_frames"])}
 		model := DeepStreamModel{DeepStreamInference: inference, Task: task, Stage: stage,
 			OperateOn: stringValue(modelCfg["operate_on"]), TriggerModel: stringValue(modelCfg["trigger_model"]),
 			TriggerClasses: stringSliceValue(modelCfg["trigger_classes"]), ActivationMS: intValue(modelCfg["activation_ms"], 5000)}

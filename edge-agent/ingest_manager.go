@@ -176,6 +176,7 @@ type ingestInferenceSpec struct {
 	MaxObjects int      `json:"max_objects,omitempty"`
 	NumClasses int      `json:"num_classes,omitempty"`
 	ClassNames []string `json:"class_names,omitempty"`
+	Interval   int      `json:"interval,omitempty"` // nvinfer interval: batches skipped between inferences
 }
 
 type ingestModelSpec struct {
@@ -316,6 +317,7 @@ func branchInferenceSpec(branch EdgeWorkflowBranch) *ingestInferenceSpec {
 		MaxObjects: branch.Inference.MaxObjects,
 		NumClasses: len(branch.Inference.ClassNames),
 		ClassNames: append([]string(nil), branch.Inference.ClassNames...),
+		Interval:   branch.Inference.Interval,
 	}
 }
 
@@ -342,7 +344,7 @@ func branchModelSpecs(branch EdgeWorkflowBranch) []ingestModelSpec {
 		result = append(result, ingestModelSpec{ToolKey: model.ToolKey, Task: model.Task, Stage: model.Stage,
 			OperateOn: model.OperateOn, TriggerModel: model.TriggerModel, TriggerClasses: append([]string(nil), model.TriggerClasses...), ActivationMS: model.ActivationMS,
 			Inference: ingestInferenceSpec{EnginePath: engine, Confidence: model.Confidence, IoU: model.IoU, MaxObjects: model.MaxObjects,
-				NumClasses: len(model.ClassNames), ClassNames: append([]string(nil), model.ClassNames...)}})
+				NumClasses: len(model.ClassNames), ClassNames: append([]string(nil), model.ClassNames...), Interval: model.Interval}})
 	}
 	return result
 }

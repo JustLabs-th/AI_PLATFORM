@@ -56,6 +56,7 @@
 </header>
 <main id="grid"></main>
 <div id="zoom" hidden><img alt=""></div>
+<script src="/api/live/socket.js"></script>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -244,58 +245,34 @@ async function renderLatest(body, w) {
 
 // live widget: the same local WebRTC path as /live.
 function startLive(body, w) {
-  body.innerHTML = `<div class="live"><video autoplay muted playsinline></video><svg></svg><span class="badge state">connecting</span></div>`;
+  body.innerHTML = '<div class="live"><video autoplay muted playsinline></video><svg></svg><span class="badge state">connecting</span></div>';
   const video = body.querySelector("video"), svg = body.querySelector("svg"), state = body.querySelector(".state");
-  let source = null, peer = null, sessionId = "", stopped = false, retry = null;
-  const setState = (t, cls) => { state.textContent = t; state.className = "badge state" + (cls ? " " + cls : ""); state.hidden = t === "live"; };
-  const post = (kind, b) => fetch(`/api/live/sessions/${encodeURIComponent(sessionId)}/signals`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ kind }, b)) });
-  const close = () => { if (source) source.close(); if (peer) peer.close(); source = peer = null; sessionId = ""; };
-  const again = (msg) => { close(); setState(msg, "warn"); if (!stopped) retry = setTimeout(connect, 5000); };
-
+  let preview = null, stopped = false;
   async function connect() {
-    if (stopped || !w.camera_key) { setState(w.camera_key ? "stopped" : "no camera set", "warn"); return; }
-    const params = new URLSearchParams({ camera: w.camera_key, mode: "raw" });
+    if (!w.camera_key) { state.textContent = "no camera set"; return; }
+    let mode = "raw", deployment = "";
     if ((w.live_mode || "ai") === "ai") {
       try {
         const { cameras } = await getJSON("/api/live/cameras");
-        const cam = (cameras || []).find((c) => c.key === w.camera_key);
-        if (cam && cam.deployments.length) { params.set("mode", "ai"); params.set("deployment", cam.deployments[0]); }
-      } catch (e) { /* fall back to raw */ }
+        const cam = cameras.find((c) => c.key === w.camera_key);
+        if (cam && cam.deployments.length) { mode = "ai"; deployment = cam.deployments[0]; }
+      } catch (_) { /* raw preview remains available */ }
     }
-    setState("connecting");
-    peer = new RTCPeerConnection({ bundlePolicy: "max-bundle" });
-    const pending = []; let answered = false;
-    peer.ontrack = (e) => { video.srcObject = e.streams[0] || new MediaStream([e.track]); };
-    peer.onicecandidate = (e) => { if (sessionId) post("ice", { candidate: e.candidate ? e.candidate.candidate : "", mline: e.candidate ? e.candidate.sdpMLineIndex || 0 : 0 }).catch(() => {}); };
-    peer.onconnectionstatechange = () => {
-      const s = peer && peer.connectionState;
-      if (s === "connected") setState("live");
-      else if (s === "failed") again("reconnecting");
-    };
-    source = new EventSource("/api/live/stream?" + params);
-    source.addEventListener("session", (e) => { sessionId = JSON.parse(e.data).id; });
-    source.addEventListener("offer", async (e) => {
-      if (answered) return; answered = true;
-      try {
-        await peer.setRemoteDescription({ type: "offer", sdp: JSON.parse(e.data).sdp });
-        for (const c of pending.splice(0)) await peer.addIceCandidate(c).catch(() => {});
-        const answer = await peer.createAnswer();
-        await peer.setLocalDescription(answer);
-        await post("answer", { sdp: answer.sdp });
-      } catch (err) { again("reconnecting"); }
+    if (stopped) return;
+    preview = startLocalPreview(video, {
+      camera: w.camera_key, mode, deployment,
+      onOverlay: (data) => drawBoxes(svg, video, data),
+      onState: (name, detail) => {
+        state.textContent = name;
+        state.title = detail || "";
+        state.hidden = name === "live";
+        state.className = "badge state" + (name === "error" ? " warn" : "");
+        if (name !== "live") svg.innerHTML = "";
+      },
     });
-    source.addEventListener("ice", (e) => {
-      const d = JSON.parse(e.data), c = d.candidate ? { candidate: d.candidate, sdpMLineIndex: d.mline || 0 } : null;
-      if (peer && peer.remoteDescription) peer.addIceCandidate(c).catch(() => {}); else pending.push(c);
-    });
-    source.addEventListener("overlay", (e) => drawBoxes(svg, video, JSON.parse(e.data)));
-    source.addEventListener("state", (e) => { const d = JSON.parse(e.data); if (d.state === "failed" || d.state === "closed") again("reconnecting"); });
-    source.addEventListener("failure", (e) => again(JSON.parse(e.data).error || "unavailable"));
-    source.onerror = () => { if (source) again("reconnecting"); };
   }
   connect();
-  return () => { stopped = true; clearTimeout(retry); close(); };
+  return () => { stopped = true; preview?.close(); };
 }
 
 function drawBoxes(svg, v, meta) {

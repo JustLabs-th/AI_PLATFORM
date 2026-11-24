@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -42,6 +43,20 @@ func TestLocalLiveRegistryLimitsConcurrentViews(t *testing.T) {
 	r.remove("a")
 	if err := r.add(&localLiveSession{id: "again"}); err != nil {
 		t.Fatalf("a freed slot must be reusable: %v", err)
+	}
+}
+
+// The operator asked for ten simultaneous local views; this pins that number, not just "the constant".
+func TestLocalLiveRegistryAllowsExactlyTenViews(t *testing.T) {
+	r := &localLiveRegistry{sessions: map[string]*localLiveSession{}}
+	for i := 1; i <= 10; i++ {
+		if err := r.add(&localLiveSession{id: fmt.Sprintf("v%d", i)}); err != nil {
+			t.Fatalf("view %d of 10 rejected: %v", i, err)
+		}
+	}
+	err := r.add(&localLiveSession{id: "v11"})
+	if err == nil || !strings.Contains(err.Error(), "at most 10") {
+		t.Fatalf("the 11th view must be rejected with the limit named, got %v", err)
 	}
 }
 

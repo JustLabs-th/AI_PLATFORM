@@ -28,9 +28,14 @@ import (
 //go:embed web/live.html
 var localLivePage []byte
 
+//go:embed web/live_socket.js
+var localLiveSocketScript []byte
+
 // A display can hold several live widgets; each viewer shares the camera's
 // one preview encoder and only adds a payloader/WebRTC peer.
-const maxLocalLiveSessions = 4
+// The cap is a safety bound, not a tuned capacity: raised from 4 to 10 on 2026-11-24 at the
+// operator's request. Whether one Edge sustains 10 simultaneous views is unmeasured.
+const maxLocalLiveSessions = 10
 
 type localLiveSession struct {
 	id        string
@@ -73,6 +78,12 @@ func (r *localLiveRegistry) has(id string) bool {
 }
 
 func registerLocalLiveRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/live/socket", handleLocalLiveSocket)
+	mux.HandleFunc("GET /api/live/socket.js", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(localLiveSocketScript)
+	})
 	mux.HandleFunc("GET /live", handleLocalLivePage)
 	mux.HandleFunc("GET /api/live/cameras", handleLocalLiveCameras)
 	mux.HandleFunc("GET /api/live/stream", handleLocalLiveStream)

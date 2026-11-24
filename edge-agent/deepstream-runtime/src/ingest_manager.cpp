@@ -159,6 +159,11 @@ int main(int argc, char** argv) {
     return 0;
   }
   gst_init(&argc, &argv);
+  if (argc == 2 && std::string(argv[1]) == "--self-test-preview-lifetime") {
+    const bool ok = preview_lifetime_self_test();
+    std::fprintf(stdout, "preview lifetime self-test %s\n", ok ? "passed" : "failed");
+    return ok ? 0 : 1;
+  }
   if (argc == 2 && std::string(argv[1]) == "--self-test-pose-parser") {
     if (!pose_parser_self_test()) {
       std::fprintf(stderr, "pose parser self-test failed\n");

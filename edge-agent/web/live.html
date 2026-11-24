@@ -61,11 +61,12 @@
     <svg id="overlay"></svg>
   </div>
 </main>
+<script src="/api/live/socket.js"></script>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const SVG = "http://www.w3.org/2000/svg";
-let cameras = [], mode = "raw", source = null, peer = null, sessionId = "";
+let cameras = [], mode = "raw", source = null;
 
 function setState(text, kind) {
   $("state").textContent = text;
@@ -123,81 +124,27 @@ function setMode(next) {
   refreshDeployments();
 }
 
-function post(kind, body) {
-  return fetch("/api/live/sessions/" + encodeURIComponent(sessionId) + "/signals", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(Object.assign({ kind }, body)),
-  }).then((res) => { if (!res.ok) throw new Error("signal " + kind + " failed: " + res.status); });
-}
-
 function start() {
   const camera = $("camera").value;
   if (!camera || source) return;
-  const params = new URLSearchParams({ camera, mode });
-  if (mode === "ai") params.set("deployment", $("deployment").value);
   setMsg("");
-  setState("connecting");
   $("start").hidden = true; $("stop").hidden = false;
   $("camera").disabled = true;
-
-  peer = new RTCPeerConnection({ bundlePolicy: "max-bundle" });
-  const pending = [];
-  let answered = false;
-  peer.ontrack = (e) => {
-    $("video").srcObject = e.streams[0] || new MediaStream([e.track]);
-    $("empty").hidden = true; $("stage").hidden = false;
-  };
-  peer.onicecandidate = (e) => {
-    if (!sessionId) return;
-    post("ice", { candidate: e.candidate ? e.candidate.candidate : "", mline: e.candidate ? e.candidate.sdpMLineIndex || 0 : 0 })
-      .catch(() => {});
-  };
-  peer.onconnectionstatechange = () => {
-    const s = peer && peer.connectionState;
-    if (s === "connected") setState("live", "live");
-    else if (s === "disconnected") setState("reconnecting");
-    else if (s === "failed") { stop("The browser could not reach the Edge's media port (ICE failed)."); }
-  };
-
-  source = new EventSource("/api/live/stream?" + params);
-  source.addEventListener("session", (e) => { sessionId = JSON.parse(e.data).id; });
-  source.addEventListener("offer", async (e) => {
-    if (answered) return; // one offer per session; never renegotiate
-    answered = true;
-    try {
-      await peer.setRemoteDescription({ type: "offer", sdp: JSON.parse(e.data).sdp });
-      for (const c of pending.splice(0)) await peer.addIceCandidate(c).catch(() => {});
-      const answer = await peer.createAnswer();
-      await peer.setLocalDescription(answer);
-      await post("answer", { sdp: answer.sdp });
-    } catch (err) {
-      stop("Negotiation failed: " + err.message);
-    }
+  source = startLocalPreview($("video"), {
+    camera, mode, deployment: mode === "ai" ? $("deployment").value : "",
+    onOverlay: drawOverlay,
+    onState: (name, detail) => {
+      setState(name, name === "live" ? "live" : name === "error" ? "error" : "");
+      setMsg(detail || "", name === "error");
+      $("empty").hidden = name !== "error";
+      $("stage").hidden = name === "error";
+      if (name !== "live") $("overlay").innerHTML = "";
+    },
   });
-  source.addEventListener("ice", (e) => {
-    const d = JSON.parse(e.data);
-    const c = d.candidate ? { candidate: d.candidate, sdpMLineIndex: d.mline || 0 } : null;
-    if (peer.remoteDescription) peer.addIceCandidate(c).catch(() => {});
-    else pending.push(c);
-  });
-  source.addEventListener("overlay", (e) => drawOverlay(JSON.parse(e.data)));
-  source.addEventListener("state", (e) => {
-    const d = JSON.parse(e.data);
-    if (d.state === "failed" || d.state === "closed") stop(d.reason || "Live view ended on the Edge.");
-  });
-  source.addEventListener("failure", (e) => stop(JSON.parse(e.data).error || "Live view failed."));
-  // EventSource would silently reconnect and start a new session; a dropped
-  // stream ends this view instead.
-  source.onerror = () => {
-    if (source) stop(sessionId ? "Lost the connection to the Edge." : "Could not start the live view.");
-  };
 }
 
 function stop(error) {
   if (source) { source.close(); source = null; }
-  if (peer) { peer.close(); peer = null; }
-  sessionId = "";
   $("video").srcObject = null;
   $("overlay").innerHTML = "";
   $("stage").hidden = true; $("empty").hidden = false;

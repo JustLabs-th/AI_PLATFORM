@@ -88,9 +88,12 @@ def main():
     parser.add_argument("--passthrough", action="store_true", help="short-GOP H.264 without a Workflow decoder")
     parser.add_argument("--cycles", type=int, default=2)
     parser.add_argument("--viewers", type=int, default=2)
+    parser.add_argument("--cameras", type=int, default=1,
+                        help="independent shared-decode camera chains on the synthetic server")
     args = parser.parse_args()
-    if args.cycles < 1 or args.viewers < 1:
-        parser.error("--cycles and --viewers must be positive")
+    if args.cycles < 1 or args.viewers < 1 or args.cameras < 1:
+        parser.error("--cycles, --viewers and --cameras must be positive")
+    camera_keys = [f"synthetic-{i}" for i in range(args.cameras)]
     with socket.socket() as reserve:
         reserve.bind(("127.0.0.1", 0))
         port = reserve.getsockname()[1]
@@ -104,6 +107,8 @@ def main():
     first_frames = {}
     baseline = None
     failure = None
+    next_start = 0
+    idle_fds = []
 
     with tempfile.TemporaryFile(mode="w+t") as log:
         process = subprocess.Popen([args.runtime], stdin=subprocess.PIPE,
@@ -111,8 +116,13 @@ def main():
 
         def send(message):
             with control_lock:
-                process.stdin.write(json.dumps(message) + "\n")
-                process.stdin.flush()
+                if process.poll() is not None:
+                    return
+                try:
+                    process.stdin.write(json.dumps(message) + "\n")
+                    process.stdin.flush()
+                except BrokenPipeError:
+                    pass  # tick reports the native exit; cleanup must preserve that verdict
 
         class ProbeViewer(Viewer):
             def send(self, message):
@@ -127,12 +137,13 @@ def main():
             nonlocal stats
             kind = message.get("type")
             if kind == "ready":
-                send({"op": "add_camera", "camera_key": "synthetic",
-                      "uri": f"rtsp://127.0.0.1:{port}/test", "source_id": 0, "latency_ms": 100})
+                for source_id, camera in enumerate(camera_keys):
+                    send({"op": "add_camera", "camera_key": camera,
+                          "uri": f"rtsp://127.0.0.1:{port}/test", "source_id": source_id, "latency_ms": 100})
                 if not args.passthrough:
-                    send({"op": "add_branch", "deployment_id": "preview-test", "cameras": ["synthetic"]})
+                    send({"op": "add_branch", "deployment_id": "preview-test", "cameras": camera_keys})
             elif kind == "ingest_stats":
-                stats = message
+                stats[message["camera_key"]] = message
             elif message.get("session_id") in viewers:
                 viewer = viewers[message["session_id"]]
                 if kind == "preview_offer":
@@ -150,25 +161,27 @@ def main():
                 GLib.idle_add(handle, message)
 
         def tick():
-            nonlocal started, baseline, failure
+            nonlocal started, baseline, failure, next_start
             if process.poll() is not None:
                 failure = "runtime exited unexpectedly"
                 loop.quit()
                 return False
-            if not viewers and stats.get("fps", 0) > 0:
-                if not args.passthrough and stats.get("decode_fps", 0) <= 0:
+            if not viewers and time.monotonic() >= next_start and len(stats) == args.cameras and all(s.get("fps", 0) > 0 for s in stats.values()):
+                if not args.passthrough and any(s.get("decode_fps", 0) <= 0 for s in stats.values()):
                     return True
                 baseline = upstream_sessions(process.pid, port)
-                if baseline != 1:
-                    failure = f"expected one upstream RTSP connection, got {baseline}"
+                if baseline != args.cameras:
+                    failure = f"expected {args.cameras} upstream RTSP connections, got {baseline}"
                     loop.quit()
                     return False
                 started = time.monotonic()
+                idle_fds.append(len(list(Path(f"/proc/{process.pid}/fd").iterdir())))
                 first_frames.clear()
-                for _ in range(args.viewers):
-                    viewer = ProbeViewer(str(uuid.uuid4()), process.stdin)
-                    viewers[viewer.session_id] = viewer
-                    send({"op": "start_preview", "camera_key": "synthetic", "session_id": viewer.session_id})
+                for camera in camera_keys:
+                    for _ in range(args.viewers):
+                        viewer = ProbeViewer(str(uuid.uuid4()), process.stdin)
+                        viewers[viewer.session_id] = viewer
+                        send({"op": "start_preview", "camera_key": camera, "session_id": viewer.session_id})
             if viewers and all(viewer.frames >= 10 for viewer in viewers.values()):
                 connections = upstream_sessions(process.pid, port)
                 if connections != baseline:
@@ -177,11 +190,13 @@ def main():
                     return False
                 completed.append({"frames": [viewer.frames for viewer in viewers.values()],
                                   "first_frame_seconds": [round(first_frames[sid], 3) for sid in viewers],
-                                  "upstream_connections": connections})
+                                  "upstream_connections": connections,
+                                  "active_fds": len(list(Path(f"/proc/{process.pid}/fd").iterdir()))})
                 for viewer in viewers.values():
                     send({"op": "stop_preview", "session_id": viewer.session_id})
                     viewer.stop()
                 viewers.clear()
+                next_start = time.monotonic() + 2
                 if len(completed) >= args.cycles:
                     loop.quit()
                     return False
@@ -207,7 +222,10 @@ def main():
                 except subprocess.TimeoutExpired:
                     process.terminate()
                     process.wait(timeout=5)
-            process.stdin.close()
+            try:
+                process.stdin.close()
+            except BrokenPipeError:
+                pass
             for source_id in (timer, deadline):
                 if GLib.MainContext.default().find_source_by_id(source_id):
                     GLib.source_remove(source_id)
@@ -215,12 +233,20 @@ def main():
         log.seek(0)
         log_text = log.read()
         transcodes = log_text.count("preview transcode ready")
-        expected_transcodes = 0 if args.passthrough else args.cycles
+        expected_transcodes = 0 if args.passthrough else args.cycles * args.cameras
+        transform_errors = sum(log_text.count(text) for text in
+                               ("buffer transform failed", "NVMAP_IOC_GET_FD failed", "NvVicCompose Failed"))
         ok = failure is None and len(completed) == args.cycles and process.returncode == 0
-        ok = ok and transcodes == expected_transcodes
+        ok = ok and transcodes == expected_transcodes and transform_errors == 0
+        # ICE may retain a few cached descriptors after the first session, but
+        # a per-session reference cycle grows linearly on every subsequent round.
+        fd_growth = max(idle_fds[1:], default=0) - min(idle_fds[1:], default=0)
+        ok = ok and fd_growth <= 16
         print(json.dumps({"result": "PASS" if ok else "FAIL", "codec": args.codec,
                           "passthrough": args.passthrough, "cycles": completed,
                           "failure": failure, "runtime_exit": process.returncode,
+                          "cameras": args.cameras, "transform_errors": transform_errors,
+                          "idle_fds": idle_fds, "fd_growth_after_warmup": fd_growth,
                           "transcodes": transcodes, "expected_transcodes": expected_transcodes}), flush=True)
         if not ok:
             print("\n".join(log_text.splitlines()[-8:]))

@@ -1,3 +1,19 @@
+// Drops a viewer's overlay subscription and the ref it holds on its data channel.
+void erase_overlay_subscription(Manager& manager, const std::string& session_id) {
+  std::lock_guard<std::mutex> lock(manager.preview_mutex);
+  auto it = manager.overlay_subscriptions.find(session_id);
+  if (it == manager.overlay_subscriptions.end()) return;
+  if (it->second.channel) g_object_unref(it->second.channel);
+  manager.overlay_subscriptions.erase(it);
+}
+
+// A new ref on the session's overlay data channel, or null. Main loop only.
+GObject* overlay_channel_ref(const Manager& manager, const std::string& session_id) {
+  auto it = manager.previews.find(session_id);
+  if (it == manager.previews.end() || !it->second->overlay_channel) return nullptr;
+  return G_OBJECT(g_object_ref(it->second->overlay_channel));
+}
+
 void handle_remove_camera(Manager& manager, JsonObject* obj) {
   if (!json_object_has_member(obj, "camera_key")) return;
   const std::string camera_key = json_string_member(obj, "camera_key");
@@ -31,10 +47,7 @@ void handle_remove_camera(Manager& manager, JsonObject* obj) {
     const std::string session_id = preview->second->session_id;
     teardown_preview(manager, *preview->second);
     preview = manager.previews.erase(preview);
-    {
-      std::lock_guard<std::mutex> lock(manager.preview_mutex);
-      manager.overlay_subscriptions.erase(session_id);
-    }
+    erase_overlay_subscription(manager, session_id);
     emit_preview_state(session_id, "closed", "camera removed");
   }
   // Then the snapshot ring, preview transcode, decode and evidence — the first
@@ -71,10 +84,7 @@ void stop_preview_session(Manager& manager, const std::string& session_id,
   const std::string camera_key = it->second->camera_key;
   teardown_preview(manager, *it->second);
   manager.previews.erase(it);
-  {
-    std::lock_guard<std::mutex> lock(manager.preview_mutex);
-    manager.overlay_subscriptions.erase(session_id);
-  }
+  erase_overlay_subscription(manager, session_id);
   emit_preview_state(session_id, "closed", reason);
 
   // The last viewer of a transcoded camera should hand back its encoder and — if no
@@ -129,7 +139,8 @@ void handle_start_preview(Manager& manager, JsonObject* obj) {
       manager.previews[session_id] = std::move(session);
       if (preview_mode == "ai") {
         std::lock_guard<std::mutex> lock(manager.preview_mutex);
-        manager.overlay_subscriptions[session_id] = OverlaySubscription{camera_key, deployment_id, 0};
+        manager.overlay_subscriptions[session_id] =
+            OverlaySubscription{camera_key, deployment_id, 0, overlay_channel_ref(manager, session_id)};
         log_line(camera_key,
                  "overlay-dbg shared-feed AI preview: overlay subscription registered for deployment=" +
                      deployment_id);
@@ -180,7 +191,8 @@ void handle_start_preview(Manager& manager, JsonObject* obj) {
   manager.previews[session_id] = std::move(session);
   if (preview_mode == "ai") {
     std::lock_guard<std::mutex> lock(manager.preview_mutex);
-    manager.overlay_subscriptions[session_id] = OverlaySubscription{camera_key, deployment_id, 0};
+    manager.overlay_subscriptions[session_id] =
+        OverlaySubscription{camera_key, deployment_id, 0, overlay_channel_ref(manager, session_id)};
   }
 }
 

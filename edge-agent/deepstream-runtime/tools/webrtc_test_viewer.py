@@ -37,6 +37,8 @@ class Viewer:
         self.out_lock = threading.Lock()
         self.frames = 0
         self.ice_state = "new"
+        self.frame_probe_pad = None
+        self.frame_probe_id = None
         self.pipe = Gst.Pipeline.new("viewer")
         self.webrtc = Gst.ElementFactory.make("webrtcbin", "wb")
         # max-bundle to match what the Edge offers, so the answer does not
@@ -108,8 +110,8 @@ class Viewer:
         self.pipe.add(sink)
         sink.sync_state_with_parent()
         counter = sink.get_by_name("count")
-        counter.get_static_pad("src").add_probe(
-            Gst.PadProbeType.BUFFER, self.on_frame)
+        self.frame_probe_pad = counter.get_static_pad("src")
+        self.frame_probe_id = self.frame_probe_pad.add_probe(Gst.PadProbeType.BUFFER, self.on_frame)
         pad.link(sink.get_static_pad("sink"))
 
     def on_frame(self, _pad, _info):
@@ -117,7 +119,18 @@ class Viewer:
         return Gst.PadProbeReturn.OK
 
     def stop(self):
+        if self.pipe is None:
+            return
         self.pipe.set_state(Gst.State.NULL)
+        # Bound-method signal/probe closures otherwise retain this viewer and
+        # its pipeline across repeated joins, exhausting the test client's fds.
+        if self.frame_probe_pad is not None:
+            self.frame_probe_pad.remove_probe(self.frame_probe_id)
+            self.frame_probe_pad = self.frame_probe_id = None
+        for callback in (self.on_ice_candidate, self.on_pad_added, self.on_ice_state):
+            self.webrtc.disconnect_by_func(callback)
+        self.pipe.remove(self.webrtc)
+        self.webrtc = self.pipe = None
 
 
 def main():

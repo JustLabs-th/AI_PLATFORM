@@ -18,6 +18,8 @@ struct BranchInference {
   double iou{0.45};
   int max_objects{300};
   int num_classes{1};
+  // nvinfer `interval`: consecutive batches skipped between two inferences (0 = every frame).
+  int interval{0};
   std::vector<std::string> class_names;
 };
 

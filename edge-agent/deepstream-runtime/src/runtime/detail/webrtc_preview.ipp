@@ -24,15 +24,20 @@ struct PreviewSession {
   GstElement* scaps{};
   GstElement* enc{};
   guint stats_timer{0};  // periodic WebRTC stats log (see start_preview_stats)
+  // AI preview: the "overlay" data channel carrying overlay metadata straight to the
+  // browser on the same connection as the video (owned ref; null for raw/still).
+  GObject* overlay_channel{};
 };
 
 // Signal handlers run on webrtcbin's own threads, where the PreviewSession may
 // already have been destroyed by a stop_preview on the main loop. So a handler
 // never dereferences the session: it carries its own copy of the id and a
-// strong ref on the element, both released by the closure's destroy notify.
+// weak ref on the element, both released by the closure's destroy notify.
+// A strong ref here creates a cycle: webrtcbin owns the signal closure,
+// whose context then keeps webrtcbin (and ICE sockets/fds) alive forever.
 struct PreviewSignalCtx {
   std::string session_id;
-  GstElement* webrtc{};    // strong ref
+  GWeakRef webrtc;
   // Only the on-negotiation-needed context uses this: a preview is one fixed
   // send-only stream, so exactly one offer is ever valid per session.
   std::atomic<bool> offered{false};
@@ -40,14 +45,14 @@ struct PreviewSignalCtx {
 
 void preview_ctx_free(gpointer data, GClosure*) {
   auto* ctx = static_cast<PreviewSignalCtx*>(data);
-  if (ctx->webrtc) gst_object_unref(ctx->webrtc);
+  g_weak_ref_clear(&ctx->webrtc);
   delete ctx;
 }
 
 PreviewSignalCtx* preview_ctx_new(const std::string& session_id, GstElement* webrtc) {
   auto* ctx = new PreviewSignalCtx();
   ctx->session_id = session_id;
-  ctx->webrtc = GST_ELEMENT(gst_object_ref(webrtc));
+  g_weak_ref_init(&ctx->webrtc, G_OBJECT(webrtc));
   return ctx;
 }
 
@@ -108,14 +113,21 @@ void preview_on_offer_created(GstPromise* promise, gpointer user_data) {
   const GstStructure* reply = gst_promise_get_reply(promise);
   GstWebRTCSessionDescription* offer = nullptr;
   if (reply) gst_structure_get(reply, "offer", GST_TYPE_WEBRTC_SESSION_DESCRIPTION, &offer, nullptr);
-  gst_promise_unref(promise);
   if (!offer) {
     emit_preview_state(ctx->session_id, "failed", "webrtcbin produced no offer");
+    gst_promise_unref(promise);
+    return;
+  }
+
+  auto* webrtc = GST_ELEMENT(g_weak_ref_get(&ctx->webrtc));
+  if (!webrtc) {
+    gst_webrtc_session_description_free(offer);
+    gst_promise_unref(promise);
     return;
   }
 
   GstPromise* local = gst_promise_new();
-  g_signal_emit_by_name(ctx->webrtc, "set-local-description", offer, local);
+  g_signal_emit_by_name(webrtc, "set-local-description", offer, local);
   gst_promise_interrupt(local);
   gst_promise_unref(local);
 
@@ -125,6 +137,10 @@ void preview_on_offer_created(GstPromise* promise, gpointer user_data) {
   emit_preview_offer(ctx->session_id, "", text ? text : "");
   g_free(text);
   gst_webrtc_session_description_free(offer);
+  gst_object_unref(webrtc);
+  // This promise owns a separate context; stop_preview may already have
+  // destroyed the signal closure which initiated create-offer.
+  gst_promise_unref(promise);
 }
 
 void preview_on_negotiation_needed(GstElement* webrtc, gpointer user_data) {
@@ -139,7 +155,8 @@ void preview_on_negotiation_needed(GstElement* webrtc, gpointer user_data) {
     return;
   }
   GstPromise* promise = gst_promise_new_with_change_func(
-      preview_on_offer_created, ctx, nullptr);
+      preview_on_offer_created, preview_ctx_new(ctx->session_id, webrtc),
+      [](gpointer data) { preview_ctx_free(data, nullptr); });
   g_signal_emit_by_name(webrtc, "create-offer", nullptr, promise);
 }
 
@@ -224,9 +241,12 @@ void preview_on_stats(GstPromise* promise, gpointer user_data) {
 
 gboolean preview_stats_tick(gpointer user_data) {
   auto* ctx = static_cast<PreviewSignalCtx*>(user_data);
+  auto* webrtc = GST_ELEMENT(g_weak_ref_get(&ctx->webrtc));
+  if (!webrtc) return G_SOURCE_REMOVE;
   GstPromise* promise = gst_promise_new_with_change_func(
       preview_on_stats, new std::string(ctx->session_id), nullptr);
-  g_signal_emit_by_name(ctx->webrtc, "get-stats", nullptr, promise);
+  g_signal_emit_by_name(webrtc, "get-stats", nullptr, promise);
+  gst_object_unref(webrtc);
   return G_SOURCE_CONTINUE;
 }
 
@@ -535,6 +555,8 @@ bool build_preview_session(Manager& manager, CameraSource& source, PreviewSessio
   // config-interval=-1 re-sends SPS/PPS with every IDR, so a viewer that joins
   // mid-stream can decode from the next keyframe instead of waiting for the
   // camera to volunteer parameter sets.
+  // Payload type 96 and no NACK/RTX: the 2026-11-24 attempt (pt 102 + do-nack) left the browser
+  // with no picture on 1.9.5x, while the 1.9.47 pair (pt 96, no RTX) rendered.
   g_object_set(pay, "config-interval", -1, "pt", 96, "aggregate-mode", 2, nullptr);
   g_object_set(parse, "config-interval", -1, nullptr);
 
@@ -613,6 +635,10 @@ bool build_preview_session(Manager& manager, CameraSource& source, PreviewSessio
   session.tee = feed_tee;
   session.started_us = g_get_monotonic_time();
 
+  // No overlay data channel: the overlay stays on the signalling path, exactly as in the 1.9.47
+  // pair that rendered. session.overlay_channel stays null and the sender falls back to
+  // preview_overlay messages (see the `if (channel)` branch in inference_pose.ipp).
+
   // Connect signaling only after the live media leg exists. With an already
   // running shared transcode, webrtcbin can otherwise request negotiation
   // while it has no upstream media and never request it again after tee link,
@@ -663,6 +689,11 @@ void teardown_preview(Manager& manager, PreviewSession& session) {
     if (session.tee) gst_element_release_request_pad(session.tee, session.tee_pad);
     gst_object_unref(session.tee_pad);
     session.tee_pad = nullptr;
+  }
+  if (session.overlay_channel) {
+    g_signal_emit_by_name(session.overlay_channel, "close");
+    g_object_unref(session.overlay_channel);
+    session.overlay_channel = nullptr;
   }
   for (GstElement* e : {session.webrtc, session.caps, session.pay, session.parse, session.queue}) {
     if (!e) continue;

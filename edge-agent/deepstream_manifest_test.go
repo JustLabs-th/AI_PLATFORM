@@ -104,6 +104,31 @@ func TestCompileDeepStreamManifestSupportsPrimaryPose(t *testing.T) {
 	}
 }
 
+func TestCompileDeepStreamManifestEveryNFrames(t *testing.T) {
+	build := func(config string) DeepStreamModel {
+		t.Helper()
+		definition := []byte(`{"schema_version":1,"nodes":[
+			{"id":"camera","type":"camera","data":{"tool_key":"camera-1","config":{"camera_key":"cam1","zones":[{"id":"z1","polygon":[[0,0],[1,0],[1,1]]}]}}},
+			{"id":"model","type":"model","data":{"tool_key":"model-1","config":` + config + `}},
+			{"id":"event","type":"event","data":{"tool_key":"event-1","config":{"event_type":"safety.test"}}}
+		]}`)
+		manifest, err := compileDeepStreamManifest(definition, DeploymentDTO{}, map[string]string{"model-1": "/models/m.pt"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return manifest.Models[0]
+	}
+	// Run on 1 of N frames means nvinfer skips N-1 batches between inferences.
+	for config, want := range map[string]int{
+		`{}`: 0, `{"every_n_frames":1}`: 0, `{"every_n_frames":3}`: 2, `{"every_n_frames":30}`: 29,
+		`{"every_n_frames":0}`: 0, `{"every_n_frames":500}`: 29,
+	} {
+		if got := build(config).Interval; got != want {
+			t.Fatalf("config %s: interval = %d, want %d", config, got, want)
+		}
+	}
+}
+
 func TestCompileDeepStreamManifestRejectsONNXAndAllowsTrackingDisabled(t *testing.T) {
 	d := DeploymentDTO{ID: "deployment-1"}
 	if _, err := compileDeepStreamManifest(deepStreamDefinition(), d, map[string]string{"model-1": "/models/model-v1.onnx"}); err == nil || !strings.Contains(err.Error(), "PyTorch") {

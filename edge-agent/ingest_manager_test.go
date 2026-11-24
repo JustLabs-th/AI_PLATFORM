@@ -338,6 +338,23 @@ func TestBranchInferenceSpecRequiresBuiltEngine(t *testing.T) {
 	}
 }
 
+func TestBranchModelSpecsCarryTheInferenceInterval(t *testing.T) {
+	engine := filepath.Join(t.TempDir(), "m.engine")
+	if err := os.WriteFile(engine, []byte("engine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	branch := EdgeWorkflowBranch{Models: []DeepStreamModel{
+		{DeepStreamInference: DeepStreamInference{ToolKey: "pose", EnginePath: engine, Interval: 2}, Task: "pose", Stage: "primary"},
+	}}
+	raw, err := json.Marshal(ingestControlOp{Op: "add_branch", DeploymentID: "dep", Models: branchModelSpecs(branch)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"interval":2`) {
+		t.Fatalf("the native control op must carry the interval: %s", raw)
+	}
+}
+
 func TestBranchModelSpecsOrdersPrimaryAndCarriesCascade(t *testing.T) {
 	dir := t.TempDir()
 	primaryEngine := filepath.Join(dir, "primary.engine")

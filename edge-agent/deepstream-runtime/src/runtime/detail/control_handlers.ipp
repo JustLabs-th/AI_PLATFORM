@@ -185,6 +185,9 @@ void handle_add_branch(Manager& manager, JsonObject* obj) {
     if (json_object_has_member(inf, "iou")) cfg.iou = json_object_get_double_member(inf, "iou");
     if (json_object_has_member(inf, "max_objects")) cfg.max_objects = static_cast<int>(json_object_get_int_member(inf, "max_objects"));
     if (json_object_has_member(inf, "num_classes")) cfg.num_classes = static_cast<int>(json_object_get_int_member(inf, "num_classes"));
+    if (json_object_has_member(inf, "interval")) {
+      cfg.interval = std::clamp(static_cast<int>(json_object_get_int_member(inf, "interval")), 0, 29);
+    }
     if (json_object_has_member(inf, "class_names")) {
       JsonArray* names = json_object_get_array_member(inf, "class_names");
       cfg.class_names.clear();

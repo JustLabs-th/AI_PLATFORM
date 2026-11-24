@@ -1,3 +1,18 @@
+bool preview_lifetime_self_test() {
+  // Exercise the production closure/context ownership without a camera or
+  // encoder: releasing the last external reference must finalize its owner.
+  GstElement* owner = gst_bin_new("preview-lifetime-test");
+  bool finalized = false;
+  g_object_weak_ref(G_OBJECT(owner), [](gpointer data, GObject*) {
+    *static_cast<bool*>(data) = true;
+  }, &finalized);
+  g_signal_connect_data(owner, "notify::name", G_CALLBACK(+[](GObject*, GParamSpec*, gpointer) {}),
+                        preview_ctx_new("test", owner), preview_ctx_free,
+                        static_cast<GConnectFlags>(0));
+  gst_object_unref(owner);
+  return finalized;
+}
+
 bool pose_parser_self_test() {
   constexpr int features = 56;
   constexpr int candidates = 12;

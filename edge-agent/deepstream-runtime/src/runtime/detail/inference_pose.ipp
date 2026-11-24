@@ -20,6 +20,8 @@ std::string write_infer_config(const WorkflowBranch& branch, BranchModel& model,
       << "net-scale-factor=0.00392156862745098\n"
       << "maintain-aspect-ratio=1\nsymmetric-padding=1\n";
   if (branch.gpu_scaling) out << "scaling-compute-hw=1\n";  // see compute_hw.ipp
+  // Run inference on 1 of every (interval + 1) batches; the others pass through untouched.
+  if (model.inference.interval > 0) out << "interval=" << model.inference.interval << "\n";
   if (model.task == "pose") {
     // Phase 2 parses the raw pose tensor metadata. process-mode=1 is full
     // frame; this must never crop pose input to the pallet detection.
@@ -675,7 +677,9 @@ void emit_preview_overlays(const WorkflowBranch& branch, const NvDsFrameMeta* fr
   auto camera = branch.camera_keys.find(source_id);
   if (camera == branch.camera_keys.end()) return;
   const gint64 now = g_get_monotonic_time();
-  std::vector<std::string> sessions;
+  // (session id, own ref on its overlay data channel or null), taken under the lock so the
+  // channel outlives a stop_preview racing this send.
+  std::vector<std::pair<std::string, GObject*>> sessions;
   {
     std::lock_guard<std::mutex> lock(g_manager->preview_mutex);
     for (auto& [session_id, subscription] : g_manager->overlay_subscriptions) {
@@ -683,7 +687,7 @@ void emit_preview_overlays(const WorkflowBranch& branch, const NvDsFrameMeta* fr
           subscription.camera_key != camera->second ||
           now - subscription.last_emit_us < 33333) continue;  // bounded at 30 updates/s
       subscription.last_emit_us = now;
-      sessions.push_back(session_id);
+      sessions.emplace_back(session_id, subscription.channel ? G_OBJECT(g_object_ref(subscription.channel)) : nullptr);
     }
   }
   if (sessions.empty()) return;
@@ -701,7 +705,7 @@ void emit_preview_overlays(const WorkflowBranch& branch, const NvDsFrameMeta* fr
   auto ov_x = [&](double v) { return std::clamp((v - ov_pad_x) / (ov_mux_w * ov_scale), 0.0, 1.0); };
   auto ov_y = [&](double v) { return std::clamp((v - ov_pad_y) / (ov_mux_h * ov_scale), 0.0, 1.0); };
 
-  for (const auto& session_id : sessions) {
+  for (const auto& [session_id, channel] : sessions) {
     JsonBuilder* b = json_builder_new();
     json_builder_begin_object(b);
     json_builder_set_member_name(b, "type");
@@ -716,6 +720,9 @@ void emit_preview_overlays(const WorkflowBranch& branch, const NvDsFrameMeta* fr
     json_builder_add_string_value(b, camera->second.c_str());
     json_builder_set_member_name(b, "frame_num");
     json_builder_add_int_value(b, frame->frame_num);
+    // The decoded frame's PTS, for matching the overlay to a video frame later.
+    json_builder_set_member_name(b, "frame_pts_ns");
+    json_builder_add_int_value(b, static_cast<gint64>(frame->buf_pts));
     json_builder_set_member_name(b, "objects");
     json_builder_begin_array(b);
     int object_count = 0;
@@ -809,7 +816,30 @@ void emit_preview_overlays(const WorkflowBranch& branch, const NvDsFrameMeta* fr
     json_builder_end_array(b);
     json_builder_end_object(b);
     json_builder_end_object(b);
-    emit_json(b);
+    // Once the viewer's data channel is open the metadata goes straight to the browser;
+    // until then (or without one) it takes the signalling relay as before.
+    bool sent = false;
+    if (channel) {
+      GstWebRTCDataChannelState state = GST_WEBRTC_DATA_CHANNEL_STATE_CLOSED;
+      g_object_get(channel, "ready-state", &state, nullptr);
+      if (state == GST_WEBRTC_DATA_CHANNEL_STATE_OPEN) {
+        JsonNode* root = json_builder_get_root(b);
+        JsonNode* metadata = json_object_get_member(json_node_get_object(root), "metadata");
+        gchar* text = metadata ? json_to_string(metadata, FALSE) : nullptr;
+        if (text) {
+          g_signal_emit_by_name(channel, "send-string", text);
+          sent = true;
+        }
+        g_free(text);
+        json_node_free(root);
+      }
+    }
+    if (sent) {
+      g_object_unref(b);
+    } else {
+      emit_json(b);
+    }
+    if (channel) g_object_unref(channel);
   }
 }
 

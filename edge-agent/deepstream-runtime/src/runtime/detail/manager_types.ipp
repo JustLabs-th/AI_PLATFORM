@@ -91,6 +91,9 @@ struct OverlaySubscription {
   std::string camera_key;
   std::string deployment_id;
   gint64 last_emit_us{};
+  // A ref on the viewer's "overlay" WebRTC data channel, or null. Released by
+  // erase_overlay_subscription; the streaming thread takes its own ref per send.
+  GObject* channel{};
 };
 
 struct Manager {
