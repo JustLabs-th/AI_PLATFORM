@@ -1,0 +1,22 @@
+{
+  "clientId": "ai-platform",
+  "name": "TIANYAN AI Platform",
+  "description": "Single sign-on for the TIANYAN AI Platform (ai-service, ADR 011)",
+  "protocol": "openid-connect",
+  "enabled": true,
+  "publicClient": false,
+  "clientAuthenticatorType": "client-secret",
+  "standardFlowEnabled": true,
+  "implicitFlowEnabled": false,
+  "directAccessGrantsEnabled": false,
+  "serviceAccountsEnabled": false,
+  "fullScopeAllowed": true,
+  "rootUrl": "https://tianyan.ai",
+  "baseUrl": "https://tianyan.ai/",
+  "redirectUris": ["https://tianyan.ai/api/ai/v1/auth/sso/callback"],
+  "webOrigins": [],
+  "attributes": {
+    "pkce.code.challenge.method": "S256",
+    "post.logout.redirect.uris": "+"
+  }
+}
