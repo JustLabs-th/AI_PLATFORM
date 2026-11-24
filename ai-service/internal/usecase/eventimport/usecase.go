@@ -66,24 +66,26 @@ type Params struct {
 	CreatedBy string
 }
 
-type Item struct {
+type EventImage struct {
 	EventID string `json:"event_id"`
 	ImageID string `json:"image_id"`
 }
 
-type Skipped struct {
+type SkippedEvent struct {
 	EventID string `json:"event_id"`
 	Reason  string `json:"reason"`
 }
 
-type Result struct {
+type ImportResult struct {
 	// Imported are new dataset images; Existing were imported by an earlier request.
-	Imported []Item    `json:"imported"`
-	Existing []Item    `json:"existing"`
-	Skipped  []Skipped `json:"skipped"`
+// The type names are unique on purpose: huma registers response schemas by Go type name, and a
+// generic name such as Item or Result collides with another handler and panics at startup.
+	Imported []EventImage `json:"imported"`
+	Existing []EventImage `json:"existing"`
+	Skipped  []SkippedEvent `json:"skipped"`
 }
 
-func (uc *UseCase) Import(ctx context.Context, p Params) (*Result, error) {
+func (uc *UseCase) Import(ctx context.Context, p Params) (*ImportResult, error) {
 	ids := dedupe(p.EventIDs)
 	if len(ids) == 0 {
 		return nil, ErrNoEvents
@@ -99,16 +101,16 @@ func (uc *UseCase) Import(ctx context.Context, p Params) (*Result, error) {
 		return nil, ErrDatasetNotFound
 	}
 
-	res := &Result{Imported: []Item{}, Existing: []Item{}, Skipped: []Skipped{}}
+	res := &ImportResult{Imported: []EventImage{}, Existing: []EventImage{}, Skipped: []SkippedEvent{}}
 	for _, id := range ids {
 		if _, err := uuid.Parse(id); err != nil {
-			res.Skipped = append(res.Skipped, Skipped{id, ReasonInvalidID})
+			res.Skipped = append(res.Skipped, SkippedEvent{id, ReasonInvalidID})
 			continue
 		}
 		item, existing, reason := uc.importOne(ctx, p, id)
 		switch {
 		case reason != "":
-			res.Skipped = append(res.Skipped, Skipped{id, reason})
+			res.Skipped = append(res.Skipped, SkippedEvent{id, reason})
 		case existing:
 			res.Existing = append(res.Existing, item)
 		default:
@@ -118,28 +120,28 @@ func (uc *UseCase) Import(ctx context.Context, p Params) (*Result, error) {
 	return res, nil
 }
 
-func (uc *UseCase) importOne(ctx context.Context, p Params, eventID string) (Item, bool, string) {
+func (uc *UseCase) importOne(ctx context.Context, p Params, eventID string) (EventImage, bool, string) {
 	event, err := uc.events.GetEvent(ctx, eventID)
 	if err != nil {
-		return Item{}, false, ReasonLookupFailed
+		return EventImage{}, false, ReasonLookupFailed
 	}
 	// A different project's Event is reported exactly like a missing one.
 	if event == nil || event.ProjectID != p.ProjectID {
-		return Item{}, false, ReasonNotFound
+		return EventImage{}, false, ReasonNotFound
 	}
 	evidence, err := uc.events.ListEventEvidence(ctx, eventID)
 	if err != nil {
-		return Item{}, false, ReasonLookupFailed
+		return EventImage{}, false, ReasonLookupFailed
 	}
 	snapshot := pickSnapshot(evidence)
 	if snapshot == nil {
-		return Item{}, false, ReasonNoSnapshot
+		return EventImage{}, false, ReasonNoSnapshot
 	}
 
 	dstKey := "images/" + uuid.NewString()
 	if err := uc.storage.Copy(ctx, uc.bucket, snapshot.StorageKey, uc.bucket, dstKey); err != nil {
 		log.Printf("[eventimport] copy failed for event %s: %v", eventID, err)
-		return Item{}, false, ReasonCopyFailed
+		return EventImage{}, false, ReasonCopyFailed
 	}
 
 	contentType := snapshot.ContentType
@@ -173,13 +175,13 @@ func (uc *UseCase) importOne(ctx context.Context, p Params, eventID string) (Ite
 	if err != nil {
 		_ = uc.storage.Delete(ctx, dstKey)
 		log.Printf("[eventimport] save failed for event %s: %v", eventID, err)
-		return Item{}, false, ReasonSaveFailed
+		return EventImage{}, false, ReasonSaveFailed
 	}
 	if existing {
 		// The earlier import already holds a copy; drop the one just made.
 		_ = uc.storage.Delete(ctx, dstKey)
 	}
-	return Item{EventID: eventID, ImageID: img.ID}, existing, ""
+	return EventImage{EventID: eventID, ImageID: img.ID}, existing, ""
 }
 
 func pickSnapshot(items []domain.EventEvidence) *domain.EventEvidence {

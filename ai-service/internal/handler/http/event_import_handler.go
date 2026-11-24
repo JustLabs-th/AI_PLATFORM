@@ -29,7 +29,7 @@ type ImportEventsInput struct {
 
 type ImportEventsOutput struct {
 	Body struct {
-		Data eventimportuc.Result `json:"data"`
+		Data eventimportuc.ImportResult `json:"data"`
 	}
 }
 
