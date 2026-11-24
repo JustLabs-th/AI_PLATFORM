@@ -2211,8 +2211,7 @@ duration; stable error code; redacted error message; core resource metrics.
 - **Not verified:** the whole flow in a browser against a running backend (no running stack was used); a real object-storage `Copy` (the S3 call is only exercised through a fake); the
   auto-label run on a GPU worker. Not done: automatic selection of hard examples on the Edge, train/validation split by camera or time, privacy/retention policy for the copied
   images (they contain people and now outlive the 30-day Event retention), a button on the dataset page to see an image's source Event.
-- **Deploy:** needs ai-service 0.1.32 (runs migration 039), ai-worker 1.10.20 on every GPU worker, then frontend 0.1.41.
-- `platform-version.yaml`: platform 0.1.85, frontend 0.1.41, ai_service 0.1.32, ai_worker 1.10.20-predict-image-scope.
+- `platform-version.yaml`: platform 0.1.86, frontend 0.1.41, ai_service 0.1.33 (0.1.32 was withdrawn, see above), ai_worker 1.10.20-predict-image-scope.
 
 ### 2026-11-24 (Edge 1268F6J: eight-camera live view works; black video root-caused; edge-agent 1.9.53) — In Progress
 
