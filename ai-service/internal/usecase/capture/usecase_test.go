@@ -157,6 +157,9 @@ func (r *fakeMediaRepo) ListLabels(context.Context, string) ([]domain.Label, err
 func (r *fakeMediaRepo) UpdateLabel(context.Context, *domain.Label) error { panic("not used") }
 func (r *fakeMediaRepo) DeleteLabel(context.Context, string) error        { panic("not used") }
 func (r *fakeMediaRepo) CreateImage(context.Context, *domain.Image) error { panic("not used") }
+func (r *fakeMediaRepo) CreateImageFromEvent(context.Context, *domain.Image, *domain.ImageEventSource) (bool, error) {
+	panic("not used")
+}
 func (r *fakeMediaRepo) ListImages(context.Context, string, int, int) ([]domain.ImageWithCount, int, error) {
 	panic("not used")
 }

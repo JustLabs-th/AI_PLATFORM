@@ -127,3 +127,19 @@ func RowToAnnotation(r AnnotationRow) (Annotation, error) {
 	}
 	return a, nil
 }
+
+// ImageEventSource records which Workflow Event evidence an image was copied from.
+// It has no foreign key to the Event, so it outlives the Event's retention purge.
+type ImageEventSource struct {
+	ImageID      string    `db:"image_id"      json:"image_id"`
+	DatasetID    string    `db:"dataset_id"    json:"dataset_id"`
+	EventID      string    `db:"event_id"      json:"event_id"`
+	EvidenceID   string    `db:"evidence_id"   json:"evidence_id"`
+	EventType    string    `db:"event_type"    json:"event_type"`
+	DeploymentID string    `db:"deployment_id" json:"deployment_id"`
+	EdgeKey      string    `db:"edge_key"      json:"edge_key"`
+	CameraKey    string    `db:"camera_key"    json:"camera_key"`
+	OccurredAt   time.Time `db:"occurred_at"   json:"occurred_at"`
+	CreatedBy    *string   `db:"created_by"    json:"created_by,omitempty"`
+	CreatedAt    time.Time `db:"created_at"    json:"created_at"`
+}

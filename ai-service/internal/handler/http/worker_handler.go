@@ -361,6 +361,18 @@ func (h *WorkerHandler) buildJobPayload(ctx context.Context, j domain.TrainingJo
 		// false, which is the safe direction for this default.
 		saveAnnotations, _ := stored["save_annotations"].(bool)
 		p["saveAnnotations"] = saveAnnotations
+		// Scope of a pre-annotation job; absent means every image in the dataset.
+		if raw, ok := stored["image_ids"].([]any); ok && len(raw) > 0 {
+			imageIDs := make([]string, 0, len(raw))
+			for _, v := range raw {
+				if id, ok := v.(string); ok && id != "" {
+					imageIDs = append(imageIDs, id)
+				}
+			}
+			if len(imageIDs) > 0 {
+				p["imageIds"] = imageIDs
+			}
+		}
 
 		if mvID, ok := stored["model_version_id"].(string); ok && mvID != "" {
 			mv, err := h.modelUC.GetModelVersion(ctx, mvID)

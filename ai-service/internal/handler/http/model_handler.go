@@ -31,6 +31,10 @@ type CreateJobInput struct {
 		// for a one-off test view (Model Testing tab — omits this, defaulting to
 		// false so a "Test" click never pollutes the dataset's real labels).
 		SaveAnnotations bool `json:"save_annotations,omitempty"` // for predict jobs
+		// ImageIDs limits a predict job to these images of the dataset (at most 500). Empty keeps the
+		// original behavior: every image in the dataset. Used to pre-annotate images just imported from
+		// Event evidence without predicting again on images that already carry annotations.
+		ImageIDs []string `json:"image_ids,omitempty"` // for predict jobs
 	}
 }
 
@@ -338,6 +342,10 @@ func (h *ModelHandler) createJob(ctx context.Context, input *CreateJobInput) (*J
 	} else if jobType != "predict_video" && input.Body.DatasetID == "" {
 		return nil, huma.Error422UnprocessableEntity("dataset_id is required")
 	}
+	imageIDs, imageErr := h.validatePredictImageIDs(ctx, jobType, input.Body.DatasetID, input.Body.ImageIDs)
+	if imageErr != nil {
+		return nil, imageErr
+	}
 	epochs := input.Body.Epochs
 	if epochs <= 0 {
 		epochs = 100
@@ -360,6 +368,7 @@ func (h *ModelHandler) createJob(ctx context.Context, input *CreateJobInput) (*J
 		ModelVersionID:  input.Body.ModelVersionID,
 		Confidence:      confidence,
 		SaveAnnotations: input.Body.SaveAnnotations,
+		ImageIDs:        imageIDs,
 		CreatedBy:       caller.UserID,
 	})
 	if err != nil {
@@ -733,5 +742,36 @@ func (h *ModelHandler) usePretrained(ctx context.Context, input *UsePretrainedIn
 	}
 	out := &UsePretrainedOutput{}
 	out.Body.Data = mv
+	return out, nil
+}
+
+// maxPredictImageIDs bounds a scoped predict job (the ids travel in the job payload).
+const maxPredictImageIDs = 500
+
+// validatePredictImageIDs checks that a scoped predict job only names images of its own dataset, so a
+// caller cannot make the worker download another project's image.
+func (h *ModelHandler) validatePredictImageIDs(ctx context.Context, jobType, datasetID string, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if jobType != "predict" {
+		return nil, huma.Error422UnprocessableEntity("image_ids is only valid for predict jobs")
+	}
+	if len(ids) > maxPredictImageIDs {
+		return nil, huma.Error422UnprocessableEntity("image_ids has too many entries")
+	}
+	seen := make(map[string]bool, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		img, err := h.mediaUC.GetImage(ctx, id)
+		if err != nil || img == nil || img.DatasetID != datasetID {
+			return nil, huma.Error422UnprocessableEntity("image_ids contains an image that is not in the dataset")
+		}
+		out = append(out, id)
+	}
 	return out, nil
 }

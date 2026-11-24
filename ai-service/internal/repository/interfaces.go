@@ -201,6 +201,10 @@ type MediaRepository interface {
 	DeleteAnnotation(ctx context.Context, id string) error
 	DeleteAnnotationsByImage(ctx context.Context, imageID string) error
 	ReplaceAnnotations(ctx context.Context, imageID string, annotations []*domain.Annotation) error
+	// CreateImageFromEvent inserts the image and its provenance row in one transaction. When the
+	// same (dataset, event, evidence) was imported before it inserts nothing and returns
+	// existing=true with the earlier image's id in img.ID.
+	CreateImageFromEvent(ctx context.Context, img *domain.Image, src *domain.ImageEventSource) (existing bool, err error)
 	// ExportDatasetImages returns all images in a dataset for export.
 	ExportDatasetImages(ctx context.Context, datasetID string) ([]ExportImage, error)
 	// ExportDatasetAnnotations returns all annotations in a dataset for export.

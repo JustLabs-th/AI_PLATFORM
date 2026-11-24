@@ -1,6 +1,11 @@
 package http
 
-import "testing"
+import (
+	"context"
+	"testing"
+
+	"ai-service/internal/domain"
+)
 
 func TestValidateModelOutputMetadata(t *testing.T) {
 	tests := []struct {
@@ -30,5 +35,30 @@ func TestValidateModelOutputMetadata(t *testing.T) {
 				t.Fatalf("error = %v, wantErr %v", err, test.wantErr)
 			}
 		})
+	}
+}
+
+func TestBuildJobPayloadScopesPredictJobsToImageIDs(t *testing.T) {
+	h := &WorkerHandler{}
+	datasetID := "ds-1"
+	build := func(raw string) map[string]any {
+		payload := []byte(raw)
+		p, err := h.buildJobPayload(context.Background(), domain.TrainingJob{ID: "job-1", DatasetID: &datasetID, JobType: "predict", Payload: &payload})
+		if err != nil {
+			t.Fatalf("buildJobPayload: %v", err)
+		}
+		return p
+	}
+
+	scoped := build(`{"confidence":0.5,"save_annotations":true,"image_ids":["img-a","img-b",""]}`)
+	ids, ok := scoped["imageIds"].([]string)
+	if !ok || len(ids) != 2 || ids[0] != "img-a" || ids[1] != "img-b" {
+		t.Fatalf("imageIds = %#v, want [img-a img-b] with the empty id dropped", scoped["imageIds"])
+	}
+	if _, present := build(`{"confidence":0.5,"save_annotations":true}`)["imageIds"]; present {
+		t.Fatal("a job without image_ids must keep predicting on the whole dataset (no imageIds key)")
+	}
+	if _, present := build(`{"image_ids":[]}`)["imageIds"]; present {
+		t.Fatal("an empty image_ids list must not scope the job")
 	}
 }

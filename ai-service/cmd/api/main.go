@@ -10,6 +10,7 @@ import (
 	edgeuc "ai-service/internal/usecase/edge"
 	updateuc "ai-service/internal/usecase/edgeupdate"
 	eventuc "ai-service/internal/usecase/event"
+	eventimportuc "ai-service/internal/usecase/eventimport"
 	livepreviewuc "ai-service/internal/usecase/livepreview"
 	mediauc "ai-service/internal/usecase/media"
 	modeluc "ai-service/internal/usecase/model"
@@ -217,6 +218,7 @@ func main() {
 	httphandler.NewAuthHandler(api, authUC, streamTickets)
 	httphandler.NewDashboardHandler(api, projectUC, edgeUC)
 	httphandler.NewMediaHandler(api, router, mediaUC, projectUC, s3)
+	httphandler.NewEventImportHandler(api, eventimportuc.New(eventRepo, mediaRepo, s3, getEnv("S3_BUCKET_NAME", "media-bucket")), projectUC)
 	httphandler.NewModelHandler(api, modelUC, projectUC, mediaUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
 	workerH := httphandler.NewWorkerHandler(api, router, modelUC, mediaUC, projectUC, s3, getEnv("S3_BUCKET_NAME", "media-bucket"), jobHub, jwtManager, originPolicy.AllowsRequest)
 	workerH.RegisterImportRoute(router)

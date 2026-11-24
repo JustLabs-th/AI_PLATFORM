@@ -362,3 +362,42 @@ func marshalPolygon(polygon []domain.Point) ([]byte, error) {
 	}
 	return json.Marshal(polygon)
 }
+
+func (r *postgresMediaRepo) CreateImageFromEvent(ctx context.Context, img *domain.Image, src *domain.ImageEventSource) (bool, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var existingID string
+	err = tx.QueryRowContext(ctx,
+		`SELECT image_id FROM image_event_sources WHERE dataset_id = $1 AND event_id = $2 AND evidence_id = $3`,
+		src.DatasetID, src.EventID, src.EvidenceID).Scan(&existingID)
+	if err == nil {
+		img.ID = existingID
+		return true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+
+	if err := tx.QueryRowContext(ctx,
+		`INSERT INTO images (dataset_id, storage_key, storage_bucket, filename, content_type, width, height, size_bytes)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		 RETURNING id, created_at`,
+		img.DatasetID, img.StorageKey, img.StorageBucket, img.Filename, img.ContentType, img.Width, img.Height, img.SizeBytes,
+	).Scan(&img.ID, &img.CreatedAt); err != nil {
+		return false, err
+	}
+	src.ImageID = img.ID
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO image_event_sources
+		   (image_id, dataset_id, event_id, evidence_id, event_type, deployment_id, edge_key, camera_key, occurred_at, created_by)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		src.ImageID, src.DatasetID, src.EventID, src.EvidenceID, src.EventType, src.DeploymentID,
+		src.EdgeKey, src.CameraKey, src.OccurredAt, src.CreatedBy); err != nil {
+		return false, err
+	}
+	return false, tx.Commit()
+}

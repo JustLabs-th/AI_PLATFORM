@@ -46,6 +46,7 @@ type CreateJobParams struct {
 	Confidence      float64 // for predict jobs
 	VideoKey        string  // for predict_video jobs: S3 key of the uploaded video
 	SaveAnnotations bool    // for predict jobs: persist detections as dataset annotations vs test-only
+	ImageIDs        []string // for predict jobs: only these dataset images (empty = all)
 	CreatedBy       string
 }
 
@@ -57,6 +58,7 @@ func (uc *UseCase) CreateJob(ctx context.Context, p CreateJobParams) (*domain.Tr
 		"confidence":       p.Confidence,
 		"video_key":        p.VideoKey,
 		"save_annotations": p.SaveAnnotations,
+		"image_ids":        p.ImageIDs,
 	})
 	raw := []byte(payload)
 	var datasetIDPtr *string

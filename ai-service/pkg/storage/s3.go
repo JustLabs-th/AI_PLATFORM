@@ -112,6 +112,15 @@ func (s *S3) Stream(ctx context.Context, key string, w http.ResponseWriter) erro
 	return err
 }
 
+// Copy duplicates an object server-side (the bytes never pass through this process).
+// Source and destination may be in different buckets of the same server.
+func (s *S3) Copy(ctx context.Context, srcBucket, srcKey, dstBucket, dstKey string) error {
+	_, err := s.client.CopyObject(ctx,
+		minio.CopyDestOptions{Bucket: dstBucket, Object: dstKey},
+		minio.CopySrcOptions{Bucket: srcBucket, Object: srcKey})
+	return err
+}
+
 func (s *S3) Delete(ctx context.Context, key string) error {
 	return s.client.RemoveObject(ctx, s.bucket, key, minio.RemoveObjectOptions{})
 }
