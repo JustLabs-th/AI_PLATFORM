@@ -1,11 +1,11 @@
 schema_version: 1
-platform_version: 0.1.84
+platform_version: 0.1.85
 released: false
 
 components:
-  frontend: 0.1.40
-  ai_service: 0.1.31
-  ai_worker: 1.10.19-gpu-metrics
+  frontend: 0.1.41
+  ai_service: 0.1.32
+  ai_worker: 1.10.20-predict-image-scope
   edge_agent: 1.9.53
 
 contracts:

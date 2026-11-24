@@ -2172,6 +2172,35 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
+### 2026-11-24 (Event snapshots into a dataset, with scoped pre-annotation) — Built and tested locally, NOT deployed
+
+- **Why:** the snapshots the Edge attaches to Events were never usable for fine-tuning: evidence is deleted with its Event (`event_evidence` cascades,
+  Event retention is 30 days) and no path led from an Event to a dataset.
+- **Backend (ai-service 0.1.32):** `POST /v1/projects/{project_key}/datasets/{dataset_id}/images/from-events` with `event_ids` (1–100). Needs project `create`
+  permission. New usecase `internal/usecase/eventimport`: the dataset must belong to the project; each Event must belong to the project (another project's Event is
+  reported exactly like a missing one); the first `ready` snapshot is copied **inside object storage** (`storage.S3.Copy`, server-side) to `images/<uuid>`; the image row and a
+  provenance row are written in one transaction. Re-importing the same Event/evidence is a no-op (`existing`), and the extra copy is deleted. Per-event results: `imported`,
+  `existing`, `skipped` with a reason (`invalid_event_id`, `event_not_found`, `no_snapshot`, `copy_failed`, `save_failed`, `lookup_failed`). Migration
+  `039_image_event_sources.sql`: provenance in a separate table (event, evidence, event type, deployment, edge key, camera key from the payload when retained, who) with **no
+  foreign key to the Event** so it survives the purge; kept out of `images` because the image queries scan `i.*` into a fixed struct.
+- **Pre-annotation (reuses the existing Auto-Label `predict` job):** `POST …/jobs` accepts `image_ids` (≤500, each must belong to the job's dataset, predict jobs only) → stored in the job
+  payload → `imageIds` in the worker payload → ai-worker `predict.py` keeps only those images (no list = the whole dataset, unchanged). Without this, running Auto-Label on a dataset
+  predicts again on every image and duplicates earlier `ai_assist` annotations. **ai-worker 1.10.20 must be deployed for the scoping to take effect**; an older worker ignores
+  `imageIds` and predicts on the whole dataset.
+- **Frontend (0.1.41):** Event History gets row checkboxes (selection survives paging, cap 500), "Add to dataset", and `AddToDatasetDialog` (pick or create a dataset, optional
+  pre-annotation with a model version and confidence, progress, per-reason skip summary). Only images added by that request are pre-annotated, never ones imported earlier.
+  Pure logic in `lib/eventImport.ts` (+ tests); `importEventsToDataset` in `lib/eventsApi.ts` splits >100 ids into several requests.
+- **Verification:** `go build`, `go vet ./...`, `go test ./...` pass except the two Python dry-run tests that already fail on this Windows machine. New: `eventimport` usecase tests (copy +
+  provenance, idempotency, foreign project/dataset, skip reasons, size limits, dedupe, copy/save failure cleanup); worker payload test (shown to fail with the scoping removed); an
+  integration test against a real Postgres 16 with all 41 migrations applied (`AI_TEST_DATABASE_DSN`, skipped otherwise): idempotent insert, rollback on a bad provenance row,
+  `ListImages` unaffected, provenance removed with the image. ai-worker `test_predict_scope.py` (shown to fail with the filter broken). Frontend: `tsc --noEmit`, eslint on the changed files,
+  `npm test` (88 pass) and `npm run build` pass. The one existing test fake of `MediaRepository` (capture usecase) needed the new method.
+- **Not verified:** the whole flow in a browser against a running backend (no running stack was used); a real object-storage `Copy` (the S3 call is only exercised through a fake); the
+  auto-label run on a GPU worker. Not done: automatic selection of hard examples on the Edge, train/validation split by camera or time, privacy/retention policy for the copied
+  images (they contain people and now outlive the 30-day Event retention), a button on the dataset page to see an image's source Event.
+- **Deploy:** needs ai-service 0.1.32 (runs migration 039), ai-worker 1.10.20 on every GPU worker, then frontend 0.1.41.
+- `platform-version.yaml`: platform 0.1.85, frontend 0.1.41, ai_service 0.1.32, ai_worker 1.10.20-predict-image-scope.
+
 ### 2026-11-24 (Edge 1268F6J: eight-camera live view works; black video root-caused; edge-agent 1.9.53) — In Progress
 
 - **Result:** `/display` on the Edge itself (Firefox on the device) shows all 8 cameras with video and the person overlay boxes.
