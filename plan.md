@@ -2173,6 +2173,15 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
+### 2026-11-26 (Deploy Status: no Stop button on remove_pending deployments; Phase 14) — Deployed 2026-11-26 (frontend 0.1.46, platform 0.1.93)
+
+- `remove_pending` (stop/removal already requested, Edge acknowledgement missing) was missing from
+  `TERMINAL_DEPLOYMENT_STATUSES`, so every such row kept a Stop button that does nothing (the backend ignores
+  updates in that state). It is now in the set; only active deployments show Stop.
+- Shipped on top of HEAD without the uncommitted `DeploymentList`/`DeployStatusTab` rework (HEAD's tab uses the same set).
+- Limitation: the Edge `edge-8gb-tl5` never acknowledged ~16 removals (16-23 days old), so those rows remain
+  `remove_pending`; the cause on the Edge Agent side is not investigated. Not viewed in a browser.
+
 ### 2026-11-26 (Overview Deploy heatmap from real deployments; Phase 14) — Deployed 2026-11-26 (frontend 0.1.45, platform 0.1.92)
 
 - The Overview gets a "Deploy" card: a 12-month GitHub-style heatmap counting deployments per day by their
