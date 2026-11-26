@@ -45,15 +45,15 @@ type chatMessage struct {
 	Content string `json:"content"`
 }
 
+// chatRequest carries only fields every OpenAI-compatible gateway accepts. The company gateway
+// (ant-queen) decodes with DisallowUnknownFields and answers 400 to anything else, so llama.cpp
+// extras such as chat_template_kwargs or response_format must not be added here: the system prompt
+// already demands a JSON object and extractJSONObject reads it from the reply.
 type chatRequest struct {
-	Model              string         `json:"model"`
-	Messages           []chatMessage  `json:"messages"`
-	Temperature        float64        `json:"temperature"`
-	MaxTokens          int            `json:"max_tokens"`
-	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
-	ResponseFormat     struct {
-		Type string `json:"type"`
-	} `json:"response_format"`
+	Model       string        `json:"model"`
+	Messages    []chatMessage `json:"messages"`
+	Temperature float64       `json:"temperature"`
+	MaxTokens   int           `json:"max_tokens"`
 }
 
 type chatResponse struct {
@@ -106,11 +106,7 @@ func (uc *UseCase) GenerateLogicCode(ctx context.Context, projectID string, draf
 		},
 		Temperature: 0.1,
 		MaxTokens:   2048,
-		ChatTemplateKwargs: map[string]any{
-			"enable_thinking": false,
-		},
 	}
-	body.ResponseFormat.Type = "json_object"
 	endpoint := cfg.BaseURL + "/chat/completions"
 	var lastReason string
 	for attempt := 0; attempt < maxLogicAttempts; attempt++ {

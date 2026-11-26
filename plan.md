@@ -2209,6 +2209,12 @@ duration; stable error code; redacted error message; core resource metrics.
   "SETTINGS_ENCRYPTION_KEY is not set" line, the settings routes in `/openapi.json` and 401 without a token on the host and through `https://tianyan.ai/api/ai`.
   Frontend: image `ai-frontend-v2:0.1.42` loaded on `192.168.100.6`, compose backup `docker-compose.yml.bak-0.1.41`, `FRONTEND_IMAGE=ai-frontend-v2:0.1.42 docker compose up -d frontend-v2`; container healthy, `/`
   and `/admin/settings` answer 200 on `:3002`. Rollback: ai-service `AI_SERVICE_IMAGE=…ai-service:0.1.33` in `~/.env` and `up -d --no-deps ai-service`; frontend `FRONTEND_IMAGE=ai-frontend-v2:0.1.41`.
+- **Second defect, 2026-11-26 (ai-service 0.1.35):** with a valid key, Test connection said "Connected" but Generate logic failed (`logic generation service returned status 400`, shown as "failed to reach
+  generation service"). ant-queen decodes chat requests with `DisallowUnknownFields` (`internal/provider/provider.go`) and the generator sent `response_format` and `chat_template_kwargs`, two llama.cpp-style
+  extras ant-queen rejects. Both were removed from `chatRequest`; the system prompt already demands a JSON object and `extractJSONObject` reads it from the reply. **Not verified:** the model's real
+  answers without `enable_thinking: false` (a reply with a thinking preamble may need a second attempt or more `max_tokens`), and the key's model allowlist, until someone generates once on production.
+  New test `TestGenerationRequestIsAcceptedByAStrictGateway` (a fake gateway that rejects unknown fields like ant-queen); **shown to fail** with `response_format` put back
+  (`json: unknown field "response_format"` → status 400, the production error). Lesson: Test connection only checks `/models`; a generation request has its own shape, so test it too.
 - **Defect found after the deploy, fixed 2026-11-26:** the menu entry "Settings" sent the browser to `https://dx.ai-vision.srt/login`. The gateway (192.168.100.9) routes every `/admin/*` path to the
   legacy `admin_portal` except three listed frontend pages (`/admin/edge-registry`, `/admin/workers`, `/admin/python-packages`); `/admin/settings` was not listed, so the old portal answered 307 to its own
   login on the retired domain. Missed at deploy time because the 307 seen from `/admin/settings` was not followed. **Rule: every new `frontend-v2` page under `/admin/` needs its own
