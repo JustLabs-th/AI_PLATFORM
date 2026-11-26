@@ -2214,7 +2214,9 @@ duration; stable error code; redacted error message; core resource metrics.
   extras ant-queen rejects. Both were removed from `chatRequest`; the system prompt already demands a JSON object and `extractJSONObject` reads it from the reply. **Not verified:** the model's real
   answers without `enable_thinking: false` (a reply with a thinking preamble may need a second attempt or more `max_tokens`), and the key's model allowlist, until someone generates once on production.
   New test `TestGenerationRequestIsAcceptedByAStrictGateway` (a fake gateway that rejects unknown fields like ant-queen); **shown to fail** with `response_format` put back
-  (`json: unknown field "response_format"` → status 400, the production error). Lesson: Test connection only checks `/models`; a generation request has its own shape, so test it too.
+  (`json: unknown field "response_format"` → status 400, the production error). **Deployed to `192.168.100.5` the same day** after the operator's go-ahead (clean-worktree image, `.env` backup
+  `~/.env.bak-pre-0.1.35`, `up -d --no-deps ai-service`): running, RestartCount 0, `/health` healthy, SSO still enabled, no warning about an unreadable saved secret. No real generation was run by the
+  assistant (it has no saved key to use); the operator's retry is the check. Lesson: Test connection only checks `/models`; a generation request has its own shape, so test it too.
 - **Defect found after the deploy, fixed 2026-11-26:** the menu entry "Settings" sent the browser to `https://dx.ai-vision.srt/login`. The gateway (192.168.100.9) routes every `/admin/*` path to the
   legacy `admin_portal` except three listed frontend pages (`/admin/edge-registry`, `/admin/workers`, `/admin/python-packages`); `/admin/settings` was not listed, so the old portal answered 307 to its own
   login on the retired domain. Missed at deploy time because the 307 seen from `/admin/settings` was not followed. **Rule: every new `frontend-v2` page under `/admin/` needs its own
