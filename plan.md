@@ -1,6 +1,6 @@
 # TIANYAN Industrial Vision & Edge AI Platform — Plan & Status
 
-**Last updated:** 2026-11-24 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
+**Last updated:** 2026-11-26 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
 > **How to use this file**
 > - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
@@ -751,7 +751,8 @@ reachable (the same path heartbeat uses); the first update of each device is man
 ### Phase 10 — Administration, Governance & Security — 🟡
 **Goal:** centralize policies affecting all projects/packages/Edges/Workflows.
 **Done:** Administration nav section; Manage Member; Package Registry; package settings; SCADA/Factory
-mapping restricted to System Admin; System-Admin route guards.
+mapping restricted to System Admin; System-Admin route guards; admin Settings page for the Logic generator
+(2026-11-26, built, not deployed; see Change Log).
 **Next:** secret vault + binding management; Edge policy (approved versions, capabilities, quotas);
 Tool policy (network/topics/drivers/destinations/permissions); package vuln + license policy;
 artifact retention/deletion; audit-event browser; admin Edge inventory + remote diagnostics; worker
@@ -2171,6 +2172,40 @@ duration; stable error code; redacted error message; core resource metrics.
 ---
 
 ## 10. Change Log
+
+### 2026-11-26 (Admin Settings page: logic generator address, model and key editable at runtime; Phase 10) — In Progress, built and smoke-tested locally, NOT deployed
+
+- **Why:** the Logic Generator has been failing since 2026-11-25 08:58 (+07): ai-service logged `logic generation service returned status 401` on every call. The gateway at
+  `https://llm.dxfa.srt/v1` is **ant-queen** (its 401 body, `invalid_api_key`, is ant-queen's, not Bifrost's as `deploy/LLM_GATEWAY_HTTPS.md` says), and the key in the host `~/.env` is no
+  longer one it accepts. Fixing it meant editing `~/.env` over SSH and recreating the container. The operator decided to move runtime settings to an admin page.
+- **Decision (operator):** every setting that can change at runtime moves to an admin Settings page; what the service needs before it can reach the database (DB, JWT/service/workflow
+  secrets, storage, port) stays in the server environment, later possibly in a bootstrap `settings.json` written at first setup. **This slice moves only the Logic generator group**;
+  Proxmox/node-exporter, OIDC and the limits are the next groups, one definition each in `internal/usecase/settings` `Definitions`.
+- **Delivered (ai-service):** migration `040_platform_settings.sql` (`platform_settings`, `platform_settings_audit`); `internal/usecase/settings` (value order **database → environment → default**,
+  validation, secrets sealed with AES-256-GCM bound to the key, 10 s cache dropped on every write; a database outage or an unreadable stored secret falls back to the environment);
+  `/v1/admin/settings` GET, `/{key}` PUT/DELETE, `/logic-generator/test` POST, system admins only, authorized in the handler; every change writes an audit row (actor, action, before/after
+  for plain settings, **no values for a secret**). `quicksetup` reads address, model, key and timeout through `WithConfigSource` on every request, so a saved key works without a restart.
+  New env `SETTINGS_ENCRYPTION_KEY` (base64, 32 bytes); without it a secret cannot be saved (503) and the page says so. `LOGIC_GENERATOR_*` keep working as the starting point.
+- **Delivered (frontend-v2):** `/admin/settings` (admin nav "Settings"), `lib/adminSettingsApi.ts`, `hooks/useAdminSettings.ts`, `components/admin/settings/SettingRow.tsx`. A secret is write-only
+  (password input, "Set — type a new key to replace it"); Reset returns to the environment value; **Test connection** asks the gateway for `/models` with the saved key and reports accepted/rejected
+  without echoing the response or the key.
+- **Verification:** `go build`, `go vet` (changed packages), `go test ./...` pass except `TestDryRunCatchesRuntimeFailures`, `TestDryRunFeedsMeasurements` and `TestGenerateLogicCodeRunsTheDryRun`, which
+  fail identically on a clean `HEAD` worktree (Python on this PC is broken). New tests: settings usecase (precedence, secret sealed at rest and never listed, no key → refused and nothing stored,
+  stored secret that cannot be opened → environment, database outage → environment, invalid values, unknown key, audit contents), handler (401/403 on all four routes with nothing changed, 422/404/503),
+  quicksetup (key and model re-read per request, rejected key reported without leaking it, cleared base URL wins over the constructor value). **Shown to fail:** with the secret masking removed
+  `TestSecretIsSealedAtRestAndNeverListed` goes red. **Real Postgres 16 with all 42 migrations:** `TestSettingsRepositoryStoresAuditsAndRollsBack` (upsert, audit rows, a rejected audit row rolls the
+  setting change back, delete) with `AI_TEST_DATABASE_DSN`. **Real binary boot** (after the 0.1.32 `duplicate name` lesson): the built `cmd/api` against that database, a stub object store and a stub
+  gateway: `/health` healthy, the three routes in `/openapi.json`, 401 without a token, 403 for a non-admin, list shows source `environment`, Test connection with the stale env key → rejected, PUT the
+  key → the next Test connection → accepted with no restart, the database row is a sealed envelope and the audit row has no values, the listing never contains the key, 422 for a bad URL/timeout,
+  404 for `jwt_secret`, DELETE → back to `environment` and rejected again. Frontend: `tsc --noEmit` clean, `npm test` 92 pass.
+- **Not verified:** the page in a browser (no rendered check; `npm run build` fails on this PC only because `next/font/google` cannot download fonts offline, same as any build here); the whole flow against
+  the production database and ant-queen; the `ant-queen.digitalx.srt` name from **inside** the ai-service container (the host trusts its certificate, the container's trust store was not checked).
+- **To deploy (operator steps, nothing done on the host):** (1) create an API key in ant-queen (Access → API keys) allowed to use `llama/qwen3.8-27b`; (2) generate `SETTINGS_ENCRYPTION_KEY`
+  (`openssl rand -base64 32`) and add it to the host `~/.env`, with a backup; (3) deploy ai-service 0.1.34 (runs migration 040) and frontend 0.1.42; (4) paste the key on Settings → Logic generator and
+  press Test connection. `docker-compose.prod.yml` now maps `ant-queen.digitalx.srt` to `192.168.100.9`; to use that name, set Base URL to `https://ant-queen.digitalx.srt/v1` on the page.
+- **Known limits:** the CA file, dry-run Python path and the other `LOGIC_*` env stay in the environment; there is no audit browser yet (rows are only in the table); the settings cache is per process
+  (one ai-service instance today); a stored value is not re-validated if a definition's rules change later.
+- `platform-version.yaml`: platform 0.1.87, frontend 0.1.42, ai_service 0.1.34 (not released).
 
 ### 2026-11-24 (Event snapshots into a dataset, with scoped pre-annotation) — Deployed (ai-service 0.1.33, ai-worker 1.10.20, frontend 0.1.41)
 
