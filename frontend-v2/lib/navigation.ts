@@ -9,6 +9,7 @@ import {
   Network,
   Package,
   Server,
+  Settings,
   Users,
 } from "lucide-react";
 
@@ -97,6 +98,14 @@ export const navItems: NavItem[] = [
     path: "/admin/python-packages",
     title: "Python Package Registry",
     icon: Package,
+    section: "administration",
+    adminOnly: true,
+    built: true,
+  },
+  {
+    path: "/admin/settings",
+    title: "Settings",
+    icon: Settings,
     section: "administration",
     adminOnly: true,
     built: true,
