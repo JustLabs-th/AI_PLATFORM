@@ -216,6 +216,14 @@ type MediaRepository interface {
 	ExportDatasetAnnotations(ctx context.Context, datasetID string) ([]ExportAnnotation, error)
 }
 
+// SettingsRepository stores the platform settings an administrator edits at runtime. Every write
+// also appends an audit row in the same transaction.
+type SettingsRepository interface {
+	ListSettings(ctx context.Context) ([]domain.Setting, error)
+	UpsertSetting(ctx context.Context, setting domain.Setting, audit domain.SettingAudit) error
+	DeleteSetting(ctx context.Context, audit domain.SettingAudit) error
+}
+
 // HostRepository reads platform host metrics from the hypervisor (read-only).
 type HostRepository interface {
 	// ListHosts returns the hypervisor node(s) and every non-template VM. VM disk

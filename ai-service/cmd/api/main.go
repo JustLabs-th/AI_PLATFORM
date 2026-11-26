@@ -17,6 +17,7 @@ import (
 	packageuc "ai-service/internal/usecase/packages"
 	projectuc "ai-service/internal/usecase/project"
 	quicksetupuc "ai-service/internal/usecase/quicksetup"
+	settingsuc "ai-service/internal/usecase/settings"
 	workflowuc "ai-service/internal/usecase/workflow"
 	"ai-service/pkg/jwt"
 	apimiddleware "ai-service/pkg/middleware"
@@ -113,11 +114,33 @@ func main() {
 		log.Printf("WORKFLOW_SECRET_KEY is not set: deployments that use ${KEY} secret bindings will be rejected")
 	}
 	pkgUC := packageuc.New(packageRepo, s3, getEnv("S3_BUCKET_NAME", "media-bucket"))
+	// Settings an administrator edits on the Settings page. A stored value wins over the environment
+	// variable the service used before, so existing deployments keep working until someone saves one.
+	// Secret settings are sealed with SETTINGS_ENCRYPTION_KEY (base64, 32 bytes); without it they cannot be saved.
+	settingsBox, err := secretbox.FromEnv("SETTINGS_ENCRYPTION_KEY")
+	if err != nil {
+		log.Fatal(err)
+	}
+	var settingsSealer settingsuc.Sealer
+	if settingsBox != nil {
+		settingsSealer = settingsBox
+	} else {
+		log.Printf("SETTINGS_ENCRYPTION_KEY is not set: secret settings cannot be saved from the admin Settings page")
+	}
+	settingsUC := settingsuc.New(repository.NewPostgresSettingsRepo(db), settingsSealer, os.Getenv)
 	quicksetupUC := quicksetupuc.New(
 		getEnv("LOGIC_GENERATOR_BASE_URL", getEnv("OLLAMA_BASE_URL", "")),
 		getEnv("LOGIC_GENERATOR_MODEL", getEnv("OLLAMA_MODEL", "qwen3.8-27b")),
 		getEnvDuration("LOGIC_GENERATOR_TIMEOUT_SECONDS", 45*time.Second),
-		quicksetupuc.WithAPIKey(getEnv("LOGIC_GENERATOR_API_KEY", "")),
+		quicksetupuc.WithConfigSource(func(ctx context.Context) quicksetupuc.RuntimeConfig {
+			seconds, _ := strconv.Atoi(settingsUC.Value(ctx, settingsuc.LogicGeneratorTimeout))
+			return quicksetupuc.RuntimeConfig{
+				BaseURL: settingsUC.Value(ctx, settingsuc.LogicGeneratorBaseURL),
+				Model:   settingsUC.Value(ctx, settingsuc.LogicGeneratorModel),
+				APIKey:  settingsUC.Value(ctx, settingsuc.LogicGeneratorAPIKey),
+				Timeout: time.Duration(seconds) * time.Second,
+			}
+		}),
 		quicksetupuc.WithModelResolver(modelUC),
 		// The gateway certificate is signed by the company root CA, the same file the SSO client trusts.
 		quicksetupuc.WithRootCAFile(getEnv("LOGIC_GENERATOR_CA_FILE", getEnv("OIDC_CA_FILE", ""))),
@@ -259,6 +282,7 @@ func main() {
 	httphandler.NewCaptureHandler(api, router, captureUC, edgeUC, mediaUC, projectUC)
 	httphandler.NewLivePreviewHandler(api, router, livePreviewUC, edgeUC, mediaUC, projectUC)
 	httphandler.NewHostHandler(api, newHostMetrics())
+	httphandler.NewSettingsHandler(api, settingsUC, quicksetupUC)
 
 	router.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 		if err := db.Ping(); err != nil {

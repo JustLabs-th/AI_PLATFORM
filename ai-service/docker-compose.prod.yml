@@ -23,6 +23,8 @@ services:
       - "sso.digitalx.srt:192.168.100.3"
       # LLM gateway for logic generation; the host's /etc/hosts entry does not reach the container.
       - "llm.dxfa.srt:192.168.100.9"
+      # ant-queen, the company LLM gateway, now used for logic generation (LOGIC_GENERATOR_BASE_URL).
+      - "ant-queen.digitalx.srt:192.168.100.9"
     ports:
       - "8084:8084"
     depends_on:

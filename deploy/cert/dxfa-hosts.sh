@@ -28,6 +28,7 @@ DXFA_HOST_ENTRIES=(
   "192.168.100.9 admin-digitaltransformation-fa.srt"
   "192.168.100.9 ragflow.digitalx.srt"
   "192.168.100.9 bifrost.digitalx.srt"
+  "192.168.100.9 ant-queen.digitalx.srt"
   "192.168.100.9 key-portal.digitalx.srt"
   "192.168.100.9 coolify.digitalx.srt"
   "192.168.100.9 home.digitalx.srt"

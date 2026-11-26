@@ -43,11 +43,48 @@ type UseCase struct {
 	client  *http.Client
 	models  ModelResolver
 	dryRun  *dryRunner
+	source  ConfigSource
 
 	configErr error
 }
 
+// RuntimeConfig is the generation server's address and credentials, read on every request so an
+// administrator's change takes effect without a restart.
+type RuntimeConfig struct {
+	BaseURL string
+	Model   string
+	APIKey  string
+	Timeout time.Duration
+}
+
+// ConfigSource supplies the current RuntimeConfig.
+type ConfigSource func(ctx context.Context) RuntimeConfig
+
 type Option func(*UseCase)
+
+// WithConfigSource makes the use case read its server address, model, key and timeout from source
+// on every request instead of the values given to New. The per-request timeout then replaces the
+// client's fixed one.
+func WithConfigSource(source ConfigSource) Option {
+	return func(uc *UseCase) {
+		uc.source = source
+		uc.client.Timeout = 0
+	}
+}
+
+// runtime returns the configuration to use for one request.
+func (uc *UseCase) runtime(ctx context.Context) RuntimeConfig {
+	if uc.source != nil {
+		cfg := uc.source(ctx)
+		cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+		cfg.APIKey = strings.TrimSpace(cfg.APIKey)
+		if cfg.Timeout <= 0 {
+			cfg.Timeout = 45 * time.Second
+		}
+		return cfg
+	}
+	return RuntimeConfig{BaseURL: uc.baseURL, Model: uc.model, APIKey: uc.apiKey, Timeout: uc.client.Timeout}
+}
 
 func WithAPIKey(key string) Option {
 	return func(uc *UseCase) { uc.apiKey = strings.TrimSpace(key) }

@@ -86,7 +86,8 @@ func (uc *UseCase) DescribeLogic(ctx context.Context, projectID string, draft js
 // check, the requirement check and the dry-run. A failing attempt is retried
 // once with every reason fed back to the model.
 func (uc *UseCase) GenerateLogicCode(ctx context.Context, projectID string, draft json.RawMessage, packages PackageContext, userPrompt string) (LogicGeneration, error) {
-	if uc.baseURL == "" {
+	cfg := uc.runtime(ctx)
+	if cfg.BaseURL == "" {
 		return LogicGeneration{}, ErrNotConfigured
 	}
 	prompt := sanitizeLogicPrompt(userPrompt)
@@ -98,7 +99,7 @@ func (uc *UseCase) GenerateLogicCode(ctx context.Context, projectID string, draf
 		return LogicGeneration{}, err
 	}
 	body := chatRequest{
-		Model: uc.model,
+		Model: cfg.Model,
 		Messages: []chatMessage{
 			{Role: "system", Content: logicPrompt(lc, packages, outputJSON)},
 			{Role: "user", Content: prompt},
@@ -110,10 +111,10 @@ func (uc *UseCase) GenerateLogicCode(ctx context.Context, projectID string, draf
 		},
 	}
 	body.ResponseFormat.Type = "json_object"
-	endpoint := strings.TrimRight(uc.baseURL, "/") + "/chat/completions"
+	endpoint := cfg.BaseURL + "/chat/completions"
 	var lastReason string
 	for attempt := 0; attempt < maxLogicAttempts; attempt++ {
-		raw, err := uc.complete(ctx, endpoint, body)
+		raw, err := uc.complete(ctx, cfg, endpoint, body)
 		if err != nil {
 			return LogicGeneration{}, err
 		}
@@ -153,7 +154,12 @@ func repairInstruction(reason string) string {
 	return instruction
 }
 
-func (uc *UseCase) complete(ctx context.Context, endpoint string, body chatRequest) (string, error) {
+func (uc *UseCase) complete(ctx context.Context, cfg RuntimeConfig, endpoint string, body chatRequest) (string, error) {
+	if uc.source != nil && cfg.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, cfg.Timeout)
+		defer cancel()
+	}
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return "", fmt.Errorf("build logic generation request: %w", err)
@@ -163,8 +169,8 @@ func (uc *UseCase) complete(ctx context.Context, endpoint string, body chatReque
 		return "", fmt.Errorf("build logic generation request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if uc.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+uc.apiKey)
+	if cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 	}
 	resp, err := uc.client.Do(req)
 	if err != nil {
