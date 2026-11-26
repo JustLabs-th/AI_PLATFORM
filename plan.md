@@ -2173,6 +2173,15 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
+### 2026-11-26 (Overview Deploy heatmap from real deployments; Phase 14) — Deployed 2026-11-26 (frontend 0.1.45, platform 0.1.92)
+
+- The Overview gets a "Deploy" card: a 12-month GitHub-style heatmap counting deployments per day by their
+  `created_at` (`listDeployments`). New: `lib/deployHeatmap.ts` (+test), `components/projects/overview/DeployHeatmap.tsx`.
+- Limitation: only creation time and current status exist, so there is no history of re-deploys or stops, and
+  removed deployments are not returned. Verification: `npm test` 95 pass; image compiled; container healthy,
+  `/` 200. Not viewed in a browser. The source for 0.1.44-0.1.45 and the Live Monitor fix is still uncommitted
+  in the working tree alongside the overlay work.
+
 ### 2026-11-26 (Project Overview shows real Event activity; Release page and menu removed; Phase 14) — Deployed 2026-11-26 (frontend 0.1.44, platform 0.1.91)
 
 - Overview now shows the project header plus real data from the existing Event endpoints: Events over time
