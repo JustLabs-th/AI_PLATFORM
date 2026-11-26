@@ -2173,7 +2173,7 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
-### 2026-11-26 (Admin Settings page: logic generator address, model and key editable at runtime; Phase 10) — In Progress, built and smoke-tested locally, NOT deployed
+### 2026-11-26 (Admin Settings page: logic generator address, model and key editable at runtime; Phase 10) — Deployed 2026-11-26 (ai-service 0.1.34, frontend 0.1.42); the generator itself is still failing until the operator saves a valid ant-queen key
 
 - **Why:** the Logic Generator has been failing since 2026-11-25 08:58 (+07): ai-service logged `logic generation service returned status 401` on every call. The gateway at
   `https://llm.dxfa.srt/v1` is **ant-queen** (its 401 body, `invalid_api_key`, is ant-queen's, not Bifrost's as `deploy/LLM_GATEWAY_HTTPS.md` says), and the key in the host `~/.env` is no
@@ -2200,12 +2200,21 @@ duration; stable error code; redacted error message; core resource metrics.
   404 for `jwt_secret`, DELETE → back to `environment` and rejected again. Frontend: `tsc --noEmit` clean, `npm test` 92 pass.
 - **Not verified:** the page in a browser (no rendered check; `npm run build` fails on this PC only because `next/font/google` cannot download fonts offline, same as any build here); the whole flow against
   the production database and ant-queen; the `ant-queen.digitalx.srt` name from **inside** the ai-service container (the host trusts its certificate, the container's trust store was not checked).
-- **To deploy (operator steps, nothing done on the host):** (1) create an API key in ant-queen (Access → API keys) allowed to use `llama/qwen3.8-27b`; (2) generate `SETTINGS_ENCRYPTION_KEY`
-  (`openssl rand -base64 32`) and add it to the host `~/.env`, with a backup; (3) deploy ai-service 0.1.34 (runs migration 040) and frontend 0.1.42; (4) paste the key on Settings → Logic generator and
-  press Test connection. `docker-compose.prod.yml` now maps `ant-queen.digitalx.srt` to `192.168.100.9`; to use that name, set Base URL to `https://ant-queen.digitalx.srt/v1` on the page.
+- **Deployed (after the operator's go-ahead; the operator had added `SETTINGS_ENCRYPTION_KEY` to the host `~/.env` themselves — the assistant only checked that it decodes to 32 bytes):**
+  built both images from a **clean worktree of the commit** so the operator's uncommitted work (`workflow_handler.go`, the Edge/live frontend files) was not shipped. Before shipping, the built
+  ai-service image was booted against a throwaway Postgres 16 and a stub object store: `/health` healthy, the three routes in `/openapi.json`, 401 without a token.
+  ai-service: `docker save | gzip | ssh | docker load` to `192.168.100.5`, `./migrate` from the new image against the production database (state current, 42 files, so 040 applied; additive, 0.1.33 is
+  unaffected by it), backups `~/.env.bak-pre-0.1.34` and `~/docker-compose.prod.yml.bak-pre-0.1.34`, `AI_SERVICE_IMAGE` set, compose uploaded (adds the `ant-queen.digitalx.srt` host entry; the host's
+  previous compose was byte-identical to the repo's), `up -d --no-deps ai-service`. After: container running, RestartCount 0, `/health` healthy, SSO still enabled, no
+  "SETTINGS_ENCRYPTION_KEY is not set" line, the settings routes in `/openapi.json` and 401 without a token on the host and through `https://tianyan.ai/api/ai`.
+  Frontend: image `ai-frontend-v2:0.1.42` loaded on `192.168.100.6`, compose backup `docker-compose.yml.bak-0.1.41`, `FRONTEND_IMAGE=ai-frontend-v2:0.1.42 docker compose up -d frontend-v2`; container healthy, `/`
+  and `/admin/settings` answer 200 on `:3002`. Rollback: ai-service `AI_SERVICE_IMAGE=…ai-service:0.1.33` in `~/.env` and `up -d --no-deps ai-service`; frontend `FRONTEND_IMAGE=ai-frontend-v2:0.1.41`.
+- **Still to do (operator):** open Settings → Logic generator, set the Base URL (`https://llm.dxfa.srt/v1` works from the container today; `https://ant-queen.digitalx.srt/v1` needs the container to trust
+  its certificate, not yet checked), paste the new ant-queen API key and press Test connection. **Not verified on production:** saving a secret and Test connection through the real page and ant-queen, and the
+  page rendered in a browser.
 - **Known limits:** the CA file, dry-run Python path and the other `LOGIC_*` env stay in the environment; there is no audit browser yet (rows are only in the table); the settings cache is per process
   (one ai-service instance today); a stored value is not re-validated if a definition's rules change later.
-- `platform-version.yaml`: platform 0.1.87, frontend 0.1.42, ai_service 0.1.34 (not released).
+- `platform-version.yaml`: platform 0.1.87, frontend 0.1.42, ai_service 0.1.34 (deployed; `released` stays false).
 
 ### 2026-11-24 (Event snapshots into a dataset, with scoped pre-annotation) — Deployed (ai-service 0.1.33, ai-worker 1.10.20, frontend 0.1.41)
 
