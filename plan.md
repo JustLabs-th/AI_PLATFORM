@@ -2217,6 +2217,12 @@ duration; stable error code; redacted error message; core resource metrics.
   (`json: unknown field "response_format"` → status 400, the production error). **Deployed to `192.168.100.5` the same day** after the operator's go-ahead (clean-worktree image, `.env` backup
   `~/.env.bak-pre-0.1.35`, `up -d --no-deps ai-service`): running, RestartCount 0, `/health` healthy, SSO still enabled, no warning about an unreadable saved secret. No real generation was run by the
   assistant (it has no saved key to use); the operator's retry is the check. Lesson: Test connection only checks `/models`; a generation request has its own shape, so test it too.
+- **Third defect, 2026-11-26 (ai-service 0.1.36):** the operator's retry reached the model and failed with "generated code did not pass validation: model response was not a JSON object". Without
+  `response_format` and `enable_thinking: false` (see above) the reply form is unknown; the raw reply was not logged by design, so the cause is **not proven**. Likely: a reasoning preamble, or the
+  Python file instead of JSON. Changes: the user message ends with Qwen3's `/no_think` soft switch (the gateway takes no `chat_template_kwargs`); `max_tokens` 2048 → 4096; `<think>…</think>` is stripped
+  before the JSON is read (an unterminated one means a cut-off reply); if there is no JSON object but the reply holds a `def main(event)` (fenced or bare) it is taken as the code and goes through the
+  same safety, contract and dry-run checks (test: a reply importing `subprocess` is still rejected); and each reply logs **metadata only** (`finish_reason`, character count, completion tokens, whether a
+  think tag was present) so a further failure can be told apart. Tests in `reply_forms_test.go`; **shown to fail** with the think stripping removed.
 - **Defect found after the deploy, fixed 2026-11-26:** the menu entry "Settings" sent the browser to `https://dx.ai-vision.srt/login`. The gateway (192.168.100.9) routes every `/admin/*` path to the
   legacy `admin_portal` except three listed frontend pages (`/admin/edge-registry`, `/admin/workers`, `/admin/python-packages`); `/admin/settings` was not listed, so the old portal answered 307 to its own
   login on the retired domain. Missed at deploy time because the 307 seen from `/admin/settings` was not followed. **Rule: every new `frontend-v2` page under `/admin/` needs its own

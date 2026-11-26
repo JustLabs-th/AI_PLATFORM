@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"regexp"
 	"sort"
@@ -58,9 +59,20 @@ type chatRequest struct {
 
 type chatResponse struct {
 	Choices []struct {
-		Message chatMessage `json:"message"`
+		Message      chatMessage `json:"message"`
+		FinishReason string      `json:"finish_reason"`
 	} `json:"choices"`
+	Usage struct {
+		CompletionTokens int `json:"completion_tokens"`
+	} `json:"usage"`
 }
+
+// noThinkSuffix is the Qwen3 soft switch that turns off the reasoning preamble. The gateway accepts
+// no chat_template_kwargs, so the switch travels inside the user message; other models read it as text.
+const noThinkSuffix = "\n\n/no_think"
+
+// generationMaxTokens leaves room for the code even when a model still reasons first.
+const generationMaxTokens = 4096
 
 func sanitizeLogicPrompt(value string) string {
 	value = strings.TrimSpace(value)
@@ -102,10 +114,10 @@ func (uc *UseCase) GenerateLogicCode(ctx context.Context, projectID string, draf
 		Model: cfg.Model,
 		Messages: []chatMessage{
 			{Role: "system", Content: logicPrompt(lc, packages, outputJSON)},
-			{Role: "user", Content: prompt},
+			{Role: "user", Content: prompt + noThinkSuffix},
 		},
 		Temperature: 0.1,
-		MaxTokens:   2048,
+		MaxTokens:   generationMaxTokens,
 	}
 	endpoint := cfg.BaseURL + "/chat/completions"
 	var lastReason string
@@ -181,19 +193,26 @@ func (uc *UseCase) complete(ctx context.Context, cfg RuntimeConfig, endpoint str
 	if decodeErr != nil || len(completion.Choices) == 0 {
 		return "", fmt.Errorf("parse logic generation response")
 	}
-	return completion.Choices[0].Message.Content, nil
+	reply := completion.Choices[0]
+	// Metadata only, never the reply text: enough to tell an empty, truncated or reasoning-only answer
+	// from a malformed one when a generation fails.
+	log.Printf("logic generation reply: finish_reason=%q chars=%d completion_tokens=%d think_tag=%t",
+		reply.FinishReason, len(reply.Message.Content), completion.Usage.CompletionTokens, strings.Contains(reply.Message.Content, "<think>"))
+	return reply.Message.Content, nil
 }
 
 // checkGeneration returns the parsed generation, the validation failure
 // reason ("" when it passed) and an informational note from the dry-run.
 func (uc *UseCase) checkGeneration(ctx context.Context, raw, prompt string, lc LogicContext, packages PackageContext) (LogicGeneration, string, string) {
-	content, ok := extractJSONObject(raw)
-	if !ok {
-		return LogicGeneration{}, "model response was not a JSON object", ""
-	}
 	var generated LogicGeneration
-	if err := json.Unmarshal([]byte(content), &generated); err != nil {
-		return LogicGeneration{}, "malformed JSON response", ""
+	if content, ok := extractJSONObject(raw); ok {
+		if err := json.Unmarshal([]byte(content), &generated); err != nil {
+			return LogicGeneration{}, "malformed JSON response", ""
+		}
+	} else if code, isCode := codeFromPlainReply(raw); isCode {
+		generated.Code = code
+	} else {
+		return LogicGeneration{}, "model response was not a JSON object", ""
 	}
 	generated.Code = strings.TrimSpace(stripCodeFence(generated.Code))
 	if reason := metadataLogicValidationError(generated.Code, allowedImportRoots(packages.Installed)); reason != "" {
@@ -244,7 +263,7 @@ func logicRequirementValidationError(prompt, code string, lc LogicContext) strin
 // by an OpenAI-compatible model while still requiring exactly one decodable
 // JSON object as the useful response.
 func extractJSONObject(content string) (string, bool) {
-	content = strings.TrimSpace(content)
+	content = stripThinking(content)
 	if strings.HasPrefix(content, "```") {
 		content = stripCodeFence(content)
 	}
@@ -261,6 +280,36 @@ func extractJSONObject(content string) (string, bool) {
 	return candidate, true
 }
 
+var thinkBlockRe = regexp.MustCompile(`(?s)<think>.*?</think>`)
+
+// stripThinking removes a reasoning preamble (<think>...</think>) that some models put in the reply.
+// A block that never closes means the reply was cut off while reasoning, so nothing after it is usable.
+func stripThinking(content string) string {
+	content = thinkBlockRe.ReplaceAllString(content, "")
+	if i := strings.Index(content, "<think>"); i >= 0 {
+		content = content[:i]
+	}
+	return strings.TrimSpace(content)
+}
+
+var replyCodeFenceRe = regexp.MustCompile("(?s)```(?:python|py)?\\s*\\n(.*?)```")
+
+// codeFromPlainReply is the fallback when the reply is not the requested JSON object: a model that
+// ignores the format often answers with the Python file itself, in a Markdown fence or bare. The
+// code still goes through every safety, contract and dry-run check afterwards.
+func codeFromPlainReply(content string) (string, bool) {
+	content = stripThinking(content)
+	for _, match := range replyCodeFenceRe.FindAllStringSubmatch(content, -1) {
+		if strings.Contains(match[1], "def main(event)") {
+			return strings.TrimSpace(match[1]), true
+		}
+	}
+	if i := strings.Index(content, "def main(event)"); i >= 0 && !strings.Contains(content, "```") {
+		return strings.TrimSpace(content[i:]), true
+	}
+	return "", false
+}
+
 var mainFunctionRe = regexp.MustCompile(`(?m)^def main\(event\):\s*$`)
 
 // Module-level helper functions are allowed next to main(event) (models write
@@ -271,7 +320,7 @@ const maxHelperFunctions = 8
 
 var topLevelDefRe = regexp.MustCompile(`(?m)^def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
 var boundedRangeRe = regexp.MustCompile(`\sin\s+range\(\s*(?:(?:\d+\s*,\s*)?len\(\s*[a-z_][a-z0-9_]*\s*\)\s*(?:-\s*\d+\s*)?|\d{1,3}\s*(?:,\s*\d{1,3}\s*)?)\)`)
-var forbiddenDefinitionRe =regexp.MustCompile(`(?m)^[ \t]*(?:async[ \t]+def|class)[ \t]|^[ \t]+def[ \t]`)
+var forbiddenDefinitionRe = regexp.MustCompile(`(?m)^[ \t]*(?:async[ \t]+def|class)[ \t]|^[ \t]+def[ \t]`)
 var importLineRe = regexp.MustCompile(`(?m)^\s*(?:from\s+([A-Za-z_][A-Za-z0-9_.]*)\s+import\s+[A-Za-z_*][A-Za-z0-9_]*(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?|import\s+([A-Za-z_][A-Za-z0-9_.]*)(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?)\s*$`)
 
 var standardLibraryImports = map[string]bool{
