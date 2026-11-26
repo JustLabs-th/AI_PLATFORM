@@ -2222,7 +2222,9 @@ duration; stable error code; redacted error message; core resource metrics.
   Python file instead of JSON. Changes: the user message ends with Qwen3's `/no_think` soft switch (the gateway takes no `chat_template_kwargs`); `max_tokens` 2048 → 4096; `<think>…</think>` is stripped
   before the JSON is read (an unterminated one means a cut-off reply); if there is no JSON object but the reply holds a `def main(event)` (fenced or bare) it is taken as the code and goes through the
   same safety, contract and dry-run checks (test: a reply importing `subprocess` is still rejected); and each reply logs **metadata only** (`finish_reason`, character count, completion tokens, whether a
-  think tag was present) so a further failure can be told apart. Tests in `reply_forms_test.go`; **shown to fail** with the think stripping removed.
+  think tag was present) so a further failure can be told apart. Tests in `reply_forms_test.go`; **shown to fail** with the think stripping removed. **Deployed to `192.168.100.5` the same day** after the
+  operator's go-ahead (clean-worktree image, `.env` backup `~/.env.bak-pre-0.1.36`): running, RestartCount 0, `/health` healthy, SSO enabled, no unreadable-secret warning. Not verified: a real generation
+  (the operator's retry is the check; read the new `logic generation reply:` log line if it fails).
 - **Defect found after the deploy, fixed 2026-11-26:** the menu entry "Settings" sent the browser to `https://dx.ai-vision.srt/login`. The gateway (192.168.100.9) routes every `/admin/*` path to the
   legacy `admin_portal` except three listed frontend pages (`/admin/edge-registry`, `/admin/workers`, `/admin/python-packages`); `/admin/settings` was not listed, so the old portal answered 307 to its own
   login on the retired domain. Missed at deploy time because the 307 seen from `/admin/settings` was not followed. **Rule: every new `frontend-v2` page under `/admin/` needs its own
