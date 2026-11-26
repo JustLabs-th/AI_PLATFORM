@@ -2173,6 +2173,19 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
+### 2026-11-26 (Project Overview shows real Event activity; Release page and menu removed; Phase 14) — Deployed 2026-11-26 (frontend 0.1.44, platform 0.1.91)
+
+- Overview now shows the project header plus real data from the existing Event endpoints: Events over time
+  (24h hourly, 7d/30d daily, `POST .../events/analytics`), counts per Event type, and a "Project log" of the
+  latest 50 Events (10 per page, no payloads) linking to Event History. New: `hooks/useProjectActivity.ts`,
+  `components/projects/overview/{EventActivityChart,RecentEventsLog}.tsx`.
+- Removed the `/release` page, `components/release/*`, `lib/releaseMock.ts` (all of it was seeded mock data) and the
+  "Release Management" menu entry. `/release` now answers 404. Downtime and deploy-heatmap views were not carried
+  over because there is no real source for them.
+- 0.1.44 also carries the Live Monitor camera fix recorded below (HEAD does not contain it yet).
+- Verification: `npm test` 92 pass; `tsc` clean apart from the known `LayoutProps` codegen note; `docker build`
+  compiled; container healthy, `/` 200, `/release` 404. Overview not viewed in a browser.
+
 ### 2026-11-26 (Live Monitor: Start was disabled until the camera was switched by hand; Phase 14) — Deployed 2026-11-26 (frontend 0.1.43, platform 0.1.90)
 
 - `LiveMonitorView` stored `cameras[0]?.id` in state at first render, but the camera list arrives later, so
