@@ -2173,6 +2173,17 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
+### 2026-11-26 (Live Monitor: Start was disabled until the camera was switched by hand; Phase 14) — Deployed 2026-11-26 (frontend 0.1.43, platform 0.1.90)
+
+- `LiveMonitorView` stored `cameras[0]?.id` in state at first render, but the camera list arrives later, so
+  the id stayed `""` while the select displayed the first option, and Start (`!cameraId`) stayed disabled.
+  The camera is now derived each render: the picked one if still reported, otherwise the first.
+- Verification: `npx tsc --noEmit` clean; image built from a clean worktree of HEAD plus only this fix
+  (the uncommitted live-overlay work was not shipped); container healthy, `:3002` answers 200.
+  Not clicked through in a browser.
+- Limitation: the same fix also sits in the working-tree copy of `LiveMonitorView.tsx`, which carries
+  uncommitted overlay changes, so the source commit follows with that work.
+
 ### 2026-11-26 (Admin Settings page: logic generator address, model and key editable at runtime; Phase 10) — Deployed 2026-11-26 (ai-service 0.1.34, frontend 0.1.42); the generator itself is still failing until the operator saves a valid ant-queen key
 
 - **Why:** the Logic Generator has been failing since 2026-11-25 08:58 (+07): ai-service logged `logic generation service returned status 401` on every call. The gateway at
