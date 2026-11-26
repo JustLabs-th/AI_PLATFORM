@@ -2209,6 +2209,16 @@ duration; stable error code; redacted error message; core resource metrics.
   "SETTINGS_ENCRYPTION_KEY is not set" line, the settings routes in `/openapi.json` and 401 without a token on the host and through `https://tianyan.ai/api/ai`.
   Frontend: image `ai-frontend-v2:0.1.42` loaded on `192.168.100.6`, compose backup `docker-compose.yml.bak-0.1.41`, `FRONTEND_IMAGE=ai-frontend-v2:0.1.42 docker compose up -d frontend-v2`; container healthy, `/`
   and `/admin/settings` answer 200 on `:3002`. Rollback: ai-service `AI_SERVICE_IMAGE=…ai-service:0.1.33` in `~/.env` and `up -d --no-deps ai-service`; frontend `FRONTEND_IMAGE=ai-frontend-v2:0.1.41`.
+- **Defect found after the deploy, fixed 2026-11-26:** the menu entry "Settings" sent the browser to `https://dx.ai-vision.srt/login`. The gateway (192.168.100.9) routes every `/admin/*` path to the
+  legacy `admin_portal` except three listed frontend pages (`/admin/edge-registry`, `/admin/workers`, `/admin/python-packages`); `/admin/settings` was not listed, so the old portal answered 307 to its own
+  login on the retired domain. Missed at deploy time because the 307 seen from `/admin/settings` was not followed. **Rule: every new `frontend-v2` page under `/admin/` needs its own
+  `location /admin/<page>` in the gateway, or it is swallowed by `admin_portal`.** Fix, with the operator's go-ahead: backup `~/gateway/nginx/nginx.conf.bak-admin-settings-20261126025627`, two blocks
+  inserted (22 added lines, 0 removed) in place (same inode), `nginx -t` ok in the container, `docker compose restart nginx`. Before/after status of 11 URLs on `tianyan.ai`, `ai.dxfa.srt`, `iam`,
+  `backend`, `llm`, `peeko`: only `/admin/settings` changed (307 → 200, served by Next.js); `/`, `/admin/workers`, `/admin`, `/api/ai/health` and the others are identical (`iam.dxfa.srt` 504 and
+  `backend.dxfa.srt` 404 were already so). **The live `nginx.conf` has drifted from `deploy/nginx.gateway.prod.conf`** (live has the SSO log redaction map and the factory-services routes, which the
+  repo copy lacks), so the repo file must not be copied over the live one; the repo copy only gained the same two blocks.
+- **Also found:** `https://dx.ai-vision.srt` is a retired alias; ai-service answers 403 to that Origin (not in `BROWSER_ALLOWED_ORIGINS` / `OIDC_FRONTEND_ORIGINS`), so the app there cannot log in. Users must
+  use `https://tianyan.ai` (operator's decision; no redirect added).
 - **Still to do (operator):** open Settings → Logic generator, set the Base URL (`https://llm.dxfa.srt/v1` works from the container today; `https://ant-queen.digitalx.srt/v1` needs the container to trust
   its certificate, not yet checked), paste the new ant-queen API key and press Test connection. **Not verified on production:** saving a secret and Test connection through the real page and ant-queen, and the
   page rendered in a browser.
