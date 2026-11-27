@@ -111,7 +111,14 @@ export const toApiWorkflowDefinition = (definition: WorkflowDefinition): JsonMap
     // that already exist (e.g. carried forward from a workflow drawn on the
     // old canvas) untouched.
     edges: (() => {
-      const normalizedExisting = definition.edges.map((edge) => {
+      // Removing a node (useWorkflowEditor.removeNode) leaves its edges behind. An edge whose endpoint is no
+      // longer a node would make the backend reject the whole draft ("edge source must be a tool node"), so
+      // drop any edge that does not connect two existing nodes.
+      const nodeIds = new Set(definition.nodes.map((node) => node.id));
+      const liveEdges = definition.edges.filter(
+        (edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target)
+      );
+      const normalizedExisting = liveEdges.map((edge) => {
         const sourceIsMain = edge.source === mainNodeId;
         const targetIsMain = edge.target === mainNodeId;
         return {

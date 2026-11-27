@@ -2173,6 +2173,16 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
+### 2026-11-27 (Deploy no longer fails on edges left by removed nodes; Phase 14) — Deployed 2026-11-27 (frontend 0.1.47, platform 0.1.95)
+
+- Removing a node (`useWorkflowEditor.removeNode`) leaves its edges in the definition. Review & Deploy then showed
+  `edges: edge source must be a tool node` (once per stale edge) because the backend rejects the whole draft.
+  `toApiWorkflowDefinition` now drops any edge that does not connect two existing nodes before the definition is sent
+  (`lib/workflowEditor/definition.ts`). New `lib/workflowEditor/definition.test.ts` (3 tests: stale edge dropped, one edge
+  per tool node kept, reversed edge flipped).
+- Verification: the 3 new tests pass; image built from HEAD plus only these two files. Not reproduced against the
+  reporter's Workflow and not viewed in a browser, so whether their already-saved draft deploys cleanly is unconfirmed.
+
 ### 2026-11-27 (Event retention also deletes evidence objects; Phase 13) — Deployed 2026-11-27 (ai-service 0.1.37, platform 0.1.94)
 
 - The hourly retention sweeper only deleted `workflow_events` rows; `event_evidence` rows went by `ON DELETE CASCADE`
