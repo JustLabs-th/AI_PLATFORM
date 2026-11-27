@@ -151,6 +151,7 @@ func main() {
 		log.Printf("logic generator: %v; using system roots only", err)
 	}
 	eventUC := eventuc.New(eventRepo, workflowRepo)
+	eventUC.SetEvidenceStorage(s3)
 	go eventUC.RunRetentionSweeper(context.Background(), getEnvDuration("EVENT_RETENTION_SWEEP_SECONDS", 1*time.Hour))
 	captureHub := hub.NewCaptureHub()
 	captureUC := captureuc.New(

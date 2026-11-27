@@ -4,11 +4,14 @@ import (
 	"ai-service/internal/domain"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
 
 type fakeEventRepo struct {
+	evidence []domain.EventEvidence // evidence rows of already-expired Events
 	events   map[string]*domain.WorkflowEvent
 	expiry   *time.Time
 	expiries map[string]time.Time // per-event expires_at, only set when non-nil
@@ -17,6 +20,28 @@ type fakeEventRepo struct {
 
 func (r *fakeEventRepo) QueryEventAnalytics(context.Context, string, domain.EventAnalyticsQuery) ([]domain.EventAnalyticsPoint, error) {
 	return nil, nil
+}
+
+func (r *fakeEventRepo) ListExpiredEvidence(_ context.Context, limit int) ([]domain.EventEvidence, error) {
+	if len(r.evidence) > limit {
+		return append([]domain.EventEvidence(nil), r.evidence[:limit]...), nil
+	}
+	return append([]domain.EventEvidence(nil), r.evidence...), nil
+}
+
+func (r *fakeEventRepo) DeleteEventEvidence(_ context.Context, ids []string) error {
+	drop := map[string]bool{}
+	for _, id := range ids {
+		drop[id] = true
+	}
+	kept := r.evidence[:0:0]
+	for _, item := range r.evidence {
+		if !drop[item.ID] {
+			kept = append(kept, item)
+		}
+	}
+	r.evidence = kept
+	return nil
 }
 
 func (r *fakeEventRepo) UpsertEventEvidence(ctx context.Context, evidence *domain.EventEvidence) error {
@@ -381,5 +406,55 @@ func TestDiscoverFields_ReturnsErrContractMissingForUnknownType(t *testing.T) {
 
 	if _, err := uc.DiscoverFields(context.Background(), "project-1", "never.seen", 1); err != ErrContractMissing {
 		t.Fatalf("expected ErrContractMissing, got %v", err)
+	}
+}
+
+type fakeObjectStore struct {
+	deleted []string
+	failOn  string
+}
+
+func (s *fakeObjectStore) Delete(_ context.Context, key string) error {
+	if key == s.failOn {
+		return errors.New("storage unavailable")
+	}
+	s.deleted = append(s.deleted, key)
+	return nil
+}
+
+func TestPurgeExpired_DeletesEvidenceObjectsBeforeEvents(t *testing.T) {
+	repo := &fakeEventRepo{events: map[string]*domain.WorkflowEvent{}}
+	for i := 0; i < evidencePurgeBatch+5; i++ { // more than one batch
+		repo.evidence = append(repo.evidence, domain.EventEvidence{ID: fmt.Sprintf("ev-%d", i), StorageKey: fmt.Sprintf("events/e/%d.jpg", i)})
+	}
+	store := &fakeObjectStore{}
+	uc := New(repo, fakeWorkflowReader{})
+	uc.SetEvidenceStorage(store)
+
+	if _, err := uc.PurgeExpired(context.Background()); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(store.deleted) != evidencePurgeBatch+5 || len(repo.evidence) != 0 {
+		t.Fatalf("expected every object and row removed, deleted=%d rows left=%d", len(store.deleted), len(repo.evidence))
+	}
+}
+
+func TestPurgeExpired_StorageFailureKeepsRowsForRetry(t *testing.T) {
+	repo := &fakeEventRepo{
+		events:   map[string]*domain.WorkflowEvent{"e1": {EventID: "e1"}},
+		expiries: map[string]time.Time{"e1": time.Now().Add(-time.Hour)},
+		evidence: []domain.EventEvidence{{ID: "ev-1", StorageKey: "ok.jpg"}, {ID: "ev-2", StorageKey: "bad.jpg"}},
+	}
+	uc := New(repo, fakeWorkflowReader{})
+	uc.SetEvidenceStorage(&fakeObjectStore{failOn: "bad.jpg"})
+
+	if _, err := uc.PurgeExpired(context.Background()); err == nil {
+		t.Fatal("expected the storage error to surface")
+	}
+	if _, ok := repo.events["e1"]; !ok {
+		t.Fatal("Event must stay so the next sweep can retry its evidence")
+	}
+	if len(repo.evidence) != 2 {
+		t.Fatalf("evidence rows must stay when the batch failed, got %d", len(repo.evidence))
 	}
 }

@@ -93,6 +93,12 @@ type EventRepository interface {
 	// expires_at has passed. Events with a nil expires_at (none-mode,
 	// never persisted a payload) are never touched.
 	PurgeExpiredEvents(ctx context.Context) (int64, error)
+	// ListExpiredEvidence returns up to limit evidence rows (with their storage
+	// keys) that belong to Events already past expires_at, so the retention
+	// sweeper can delete the stored objects before the Events are purged.
+	ListExpiredEvidence(ctx context.Context, limit int) ([]domain.EventEvidence, error)
+	// DeleteEventEvidence removes evidence rows by id once their objects are gone.
+	DeleteEventEvidence(ctx context.Context, ids []string) error
 	UpsertEventEvidence(ctx context.Context, evidence *domain.EventEvidence) error
 	ListEventEvidence(ctx context.Context, eventID string) ([]domain.EventEvidence, error)
 	QueryEventAnalytics(ctx context.Context, projectID string, query domain.EventAnalyticsQuery) ([]domain.EventAnalyticsPoint, error)

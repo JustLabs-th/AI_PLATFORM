@@ -143,6 +143,30 @@ func (r *postgresEventRepo) PurgeExpiredEvents(ctx context.Context) (int64, erro
 	return result.RowsAffected()
 }
 
+func (r *postgresEventRepo) ListExpiredEvidence(ctx context.Context, limit int) ([]domain.EventEvidence, error) {
+	var out []domain.EventEvidence
+	err := r.db.SelectContext(ctx, &out, `
+		SELECT ev.id, ev.event_id, ev.kind, ev.status, ev.storage_key, ev.content_type, ev.size_bytes, ev.created_at
+		FROM event_evidence ev
+		JOIN workflow_events w ON w.event_id = ev.event_id
+		WHERE w.expires_at IS NOT NULL AND w.expires_at <= NOW()
+		ORDER BY ev.created_at
+		LIMIT $1`, limit)
+	return out, err
+}
+
+func (r *postgresEventRepo) DeleteEventEvidence(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	query, args, err := sqlx.In(`DELETE FROM event_evidence WHERE id IN (?)`, ids)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, r.db.Rebind(query), args...)
+	return err
+}
+
 func (r *postgresEventRepo) UpsertEventEvidence(ctx context.Context, evidence *domain.EventEvidence) error {
 	_, err := r.db.ExecContext(ctx, `
 		INSERT INTO event_evidence (id,event_id,kind,status,storage_key,content_type,size_bytes)

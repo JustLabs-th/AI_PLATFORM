@@ -28,6 +28,7 @@ type workflowReader interface {
 type UseCase struct {
 	events    repository.EventRepository
 	workflows workflowReader
+	storage   ObjectDeleter
 	now       func() time.Time
 }
 
@@ -128,9 +129,53 @@ func (uc *UseCase) Ingest(ctx context.Context, authenticatedEdge *domain.Edge, e
 }
 
 // PurgeExpired deletes every retained-payload Event past its retention
-// window and returns how many rows were removed.
+// window and returns how many Events were removed. Evidence objects (snapshot,
+// crop, video) are deleted from object storage first; the evidence rows would
+// otherwise vanish by cascade and leave the files orphaned.
 func (uc *UseCase) PurgeExpired(ctx context.Context) (int64, error) {
+	if err := uc.purgeExpiredEvidence(ctx); err != nil {
+		// Keep the Events (and their evidence rows) so the next sweep retries.
+		return 0, err
+	}
 	return uc.events.PurgeExpiredEvents(ctx)
+}
+
+// ObjectDeleter is the object-storage subset the sweeper needs (satisfied by *storage.S3).
+type ObjectDeleter interface {
+	Delete(ctx context.Context, key string) error
+}
+
+// SetEvidenceStorage enables deleting evidence objects during retention sweeps.
+// Without it only database rows are purged.
+func (uc *UseCase) SetEvidenceStorage(storage ObjectDeleter) { uc.storage = storage }
+
+const evidencePurgeBatch = 200
+
+func (uc *UseCase) purgeExpiredEvidence(ctx context.Context) error {
+	if uc.storage == nil {
+		return nil
+	}
+	for {
+		batch, err := uc.events.ListExpiredEvidence(ctx, evidencePurgeBatch)
+		if err != nil {
+			return fmt.Errorf("list expired evidence: %w", err)
+		}
+		if len(batch) == 0 {
+			return nil
+		}
+		ids := make([]string, 0, len(batch))
+		for _, item := range batch {
+			if item.StorageKey != "" {
+				if err := uc.storage.Delete(ctx, item.StorageKey); err != nil {
+					return fmt.Errorf("delete evidence object %s: %w", item.ID, err)
+				}
+			}
+			ids = append(ids, item.ID)
+		}
+		if err := uc.events.DeleteEventEvidence(ctx, ids); err != nil {
+			return fmt.Errorf("delete evidence rows: %w", err)
+		}
+	}
 }
 
 // RunRetentionSweeper periodically purges expired Events until ctx is

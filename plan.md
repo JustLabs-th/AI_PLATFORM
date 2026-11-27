@@ -2173,6 +2173,24 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
+### 2026-11-27 (Event retention also deletes evidence objects; Phase 13) — Deployed 2026-11-27 (ai-service 0.1.37, platform 0.1.94)
+
+- The hourly retention sweeper only deleted `workflow_events` rows; `event_evidence` rows went by `ON DELETE CASCADE`
+  but the snapshot/crop/video objects stayed in MinIO as unreachable orphans. `PurgeExpired` now first deletes the
+  objects of expired Events' evidence in batches of 200 (`ListExpiredEvidence` -> `storage.Delete` ->
+  `DeleteEventEvidence`), then purges the Events. If a storage delete fails the sweep stops before purging, so the
+  Events and their evidence rows stay and the next sweep retries. Dataset images imported from an Event are
+  separate copies (`eventimport` uses `Copy`), so they are not affected.
+- New: `EventRepository.ListExpiredEvidence/DeleteEventEvidence`, `UseCase.SetEvidenceStorage` (wired in `cmd/api/main.go`).
+- Verification: `go build ./...`, `go vet` on the touched packages, and `internal/usecase/event` + `eventimport` +
+  `repository` tests pass (2 new tests: batching over >200 rows, storage failure keeps rows). `go test ./...` shows
+  one failure in `usecase/quicksetup` (`TestGenerateLogicCodeRunsTheDryRun`, Python dry run), a package this change
+  does not touch; not confirmed on a clean tree.
+- Limitation: objects already orphaned before this change are not cleaned up (no listing of MinIO against the
+  database yet). Deployed to 100.5 from a clean HEAD worktree plus only the four changed files (no migration);
+  container up, `/health` 200, no errors in the first logs. The first sweep that finds expired evidence has not
+  been observed yet; previous image `0.1.36` and `~/.env.bak-0.1.36` are kept for rollback.
+
 ### 2026-11-26 (Deploy Status: no Stop button on remove_pending deployments; Phase 14) — Deployed 2026-11-26 (frontend 0.1.46, platform 0.1.93)
 
 - `remove_pending` (stop/removal already requested, Edge acknowledgement missing) was missing from
