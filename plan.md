@@ -2173,6 +2173,32 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
+### 2026-11-30 (edge-mcp: MCP server for the Edge Agent, stdio; restart-deployment endpoint) — In Progress, not deployed (edge-agent 1.9.54, platform 0.1.97)
+
+- New separate binary `edge-agent/cmd/edge-mcp` (stdlib only, MCP `2025-06-18`, stdio). A thin client of the agent's local
+  API on `127.0.0.1:9090`, so it stays behind the same Basic Auth (`EDGE_MCP_PASSWORD` = the agent `WEB_PASSWORD`); it
+  holds no device token, and refuses a non-loopback `EDGE_MCP_URL` unless `EDGE_MCP_ALLOW_REMOTE=1`.
+- Tools: `edge_status`, `edge_config` (camera URLs reduced to scheme+host, never credentials), `live_cameras`,
+  `discover_gige`, `set_camera` (RTSP add/replace; dry run unless `confirm=true`; preserves every other config field, never
+  touches GigE cameras, never echoes the URL), `restart_deployment` (dry run unless `confirm=true`), `snapshot_camera`
+  (returns an MCP image).
+- Agent: new `POST /api/deployments/{id}/restart` (`local_deployments.go`, behind Basic Auth). It reuses the revision-upgrade
+  relaunch (`upgrading` + cancel) so no "stopped" is reported to the backend and the crash-loop counter is not touched; only
+  a deployment in `running` can be restarted (409 otherwise, 404 if untracked).
+- Agent: new `GET /api/cameras/{key}/snapshot` (`local_snapshot.go`, behind Basic Auth, one at a time): decodes the first frame of the
+  newest *finalized* segment of the camera's rolling evidence buffer with GStreamer (software h264/h265, then NVIDIA decoders).
+  The zone editor's own path is a browser-side WebRTC grab with no HTTP form, so it cannot be reused. Limits: RTSP cameras with a
+  buffer only, picture a few seconds old (capture time returned in `X-Captured-At`), stale buffer refused with 409.
+- Verification: `go build/vet ./...` clean; new tests pass (edge-mcp 10, agent 12). Each guard was broken on purpose and the
+  test turned red (credential redaction, dry run, restart-as-stop, finalized-segment choice, garbage-JPEG check). On 81.230 the
+  software h264 pipeline was run against a generated 1080p TS segment and produced a valid 1920x1080 JPEG; the NVIDIA
+  decoder pipeline failed to preroll there (software path is first, so it is only a fallback), and h265 was not tried. `go test ./...` has one failure,
+  `TestLocalEventStoreKeepsOnlyTheWindowInMemoryAndOnDisk`, which also fails on a clean HEAD worktree (pre-existing, local
+  events window restore). arm64 builds `artifacts/edge-mcp-linux-arm64-0.1.0` and `artifacts/edge-agent-linux-arm64-1.9.54` made; **neither is
+  installed or run on a device**, so the endpoints and tools are not device-verified yet (`rule.md` rule 2).
+- Left: whether the evidence buffer actually exists and is fresh for a given camera on a real Edge (unknown: `/var/lib/edge-agent`
+  is not readable by the `edge` user); install of agent 1.9.54 and edge-mcp on a device; an `ant` `mcp_servers` entry; limited-privilege service user.
+
 ### 2026-11-30 (Edge Registry shows the Edge IP with a :9090 link; fixes the 0.1.47 regression; Phase 14) — Deployed 2026-11-30 (frontend 0.1.48, platform 0.1.96)
 
 - Edge Registry cards show the address the Edge reported on its last heartbeat (`last_heartbeat_ip`, already returned

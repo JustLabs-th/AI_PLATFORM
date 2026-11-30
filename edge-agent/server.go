@@ -70,6 +70,8 @@ func StartWebServer(port string) {
 	mux.HandleFunc("POST /api/config", handleSaveConfig)
 	mux.HandleFunc("POST /api/token", handleSaveToken)
 	mux.HandleFunc("POST /api/register", handleRegister)
+	mux.HandleFunc("POST /api/deployments/{id}/restart", handleRestartDeployment)
+	mux.HandleFunc("GET /api/cameras/{key}/snapshot", handleCameraSnapshot)
 	registerLocalLiveRoutes(mux)
 	registerLocalDisplayRoutes(mux)
 

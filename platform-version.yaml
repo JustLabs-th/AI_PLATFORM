@@ -1,12 +1,12 @@
 schema_version: 1
-platform_version: 0.1.96
+platform_version: 0.1.97
 released: false
 
 components:
   frontend: 0.1.48
   ai_service: 0.1.37
   ai_worker: 1.10.20-predict-image-scope
-  edge_agent: 1.9.53
+  edge_agent: 1.9.54
 
 contracts:
   browser_api: v1
