@@ -1,6 +1,6 @@
 "use client";
 
-import { KeyRound, Trash2 } from "lucide-react";
+import { ExternalLink, KeyRound, Trash2 } from "lucide-react";
 import type { RegistryEdge } from "@/lib/edgeRegistryApi";
 
 interface ProjectOption {
@@ -21,6 +21,9 @@ interface EdgeCardProps {
 export function EdgeCard({ edge, projects, busy, onAssign, onSetAccess, onRotateToken, onDelete }: EdgeCardProps) {
   const disabled = edge.access_status === "disabled";
   const online = edge.status === "online";
+  const ip = edge.last_heartbeat_ip?.trim() || "";
+  // Only build a link for a plain IPv4 address — the value comes from the backend, so don't trust it blindly.
+  const safeHost = /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) ? ip : "";
 
   return (
     <div className={`rounded-box border border-base-300 bg-base-100 p-4 ${disabled ? "opacity-70" : ""}`}>
@@ -48,6 +51,27 @@ export function EdgeCard({ edge, projects, busy, onAssign, onSetAccess, onRotate
         <span className="badge badge-sm font-mono">{edge.edge_key}</span>
         <span className="badge badge-sm badge-outline">{edge.device_type}</span>
         {edge.app_version && <span className="badge badge-sm badge-outline">Agent {edge.app_version}</span>}
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        <span className="text-base-content/50">IP</span>
+        {ip ? (
+          <>
+            <span className="font-mono tabular-nums">{ip}</span>
+            {safeHost && (
+              <a
+                href={`http://${safeHost}:9090`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="link link-primary inline-flex items-center gap-1 font-mono"
+              >
+                :9090 <ExternalLink size={11} />
+              </a>
+            )}
+          </>
+        ) : (
+          <span className="text-base-content/50">—</span>
+        )}
       </div>
 
       <fieldset className="fieldset mt-3">

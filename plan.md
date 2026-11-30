@@ -2173,6 +2173,19 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
+### 2026-11-30 (Edge Registry shows the Edge IP with a :9090 link; fixes the 0.1.47 regression; Phase 14) — Deployed 2026-11-30 (frontend 0.1.48, platform 0.1.96)
+
+- Edge Registry cards show the address the Edge reported on its last heartbeat (`last_heartbeat_ip`, already returned
+  by `/v1/admin/edges`) and, for a plain IPv4 value only, a `:9090` link to the Edge local UI (`http://<ip>:9090`,
+  new tab, `noopener`). Empty value shows a dash. `components/admin/edge-registry/EdgeCard.tsx`, `lib/edgeRegistryApi.ts`.
+- **Regression fixed:** frontend 0.1.47 (the removed-node edge fix) was built from HEAD plus two files, but the source
+  for 0.1.44-0.1.46 (Overview activity + Deploy heatmap, Release page/menu removal, Stop hidden on `remove_pending`,
+  Live Monitor Start fix) had never been committed, so 0.1.47 silently dropped all of them in production. 0.1.48 is
+  built from HEAD plus those files, so they are back, and they are now committed.
+- Limitation: the IP is the heartbeat's `X-Forwarded-For` (else `RemoteAddr`), i.e. what the gateway/backend sees, not
+  a value the Edge states itself; behind NAT it may not be the Edge LAN address. A value with a port (RemoteAddr form)
+  shows as text without a link. Not viewed in a browser.
+
 ### 2026-11-27 (Deploy no longer fails on edges left by removed nodes; Phase 14) — Deployed 2026-11-27 (frontend 0.1.47, platform 0.1.95)
 
 - Removing a node (`useWorkflowEditor.removeNode`) leaves its edges in the definition. Review & Deploy then showed

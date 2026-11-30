@@ -18,6 +18,8 @@ export interface RegistryEdge {
   access_status: "active" | "disabled";
   assigned_at?: string;
   last_heartbeat_at?: string;
+  /** Address the Edge reported on its last heartbeat. */
+  last_heartbeat_ip?: string;
   platform?: string;
   app_version?: string;
   /** Last heartbeat body (object or base64 JSON) — read it with `parseEdgeResources`. */

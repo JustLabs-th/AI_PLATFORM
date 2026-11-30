@@ -6,7 +6,9 @@ import { listWorkflowVersions, type WorkflowVersion } from "@/lib/workflowApi";
 import { listProjectEdges, type ProjectEdge } from "@/lib/projectEdgesApi";
 
 const ACTIVE_STATUSES = new Set(["pending", "deploying", "building_runtime", "downloading", "installing", "starting"]);
-export const TERMINAL_DEPLOYMENT_STATUSES = new Set(["stopped", "failed", "removed"]);
+// remove_pending: a stop/removal was already requested and only the Edge's acknowledgement is missing, so
+// there is nothing left to stop (the backend ignores further updates in that state).
+export const TERMINAL_DEPLOYMENT_STATUSES = new Set(["stopped", "failed", "removed", "remove_pending"]);
 const POLL_INTERVAL_MS = 5000;
 
 /**
