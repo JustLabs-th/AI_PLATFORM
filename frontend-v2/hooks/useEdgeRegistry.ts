@@ -7,6 +7,7 @@ import {
   deleteRegistryEdge,
   listRegistryEdges,
   registerEdge,
+  renameEdge,
   rotateEdgeToken,
   setEdgeAccess,
   unassignEdge,
@@ -80,6 +81,20 @@ export function useEdgeRegistry() {
     [run]
   );
 
+  // Throws on failure (like rotateToken) so the inline editor can stay open and show the reason.
+  const rename = useCallback(
+    async (edgeKey: string, name: string) => {
+      setBusyKey(edgeKey);
+      try {
+        await renameEdge(edgeKey, name);
+        await load();
+      } finally {
+        setBusyKey("");
+      }
+    },
+    [load]
+  );
+
   const remove = useCallback((edgeKey: string) => run(edgeKey, () => deleteRegistryEdge(edgeKey)), [run]);
 
   // Rotate and register both hand back a one-time token the caller must
@@ -114,5 +129,5 @@ export function useEdgeRegistry() {
     [load]
   );
 
-  return { edges, projects, loading, error, busyKey, assign, setAccess, remove, rotateToken, register };
+  return { edges, projects, loading, error, busyKey, assign, setAccess, rename, remove, rotateToken, register };
 }

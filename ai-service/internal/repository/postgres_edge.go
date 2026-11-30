@@ -119,6 +119,11 @@ func (r *postgresEdgeRepo) UpdateEdgeAccess(ctx context.Context, id, accessStatu
 	return err
 }
 
+func (r *postgresEdgeRepo) UpdateEdgeName(ctx context.Context, id, name string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE edges SET name=$1, updated_at=NOW() WHERE id=$2 AND deleted_at IS NULL`, name, id)
+	return err
+}
+
 func (r *postgresEdgeRepo) HasActiveEdgeDeployments(ctx context.Context, id string) (bool, error) {
 	var active bool
 	err := r.db.GetContext(ctx, &active, `SELECT EXISTS (

@@ -78,6 +78,11 @@ export function setEdgeAccess(edgeKey: string, accessStatus: "active" | "disable
   });
 }
 
+/** Changes only the display name; edge_key (the identity) stays the same. */
+export function renameEdge(edgeKey: string, name: string): Promise<unknown> {
+  return request(`/${encodeURIComponent(edgeKey)}`, { method: "PATCH", body: { name } });
+}
+
 /** Rotating a token immediately invalidates the previous one — the returned token is shown once. */
 export function rotateEdgeToken(edgeKey: string): Promise<Envelope<RegistryEdge>> {
   return request<Envelope<RegistryEdge>>(`/${encodeURIComponent(edgeKey)}/rotate-token`, {

@@ -12,6 +12,7 @@ type edgeRepoStub struct {
 	edge                 *domain.Edge
 	hasActiveDeployments bool
 	heartbeatMeta        []byte
+	renamed              []string
 }
 
 func heartbeatHardware(t *testing.T, payload domain.HeartbeatPayload) map[string]any {
@@ -82,6 +83,11 @@ func (r *edgeRepoStub) UpdateEdgeAccess(_ context.Context, _ string, status stri
 	r.edge.AccessStatus = status
 	return nil
 }
+func (r *edgeRepoStub) UpdateEdgeName(_ context.Context, _ string, name string) error {
+	r.renamed = append(r.renamed, name)
+	r.edge.Name = name
+	return nil
+}
 func (r *edgeRepoStub) HasActiveEdgeDeployments(context.Context, string) (bool, error) {
 	return r.hasActiveDeployments, nil
 }
@@ -134,5 +140,37 @@ func TestUnassignRejectsActiveDeployment(t *testing.T) {
 	}
 	if _, err := New(repo).UnassignFromProject(context.Background(), "factory-edge"); err != ErrActiveDeployments {
 		t.Fatalf("expected ErrActiveDeployments, got %v", err)
+	}
+}
+
+func TestRenameChangesOnlyTheDisplayName(t *testing.T) {
+	projectID := "project-1"
+	repo := &edgeRepoStub{edge: &domain.Edge{ID: "edge-1", EdgeKey: "factory-edge", Name: "old", ProjectID: &projectID, AccessStatus: domain.EdgeAccessActive}}
+	got, err := New(repo).Rename(context.Background(), "factory-edge", "  Line 3 – Curing  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "Line 3 – Curing" || len(repo.renamed) != 1 || repo.renamed[0] != "Line 3 – Curing" {
+		t.Fatalf("name not trimmed/saved: %q %v", got.Name, repo.renamed)
+	}
+	if got.EdgeKey != "factory-edge" || got.ProjectID == nil || *got.ProjectID != projectID || got.AccessStatus != domain.EdgeAccessActive {
+		t.Fatalf("rename must not touch identity, assignment or access: %+v", got)
+	}
+}
+
+func TestRenameRejectsBadNamesWithoutWriting(t *testing.T) {
+	for _, name := range []string{"", "   ", "bad" + string(rune(10)) + "name", "tab" + string(rune(9)) + "name", "x" + string(rune(0)) + "y", strings.Repeat("a", MaxNameLength+1)} {
+		repo := &edgeRepoStub{edge: &domain.Edge{ID: "edge-1", EdgeKey: "factory-edge", Name: "old"}}
+		if _, err := New(repo).Rename(context.Background(), "factory-edge", name); err != ErrInvalidName {
+			t.Fatalf("name %q: expected ErrInvalidName, got %v", name, err)
+		}
+		if len(repo.renamed) != 0 || repo.edge.Name != "old" {
+			t.Fatalf("name %q: a rejected rename must not write", name)
+		}
+	}
+	// Exactly at the limit, counted in characters rather than bytes, is accepted.
+	repo := &edgeRepoStub{edge: &domain.Edge{ID: "edge-1", EdgeKey: "factory-edge"}}
+	if _, err := New(repo).Rename(context.Background(), "factory-edge", strings.Repeat("ก", MaxNameLength)); err != nil {
+		t.Fatalf("100 Thai characters must be accepted: %v", err)
 	}
 }

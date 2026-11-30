@@ -9,7 +9,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -18,6 +21,7 @@ var (
 	ErrUnauthorized      = errors.New("invalid edge token")
 	ErrAccessDisabled    = errors.New("edge access disabled")
 	ErrInvalidAccess     = errors.New("invalid edge access status")
+	ErrInvalidName       = errors.New("edge name must be 1-100 characters without control characters")
 	ErrActiveDeployments = errors.New("edge has active deployments")
 )
 
@@ -303,6 +307,32 @@ func (uc *UseCase) SetAccess(ctx context.Context, edgeKey, accessStatus string) 
 	if accessStatus == domain.EdgeAccessDisabled {
 		e.Status = domain.EdgeStatusOffline
 	}
+	return e, nil
+}
+
+// MaxNameLength bounds an Edge display name in characters.
+const MaxNameLength = 100
+
+// Rename changes an Edge's display name. edge_key is the identity (heartbeat, token, URLs,
+// deployments) and is never touched here.
+func (uc *UseCase) Rename(ctx context.Context, edgeKey, name string) (*domain.Edge, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || utf8.RuneCountInString(name) > MaxNameLength {
+		return nil, ErrInvalidName
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return nil, ErrInvalidName
+		}
+	}
+	e, err := uc.GetByKey(ctx, edgeKey)
+	if err != nil {
+		return nil, err
+	}
+	if err := uc.repo.UpdateEdgeName(ctx, e.ID, name); err != nil {
+		return nil, err
+	}
+	e.Name = name
 	return e, nil
 }
 

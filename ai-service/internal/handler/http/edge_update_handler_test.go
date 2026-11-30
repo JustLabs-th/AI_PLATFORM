@@ -54,3 +54,37 @@ func TestEdgeUpdateRoutesRequireSystemAdministrator(t *testing.T) {
 		}
 	}
 }
+
+func TestRenameEdgeRouteRequiresSystemAdministrator(t *testing.T) {
+	manager := jwt.NewManager("test-only-rename-auth")
+	router := chi.NewRouter()
+	router.Use(middleware.Auth(manager, nil))
+	api := humachi.New(router, huma.DefaultConfig("test", "test"))
+	// Nil usecases make any traversal past authorization fail loudly (nil pointer panic).
+	NewDashboardHandler(api, nil, nil)
+	for _, test := range []struct {
+		name   string
+		claims *domain.TokenClaims
+		want   int
+	}{
+		{"anonymous", nil, 401},
+		{"project-member", &domain.TokenClaims{UserID: "member", IsAdmin: false}, 403},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			req := httptest.NewRequest("PATCH", "/v1/admin/edges/factory-edge", strings.NewReader(`{"name":"Renamed"}`))
+			req.Header.Set("Content-Type", "application/json")
+			if test.claims != nil {
+				token, err := manager.GenerateAccessToken(*test.claims)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Authorization", "Bearer "+token)
+			}
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, req)
+			if recorder.Code != test.want {
+				t.Fatalf("got %d, want %d", recorder.Code, test.want)
+			}
+		})
+	}
+}

@@ -11,7 +11,7 @@ import { useEdgeRegistry } from "@/hooks/useEdgeRegistry";
 import { useConfirmDialog } from "@/hooks/useConfirmDialog";
 
 export default function EdgeRegistryPage() {
-  const { edges, projects, loading, error, busyKey, assign, setAccess, remove, rotateToken, register } =
+  const { edges, projects, loading, error, busyKey, assign, setAccess, rename, remove, rotateToken, register } =
     useEdgeRegistry();
   const { confirm, dialog: confirmDialog } = useConfirmDialog();
   const [search, setSearch] = useState("");
@@ -93,6 +93,7 @@ export default function EdgeRegistryPage() {
                 busy={busyKey === edge.edge_key}
                 onAssign={assign}
                 onSetAccess={setAccess}
+                onRename={rename}
                 onRotateToken={handleRotate}
                 onDelete={handleDelete}
               />

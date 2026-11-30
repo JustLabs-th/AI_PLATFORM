@@ -157,6 +157,13 @@ type AdminEdgeAccessInput struct {
 	}
 }
 
+type AdminEdgeRenameInput struct {
+	EdgeKey string `path:"edge_key"`
+	Body    struct {
+		Name string `json:"name" maxLength:"400"`
+	}
+}
+
 type RegisterEdgeOutput struct {
 	Body struct {
 		Data  *domain.Edge `json:"data"`
@@ -430,6 +437,15 @@ Online/offline here is the edge's raw stored ` + "`status`" + ` column, not the 
 		Tags:        []string{"Edges"},
 		Middlewares: huma.Middlewares{requireAuth},
 	}, h.adminSetEdgeAccess)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "admin-rename-edge",
+		Method:      http.MethodPatch,
+		Path:        "/v1/admin/edges/{edge_key}",
+		Summary:     "Change an Edge display name",
+		Tags:        []string{"Edges"},
+		Middlewares: huma.Middlewares{requireAuth},
+	}, h.adminRenameEdge)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "admin-rotate-edge-token",
@@ -1031,6 +1047,25 @@ func (h *DashboardHandler) adminSetEdgeAccess(ctx context.Context, input *AdminE
 			return nil, huma.Error400BadRequest("access_status must be active or disabled")
 		}
 		return nil, huma.Error500InternalServerError("failed to update edge access")
+	}
+	out := &RegisterEdgeOutput{}
+	out.Body.Data = edge
+	return out, nil
+}
+
+func (h *DashboardHandler) adminRenameEdge(ctx context.Context, input *AdminEdgeRenameInput) (*RegisterEdgeOutput, error) {
+	if _, err := adminClaims(ctx); err != nil {
+		return nil, err
+	}
+	edge, err := h.edgeUC.Rename(ctx, input.EdgeKey, input.Body.Name)
+	if err != nil {
+		switch err {
+		case edgeuc.ErrNotFound:
+			return nil, huma.Error404NotFound("edge not found")
+		case edgeuc.ErrInvalidName:
+			return nil, huma.Error400BadRequest(edgeuc.ErrInvalidName.Error())
+		}
+		return nil, huma.Error500InternalServerError("failed to rename edge")
 	}
 	out := &RegisterEdgeOutput{}
 	out.Body.Data = edge

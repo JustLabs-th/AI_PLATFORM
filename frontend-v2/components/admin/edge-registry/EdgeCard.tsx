@@ -1,6 +1,8 @@
 "use client";
 
-import { ExternalLink, KeyRound, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { Check, ExternalLink, KeyRound, Pencil, Trash2, X } from "lucide-react";
+import { MAX_EDGE_NAME_LENGTH, normalizeEdgeName } from "@/lib/edgeName";
 import type { RegistryEdge } from "@/lib/edgeRegistryApi";
 
 interface ProjectOption {
@@ -14,16 +16,43 @@ interface EdgeCardProps {
   busy: boolean;
   onAssign: (edgeKey: string, projectKey: string) => void;
   onSetAccess: (edgeKey: string, active: boolean) => void;
+  onRename: (edgeKey: string, name: string) => Promise<void>;
   onRotateToken: (edgeKey: string) => void;
   onDelete: (edgeKey: string) => void;
 }
 
-export function EdgeCard({ edge, projects, busy, onAssign, onSetAccess, onRotateToken, onDelete }: EdgeCardProps) {
+export function EdgeCard({ edge, projects, busy, onAssign, onSetAccess, onRename, onRotateToken, onDelete }: EdgeCardProps) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [renameError, setRenameError] = useState("");
   const disabled = edge.access_status === "disabled";
   const online = edge.status === "online";
   const ip = edge.last_heartbeat_ip?.trim() || "";
   // Only build a link for a plain IPv4 address — the value comes from the backend, so don't trust it blindly.
   const safeHost = /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) ? ip : "";
+
+  const startEdit = () => {
+    setDraft(edge.name);
+    setRenameError("");
+    setEditing(true);
+  };
+  const saveName = async () => {
+    const name = normalizeEdgeName(draft);
+    if (!name) {
+      setRenameError(`Use 1-${MAX_EDGE_NAME_LENGTH} characters, without control characters.`);
+      return;
+    }
+    if (name === edge.name) {
+      setEditing(false);
+      return;
+    }
+    try {
+      await onRename(edge.edge_key, name);
+      setEditing(false);
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : "Could not rename this Edge.");
+    }
+  };
 
   return (
     <div className={`rounded-box border border-base-300 bg-base-100 p-4 ${disabled ? "opacity-70" : ""}`}>
@@ -31,7 +60,39 @@ export function EdgeCard({ edge, projects, busy, onAssign, onSetAccess, onRotate
         <div className="flex min-w-0 items-center gap-2.5">
           <span className={`h-2 w-2 shrink-0 rounded-full ${online ? "bg-success" : "bg-base-content/25"}`} />
           <div className="min-w-0">
-            <p className="truncate text-sm font-semibold">{edge.name}</p>
+            {editing ? (
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center gap-1">
+                  <input
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void saveName();
+                      if (e.key === "Escape") setEditing(false);
+                    }}
+                    disabled={busy}
+                    maxLength={MAX_EDGE_NAME_LENGTH * 2}
+                    aria-label={`Name for ${edge.edge_key}`}
+                    className="input input-sm w-44"
+                    autoFocus
+                  />
+                  <button type="button" onClick={() => void saveName()} disabled={busy} className="btn btn-ghost btn-xs" aria-label="Save name">
+                    <Check size={14} />
+                  </button>
+                  <button type="button" onClick={() => setEditing(false)} disabled={busy} className="btn btn-ghost btn-xs" aria-label="Cancel rename">
+                    <X size={14} />
+                  </button>
+                </div>
+                {renameError && <p className="text-xs text-error">{renameError}</p>}
+              </div>
+            ) : (
+              <p className="flex items-center gap-1 truncate text-sm font-semibold">
+                <span className="truncate">{edge.name}</span>
+                <button type="button" onClick={startEdit} disabled={busy} className="btn btn-ghost btn-xs" aria-label={`Rename ${edge.name}`}>
+                  <Pencil size={12} />
+                </button>
+              </p>
+            )}
             <p className="truncate text-xs text-base-content/50">
               {edge.edge_model} &middot; SN {edge.serial_number || "—"}
             </p>

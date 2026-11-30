@@ -138,6 +138,8 @@ type EdgeRepository interface {
 	AssignEdgeToProject(ctx context.Context, id, projectID, assignedBy string) error
 	UnassignEdgeFromProject(ctx context.Context, id string) error
 	UpdateEdgeAccess(ctx context.Context, id, accessStatus string) error
+	// UpdateEdgeName changes only the display name; edge_key, token and assignment are untouched.
+	UpdateEdgeName(ctx context.Context, id, name string) error
 	HasActiveEdgeDeployments(ctx context.Context, id string) (bool, error)
 	DeleteEdge(ctx context.Context, id string) error
 

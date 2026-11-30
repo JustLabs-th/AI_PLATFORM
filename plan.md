@@ -2173,6 +2173,19 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
+### 2026-11-30 (Edge Registry: rename an Edge; Phase 14 + ai-service) — Not deployed (ai-service 0.1.38, frontend 0.1.49, platform 0.1.98)
+
+- New `PATCH /v1/admin/edges/{edge_key}` (`{"name": ...}`, system administrator only) changes only the display name: trimmed, 1-100
+  characters, no control characters (`edge.UseCase.Rename`, `postgresEdgeRepo.UpdateEdgeName`). `edge_key` (identity), token,
+  assignment and access are untouched; a heartbeat never writes `name`, so the new name sticks.
+- Edge Registry cards get a pencil: inline edit with save/cancel, Enter/Escape, the backend error shown inline. New
+  `lib/edgeName.ts` mirrors the server rule so bad names are caught before the request.
+- Verification: `go build`, `go vet`, usecase/handler/repository tests pass, including 2 new usecase tests and an authorization
+  test (anonymous 401, non-admin 403 on the new route); `tsc` clean (only the known `LayoutProps` note), 3 new frontend tests,
+  eslint clean on the touched files. The trim and control-character guards were broken on purpose and their tests failed.
+  Not run against a real database and not viewed in a browser.
+- Limitation: the name on the Edge's own `:9090` config page is separate and is not changed by this.
+
 ### 2026-11-30 (edge-mcp: MCP server for the Edge Agent, stdio; restart-deployment endpoint) — In Progress, not deployed (edge-agent 1.9.54, platform 0.1.97)
 
 - New separate binary `edge-agent/cmd/edge-mcp` (stdlib only, MCP `2025-06-18`, stdio). A thin client of the agent's local
@@ -2196,6 +2209,9 @@ duration; stable error code; redacted error message; core resource metrics.
   `TestLocalEventStoreKeepsOnlyTheWindowInMemoryAndOnDisk`, which also fails on a clean HEAD worktree (pre-existing, local
   events window restore). arm64 builds `artifacts/edge-mcp-linux-arm64-0.1.0` and `artifacts/edge-agent-linux-arm64-1.9.54` made; **neither is
   installed or run on a device**, so the endpoints and tools are not device-verified yet (`rule.md` rule 2).
+- Installed 2026-11-30 on 192.168.81.230 as `~/edge-mcp/edge-mcp` (user `edge`, mode 0700, sha256 `15b69049...38ddb` matches the build; no sudo, no service). Smoke test over ssh stdio: initialize, tools/list (7 tools) and `live_cameras` against the real agent on 9090 returned the
+  three streaming cameras; `edge_status` without a password was rejected with a credentials error. The agent on that Edge is still the older build, so
+  `restart_deployment` and `snapshot_camera` are not available there until agent 1.9.54 is installed.
 - Left: whether the evidence buffer actually exists and is fresh for a given camera on a real Edge (unknown: `/var/lib/edge-agent`
   is not readable by the `edge` user); install of agent 1.9.54 and edge-mcp on a device; an `ant` `mcp_servers` entry; limited-privilege service user.
 
