@@ -2173,7 +2173,7 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
-### 2026-11-30 (Edge Registry: rename an Edge; Phase 14 + ai-service) — Not deployed (ai-service 0.1.38, frontend 0.1.49, platform 0.1.98)
+### 2026-11-30 (Edge Registry: rename an Edge; Phase 14 + ai-service) — Deployed 2026-11-30 (ai-service 0.1.38, frontend 0.1.49, platform 0.1.98)
 
 - New `PATCH /v1/admin/edges/{edge_key}` (`{"name": ...}`, system administrator only) changes only the display name: trimmed, 1-100
   characters, no control characters (`edge.UseCase.Rename`, `postgresEdgeRepo.UpdateEdgeName`). `edge_key` (identity), token,
@@ -2183,7 +2183,9 @@ duration; stable error code; redacted error message; core resource metrics.
 - Verification: `go build`, `go vet`, usecase/handler/repository tests pass, including 2 new usecase tests and an authorization
   test (anonymous 401, non-admin 403 on the new route); `tsc` clean (only the known `LayoutProps` note), 3 new frontend tests,
   eslint clean on the touched files. The trim and control-character guards were broken on purpose and their tests failed.
-  Not run against a real database and not viewed in a browser.
+  Deployed from a clean HEAD worktree (no migration): ai-service healthy on 100.5 (`/health` 200, no errors in the first logs),
+  frontend healthy on 100.6 (`/` 200, `/admin/edge-registry` 200, `/release` 404). The new route answers an anonymous PATCH with 401.
+  An actual rename by an admin was not exercised and nothing was viewed in a browser.
 - Limitation: the name on the Edge's own `:9090` config page is separate and is not changed by this.
 
 ### 2026-11-30 (edge-mcp: MCP server for the Edge Agent, stdio; restart-deployment endpoint) — In Progress, not deployed (edge-agent 1.9.54, platform 0.1.97)
