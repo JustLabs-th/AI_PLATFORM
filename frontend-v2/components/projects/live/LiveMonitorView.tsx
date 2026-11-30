@@ -23,7 +23,10 @@ interface LiveMonitorViewProps {
  */
 export function LiveMonitorView({ projectKey, deployment, cameras }: LiveMonitorViewProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [cameraId, setCameraId] = useState(cameras[0]?.id ?? "");
+  const [pickedCameraId, setCameraId] = useState("");
+  // The camera list arrives after the first render, so the choice is derived: the picked camera if
+  // it is still reported, otherwise the first one.
+  const cameraId = cameras.some((c) => c.id === pickedCameraId) ? pickedCameraId : (cameras[0]?.id ?? "");
   const [mode, setMode] = useState<Mode>("ai");
   const [videoSize, setVideoSize] = useState({ width: 1280, height: 720 });
   const aspect = videoSize.width / videoSize.height;
