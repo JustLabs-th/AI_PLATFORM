@@ -2173,7 +2173,7 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
-### 2026-12-01 (Workflow: duplicate a workflow for another Edge, zones cleared; Phase 14) — Not deployed (frontend 0.1.51, platform 0.1.101)
+### 2026-12-01 (Workflow: duplicate a workflow for another Edge, zones cleared; Phase 14) — Deployed 2026-12-01 (frontend 0.1.51, which also ships 0.1.50; platform 0.1.101)
 
 - Need: a project with several Edges, each camera at a different angle, so zones cannot be shared. Decision: keep one workflow
   per Edge, and add a copy that saves rebuilding models and logic. Frontend only; no backend change (create + save-draft
@@ -2184,6 +2184,7 @@ duration; stable error code; redacted error message; core resource metrics.
   nodes' config and marks them incomplete; models, logic blocks, event config and edges are copied as they are.
 - Verification: `lib/workflowEditor/duplicate.test.ts` (5 pass), `npm test` 107 pass, eslint clean on the changed files,
   `tsc --noEmit` shows only the known `LayoutProps` codegen error. Not exercised in a browser.
+- Deployed from a clean HEAD worktree (`912e591`), image `ai-frontend-v2:0.1.51-srt` built with `NEXT_PUBLIC_AI_API_BASE_URL=https://tianyan.ai/api/ai` (a build without that argument falls back to the retired `ai.dxfa.srt`; checked in the bundle). Container healthy on 100.6, `https://tianyan.ai/` 200, the new button text is in the served chunk; previous compose saved as `docker-compose.yml.bak-0.1.49-srt`. Also ships the Events thumbnail fix (0.1.50). No one has clicked Duplicate in a browser yet.
 - Limitations: same project only; copies the draft (not a published version); no versions or deployments are copied. Logic
   code or Measure ROI that refer to the old zone names or geometry are copied unchanged and must be reviewed. If the
   copy fails after the workflow is created, an empty workflow remains (the backend has no delete).
@@ -2206,7 +2207,7 @@ duration; stable error code; redacted error message; core resource metrics.
 - Deployed: image `ai-service:0.1.39` from a clean worktree of 2c93f22 to 192.168.100.5; `~/.env` backed up as `.env.bak-0.1.38`,
   `OIDC_AUTO_PROVISION=true` set; health 200, log `SSO enabled`. Frontend 0.1.50 is committed but not deployed.
 
-### 2026-11-30 (Events: evidence thumbnail no longer reloads every poll; Phase 14) — Not deployed (frontend 0.1.50, platform 0.1.99)
+### 2026-11-30 (Events: evidence thumbnail no longer reloads every poll; Phase 14) — Deployed 2026-12-01 with frontend 0.1.51 (frontend 0.1.50, platform 0.1.99)
 
 - Symptom: the Snapshot in an expanded Events row flickered or vanished. Cause: `EventRow` polled `/evidence` every 3 s
   until a video appeared, and every poll returned a fresh presigned URL, so `<img src>` changed each time and the
