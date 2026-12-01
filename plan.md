@@ -2173,6 +2173,33 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
+### 2026-12-01 (SSO: opt-in auto-provisioning; Phase 1.1 + ai-service) — Not deployed (ai-service 0.1.39, platform 0.1.100)
+
+- Symptom: a Keycloak login passed the role gate but ended `sso: login outcome=not_registered` because no platform user had the
+  person's employee number. New setting `OIDC_AUTO_PROVISION` (default `false`, so behavior is unchanged until it is set):
+  when true, `SSO.resolveUser` creates the user (`SSO.provision`) with the employee claim as `employee_id`, the `name` or
+  `preferred_username` claim (capped at 100 runes) as the name, a random bcrypt password nobody knows, no admin flag, and binds the
+  Keycloak `sub` immediately. No project membership is granted. An employee number that exists as an inactive user is never
+  reused (`conflict`); no employee claim still gives `not_registered`.
+- Verification: `go build`, `go vet`, `go test ./internal/usecase/auth ./cmd/api` pass; 7 new tests in `sso_provision_test.go`
+  (off by default, creates a non-admin bound user, second login reuses it, role still required, claim required, inactive number
+  not reused, name fallback/cap); the off-by-default guard was mutated and the tests failed. `go test ./...` has one failure
+  outside this change: `quicksetup.TestGenerateLogicCodeRunsTheDryRun` (index out of range, package untouched).
+- Not exercised against the real Keycloak. To enable: set `OIDC_AUTO_PROVISION=true` in `~/.env` on 192.168.100.5 and recreate
+  ai-service. ADR 011 amended; `.env.example` documents the setting.
+- Limitation: every person with the `tianyan` role can now create an account; admins still decide project access.
+
+### 2026-11-30 (Events: evidence thumbnail no longer reloads every poll; Phase 14) — Not deployed (frontend 0.1.50, platform 0.1.99)
+
+- Symptom: the Snapshot in an expanded Events row flickered or vanished. Cause: `EventRow` polled `/evidence` every 3 s
+  until a video appeared, and every poll returned a fresh presigned URL, so `<img src>` changed each time and the
+  ~800 KB file was re-downloaded; events with no video polled forever. Objects and uploads were healthy (MinIO holds
+  the files, Edge uploads returned 201; the 404-then-201 pairs are the Edge racing event ingestion and are harmless).
+- Fix: `lib/mergeEvidence.ts` keeps an unchanged ready item (and its URL) across polls; polling depends only on
+  `open`, stops when a video is ready or after 2 minutes (`shouldPollEvidence`). `lib/mergeEvidence.test.ts`: 4 pass.
+- Verification: `tsc --noEmit` shows only the known `LayoutProps` codegen error; not exercised in a browser.
+- Limitation: a kept URL expires after 15 min; reopening the row re-lists. Dashboard EvidenceCell unchanged.
+
 ### 2026-11-30 (Edge Registry: rename an Edge; Phase 14 + ai-service) — Deployed 2026-11-30 (ai-service 0.1.38, frontend 0.1.49, platform 0.1.98)
 
 - New `PATCH /v1/admin/edges/{edge_key}` (`{"name": ...}`, system administrator only) changes only the display name: trimmed, 1-100

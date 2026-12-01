@@ -60,6 +60,13 @@ func loadSSOConfig(get func(string) string) (authuc.SSOConfig, error) {
 		CAFile:          strings.TrimSpace(get("OIDC_CA_FILE")),
 		FrontendOrigins: splitList(get("OIDC_FRONTEND_ORIGINS")),
 	}
+	if raw := strings.TrimSpace(get("OIDC_AUTO_PROVISION")); raw != "" {
+		auto, err := strconv.ParseBool(raw)
+		if err != nil {
+			return authuc.SSOConfig{}, fmt.Errorf("OIDC_AUTO_PROVISION must be true or false")
+		}
+		cfg.AutoProvision = auto
+	}
 	if len(cfg.UserClaims) == 0 {
 		cfg.UserClaims = append([]string(nil), authuc.DefaultSSOUserClaims...)
 	}

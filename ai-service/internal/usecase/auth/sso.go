@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"ai-service/internal/domain"
 )
 
@@ -181,7 +183,10 @@ func (s *SSO) resolveUser(ctx context.Context, id *domain.SSOIdentity) (*domain.
 		return nil, err
 	}
 	if u == nil {
-		return nil, errSSONotRegistered
+		if !s.cfg.AutoProvision {
+			return nil, errSSONotRegistered
+		}
+		return s.provision(ctx, id, employeeID)
 	}
 	if u.SSOSubject != nil {
 		return nil, errSSOConflict // already bound to a different subject: never rebind
@@ -203,6 +208,63 @@ func (s *SSO) resolveUser(ctx context.Context, id *domain.SSOIdentity) (*domain.
 		}
 	}
 	return u, nil
+}
+
+// provision creates the platform user for a verified identity (OIDC_AUTO_PROVISION). The caller has
+// already enforced the role gate. The account is never an admin, has no project membership, and gets
+// a random password nobody knows, so only SSO can sign in to it until an admin resets the password.
+// The Keycloak subject is bound in the same step.
+func (s *SSO) provision(ctx context.Context, id *domain.SSOIdentity, employeeID string) (*domain.User, error) {
+	secret, err := randomToken()
+	if err != nil {
+		return nil, err
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(secret), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, err
+	}
+	u := &domain.User{
+		EmployeeID:   employeeID,
+		Name:         displayNameFromClaims(id.Claims, employeeID),
+		PasswordHash: string(hash),
+	}
+	if err := s.uc.repo.CreateUser(ctx, u); err != nil {
+		if isUniqueViolation(err) {
+			// Same employee number as a deactivated user, or a concurrent first login: never reuse it.
+			return nil, errSSOConflict
+		}
+		return nil, err
+	}
+	bound, err := s.uc.repo.BindSSOSubject(ctx, u.ID, id.Subject)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, errSSOConflict
+		}
+		return nil, err
+	}
+	if !bound {
+		return nil, errSSOConflict
+	}
+	log.Printf("sso: provisioned a new user (non-admin, no projects)")
+	return u, nil
+}
+
+// displayNameFromClaims picks a human name from the verified claims, falling back to the employee
+// number. Only strings are used and the value is capped, so a long claim cannot bloat the row.
+func displayNameFromClaims(claims map[string]any, fallback string) string {
+	for _, key := range []string{"name", "preferred_username"} {
+		if v, ok := claims[key].(string); ok {
+			v = strings.TrimSpace(v)
+			if v == "" {
+				continue
+			}
+			if r := []rune(v); len(r) > 100 {
+				v = string(r[:100])
+			}
+			return v
+		}
+	}
+	return fallback
 }
 
 // checkReturnTo accepts only an absolute URL whose origin is allow-listed, so the ticket can

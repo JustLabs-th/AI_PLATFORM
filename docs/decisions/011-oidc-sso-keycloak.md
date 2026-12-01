@@ -19,8 +19,14 @@ Identity binding: the Keycloak identity matches `users.employee_id` through an o
 (nullable, unique, set once). Later logins match on `sub`; a stored `sub` is never overwritten, so a
 changed or reassigned `employee_id` cannot move an account to another person.
 
-No auto-provisioning: a Keycloak user without an active platform user is refused. Admin status and
+No auto-provisioning by default: a Keycloak user without an active platform user is refused. Admin status and
 project membership stay in the platform and are never derived from IdP claims.
+
+Amendment 2026-12-01: `OIDC_AUTO_PROVISION=true` (default false) creates the platform user on the first SSO login
+of someone who passed the role gate and carries a usable employee claim. The user is never an admin, has no
+project membership, a random unknown password (SSO only until an admin resets it) and the `sub` bound at
+creation. An employee number that already exists as an inactive user is never reused (outcome `conflict`). The
+role `tianyan` therefore becomes the only gate to a platform account; an admin still grants access to projects.
 
 Password login remains (first-admin setup, IdP outage, `mcp-server/`). Tokens reach the frontend
 through a short-lived single-use exchange ticket, never in a URL. Startup fails when SSO is enabled

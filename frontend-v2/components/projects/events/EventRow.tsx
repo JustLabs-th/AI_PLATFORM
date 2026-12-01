@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { listEventEvidence, type EventEvidence, type WorkflowEvent } from "@/lib/eventsApi";
+import { mergeEvidence, shouldPollEvidence } from "@/lib/mergeEvidence";
 
 const PERSISTENCE_BADGE: Record<string, string> = {
   full_payload: "badge-success",
@@ -57,15 +58,24 @@ export function EventRow({ projectKey, event, selected, onToggleSelected }: Even
   // Evidence (snapshot/clip) is generated asynchronously after ingestion —
   // keep polling while expanded until a video shows up, same as v1's
   // EventHistoryTab EventRow.
+  // The interval depends only on `open`: re-creating it on every result restarted the timer,
+  // and each poll's fresh presigned URL made the thumbnail reload. It stops once a video is
+  // ready or after EVIDENCE_POLL_MAX_MS, and ready items keep their URL (mergeEvidence).
+  const evidenceRef = useRef(evidence);
+  evidenceRef.current = evidence;
   useEffect(() => {
-    if (!open || (evidence ?? []).some((item) => item.kind === "video")) return;
+    if (!open) return;
     let cancelled = false;
+    const startedAt = Date.now();
     const timer = window.setInterval(() => {
+      if (!shouldPollEvidence(evidenceRef.current, Date.now() - startedAt)) {
+        window.clearInterval(timer);
+        return;
+      }
       listEventEvidence(projectKey, event.event_id)
         .then((items) => {
           if (cancelled) return;
-          setEvidence(items);
-          if (items.some((item) => item.kind === "video")) window.clearInterval(timer);
+          setEvidence((prev) => mergeEvidence(prev, items));
         })
         .catch(() => {});
     }, 3000);
@@ -73,7 +83,7 @@ export function EventRow({ projectKey, event, selected, onToggleSelected }: Even
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [open, evidence, event.event_id, projectKey]);
+  }, [open, event.event_id, projectKey]);
 
   return (
     <>

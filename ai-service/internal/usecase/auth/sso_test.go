@@ -19,6 +19,8 @@ const returnTo = "https://tianyan.ai/login"
 type fakeAuthRepo struct {
 	repository.AuthRepository
 	users       []*domain.User
+	inactive    []*domain.User // exist in the table but are never returned as active
+	created     int
 	userLookups int
 	refreshSave int
 	failures    int

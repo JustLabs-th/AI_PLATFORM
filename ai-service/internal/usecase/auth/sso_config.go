@@ -27,6 +27,10 @@ type SSOConfig struct {
 	RequiredRole    string
 	CAFile          string   // optional PEM bundle for a private CA; TLS verification is never disabled
 	FrontendOrigins []string // origins the browser may be sent back to after login
+	// AutoProvision creates a non-admin platform user on the first SSO login of someone who passed
+	// the role gate and carries a usable employee claim but has no platform user yet. Off by default
+	// (ADR 011 originally refused this); it never grants admin or any project membership.
+	AutoProvision bool
 }
 
 func (c SSOConfig) String() string   { return fmt.Sprintf("SSOConfig{enabled=%t}", c.Enabled) }
