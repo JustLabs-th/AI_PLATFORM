@@ -2173,6 +2173,21 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
+### 2026-12-01 (Workflow: duplicate a workflow for another Edge, zones cleared; Phase 14) — Not deployed (frontend 0.1.51, platform 0.1.101)
+
+- Need: a project with several Edges, each camera at a different angle, so zones cannot be shared. Decision: keep one workflow
+  per Edge, and add a copy that saves rebuilding models and logic. Frontend only; no backend change (create + save-draft
+  endpoints already validate and reject plaintext secrets).
+- Delivered: a Duplicate button on each row of the Workflows list opens `DuplicateWorkflowDialog` (name defaults to
+  "<name> (copy)"). `duplicateWorkflow` reads the source fresh, creates the new workflow, then saves the copied draft.
+  `lib/workflowEditor/duplicate.ts` (`duplicateDraft`) removes `zones`, `edge_id`, `camera_key` and `rtsp_url` from camera
+  nodes' config and marks them incomplete; models, logic blocks, event config and edges are copied as they are.
+- Verification: `lib/workflowEditor/duplicate.test.ts` (5 pass), `npm test` 107 pass, eslint clean on the changed files,
+  `tsc --noEmit` shows only the known `LayoutProps` codegen error. Not exercised in a browser.
+- Limitations: same project only; copies the draft (not a published version); no versions or deployments are copied. Logic
+  code or Measure ROI that refer to the old zone names or geometry are copied unchanged and must be reviewed. If the
+  copy fails after the workflow is created, an empty workflow remains (the backend has no delete).
+
 ### 2026-12-01 (SSO: opt-in auto-provisioning; Phase 1.1 + ai-service) — Deployed 2026-12-01 (ai-service 0.1.39, platform 0.1.100)
 
 - Symptom: a Keycloak login passed the role gate but ended `sso: login outcome=not_registered` because no platform user had the

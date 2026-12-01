@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { createWorkflow, listWorkflows, type Workflow } from "@/lib/workflowApi";
+import { createWorkflow, duplicateWorkflow, listWorkflows, type Workflow } from "@/lib/workflowApi";
 
 export function useWorkflows(projectKey: string) {
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
@@ -33,5 +33,14 @@ export function useWorkflows(projectKey: string) {
     [projectKey, refresh]
   );
 
-  return { workflows, loading, error, refresh, create };
+  const duplicate = useCallback(
+    async (sourceKey: string, input: { name: string; description: string }) => {
+      const wf = await duplicateWorkflow(projectKey, sourceKey, input);
+      await refresh();
+      return wf;
+    },
+    [projectKey, refresh]
+  );
+
+  return { workflows, loading, error, refresh, create, duplicate };
 }

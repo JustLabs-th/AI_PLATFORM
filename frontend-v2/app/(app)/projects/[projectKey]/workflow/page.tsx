@@ -1,11 +1,13 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { Workflow as WorkflowIcon } from "lucide-react";
+import { Copy, Workflow as WorkflowIcon } from "lucide-react";
 import { useWorkflows } from "@/hooks/useWorkflows";
 import { CreateWorkflowDialog } from "@/components/projects/workflow/CreateWorkflowDialog";
-import { workflowNodeCount, type WorkflowStatus } from "@/lib/workflowApi";
+import { DuplicateWorkflowDialog } from "@/components/projects/workflow/DuplicateWorkflowDialog";
+import { workflowNodeCount, type Workflow, type WorkflowStatus } from "@/lib/workflowApi";
 
 const STATUS_BADGE: Record<WorkflowStatus, string> = {
   active: "badge-success",
@@ -30,7 +32,8 @@ function formatWhen(iso: string): string {
  */
 export default function WorkflowListPage() {
   const { projectKey } = useParams<{ projectKey: string }>();
-  const { workflows, loading, error, create } = useWorkflows(projectKey);
+  const { workflows, loading, error, create, duplicate } = useWorkflows(projectKey);
+  const [duplicateSource, setDuplicateSource] = useState<Workflow | null>(null);
 
   return (
     <main className="flex flex-1 flex-col gap-4 p-6">
@@ -59,7 +62,7 @@ export default function WorkflowListPage() {
           {workflows.map((wf) => {
             const nodes = workflowNodeCount(wf.draft_json);
             return (
-              <li key={wf.id}>
+              <li key={wf.id} className="group relative">
                 <Link
                   href={`/projects/${projectKey}/workflow/${wf.workflow_key}`}
                   className="flex items-center gap-4 rounded-box border border-base-300 bg-base-100 px-4 py-3 transition-colors hover:border-primary/40"
@@ -82,12 +85,29 @@ export default function WorkflowListPage() {
                   <span className="hidden shrink-0 text-xs text-base-content/40 sm:inline">
                     {formatWhen(wf.updated_at)}
                   </span>
+                  {/* Reserves the space of the absolutely placed button below. */}
+                  <span className="w-8 shrink-0" aria-hidden />
                 </Link>
+                <button
+                  type="button"
+                  onClick={() => setDuplicateSource(wf)}
+                  className="btn btn-ghost btn-xs btn-square absolute top-1/2 right-3 -translate-y-1/2"
+                  title="Duplicate for another Edge"
+                  aria-label={`Duplicate ${wf.name}`}
+                >
+                  <Copy size={14} />
+                </button>
               </li>
             );
           })}
         </ul>
       )}
+
+      <DuplicateWorkflowDialog
+        source={duplicateSource}
+        onClose={() => setDuplicateSource(null)}
+        onDuplicate={duplicate}
+      />
     </main>
   );
 }

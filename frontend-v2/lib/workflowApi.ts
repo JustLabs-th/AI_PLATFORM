@@ -49,6 +49,7 @@ export function workflowNodeCount(draft: unknown): number | null {
 }
 
 import type { ToolManifest } from "@/lib/workflowEditor/types";
+import { duplicateDraft } from "@/lib/workflowEditor/duplicate";
 
 /** `GET /v1/workflow-tools` — the static tool registry (no auth). */
 export async function listWorkflowTools(): Promise<ToolManifest[]> {
@@ -258,6 +259,27 @@ export async function listWorkflows(projectKey: string): Promise<Workflow[]> {
   const body = await res.json().catch(() => null);
   if (!res.ok) throw new Error(body?.detail || body?.title || "Failed to load workflows");
   return Array.isArray(body?.data) ? (body.data as Workflow[]) : [];
+}
+
+/**
+ * Copy a workflow's current draft into a new workflow in the same project, for use on another
+ * Edge. Zones and camera bindings are cleared (see `duplicateDraft`); the source is untouched.
+ * Reads the source fresh so a stale list row cannot copy an old draft.
+ */
+export async function duplicateWorkflow(
+  projectKey: string,
+  sourceKey: string,
+  input: { name: string; description: string }
+): Promise<Workflow> {
+  const source = await getWorkflow(projectKey, sourceKey);
+  const created = await createWorkflow(projectKey, input);
+  if (source.draft_json != null) {
+    await saveWorkflowDraft(projectKey, created.workflow_key, {
+      draft_json: duplicateDraft(source.draft_json),
+      updated_at: created.updated_at,
+    });
+  }
+  return created;
 }
 
 /**
