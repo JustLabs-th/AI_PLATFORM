@@ -2173,7 +2173,7 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
-### 2026-12-01 (SSO: opt-in auto-provisioning; Phase 1.1 + ai-service) — Not deployed (ai-service 0.1.39, platform 0.1.100)
+### 2026-12-01 (SSO: opt-in auto-provisioning; Phase 1.1 + ai-service) — Deployed 2026-12-01 (ai-service 0.1.39, platform 0.1.100)
 
 - Symptom: a Keycloak login passed the role gate but ended `sso: login outcome=not_registered` because no platform user had the
   person's employee number. New setting `OIDC_AUTO_PROVISION` (default `false`, so behavior is unchanged until it is set):
@@ -2188,6 +2188,8 @@ duration; stable error code; redacted error message; core resource metrics.
 - Not exercised against the real Keycloak. To enable: set `OIDC_AUTO_PROVISION=true` in `~/.env` on 192.168.100.5 and recreate
   ai-service. ADR 011 amended; `.env.example` documents the setting.
 - Limitation: every person with the `tianyan` role can now create an account; admins still decide project access.
+- Deployed: image `ai-service:0.1.39` from a clean worktree of 2c93f22 to 192.168.100.5; `~/.env` backed up as `.env.bak-0.1.38`,
+  `OIDC_AUTO_PROVISION=true` set; health 200, log `SSO enabled`. Frontend 0.1.50 is committed but not deployed.
 
 ### 2026-11-30 (Events: evidence thumbnail no longer reloads every poll; Phase 14) — Not deployed (frontend 0.1.50, platform 0.1.99)
 
