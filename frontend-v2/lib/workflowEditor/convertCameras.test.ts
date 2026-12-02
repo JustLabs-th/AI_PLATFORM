@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { planCameraConversion } from "./convertCameras";
+import { planCameraConversion, planDuplicateCameraCleanup } from "./convertCameras";
 import { readCamerasConfig } from "./cameras";
 import type { FlowData, FlowNode } from "./types";
 
@@ -103,4 +103,28 @@ test("the Cameras node's own key does not collide with an existing one", () => {
 test("binding_key that only repeats the node key is not reported, a different one is", () => {
   assert.deepEqual(planCameraConversion([cam(1, { binding_key: "camera-1" })], EDGE, id).warnings, []);
   assert.match(planCameraConversion([cam(1, { binding_key: "other" })], EDGE, id).warnings.join(" "), /binding_key on camera-1/);
+});
+
+test("Camera nodes left over from a conversion are found and removed; the Cameras node wins", () => {
+  const converted = planCameraConversion([cam(1), cam(2), node("m", "model", "model-1")], EDGE, id).nodes;
+  const both = [...converted, cam(1), cam(2)]; // what an old Save node stored: the Cameras node and the old nodes
+  const cleanup = planDuplicateCameraCleanup(both);
+  assert.deepEqual(cleanup.duplicates.map((n) => n.id), ["id-1", "id-2"]);
+  assert.deepEqual(cleanup.nodes.map((n) => n.data.toolType), ["cameras", "model"]);
+});
+
+test("a Camera node that repeats nothing is not a duplicate", () => {
+  const group = planCameraConversion([cam(1)], EDGE, id).nodes[0];
+  const other = cam(7); // camera cam07, not listed
+  const renamed = cam(1, { camera_key: "cam01" }); // the same camera listed under another name
+  renamed.data.nodeKey = "front-door";
+  const cleanup = planDuplicateCameraCleanup([group, other, renamed]);
+  assert.deepEqual(cleanup.duplicates, []);
+  assert.equal(cleanup.nodes.length, 3);
+});
+
+test("without a Cameras node there is nothing to clean up", () => {
+  const input = [cam(1), cam(2)];
+  assert.deepEqual(planDuplicateCameraCleanup(input).duplicates, []);
+  assert.equal(planDuplicateCameraCleanup(input).nodes, input);
 });

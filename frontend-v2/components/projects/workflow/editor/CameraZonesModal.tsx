@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Dialog } from "@/components/ui/Dialog";
 import { useCameraFrame } from "@/hooks/useCameraFrame";
 import type { CameraRow } from "@/lib/workflowEditor/cameras";
+import { incompleteZones } from "@/lib/workflowEditor/zones";
 import { ZoneEditor, type CameraZone } from "./ZoneEditor";
 
 interface CameraZonesModalProps {
@@ -56,6 +57,9 @@ function ZonesBody({
     frame.capture();
   }, [camera.edgeCameraId, frame]);
 
+  // The Edge refuses a zone with fewer than three points, so the modal does not save one.
+  const incomplete = incompleteZones(zones);
+
   return (
     <div className="flex flex-col gap-4">
       {!camera.onEdge && (
@@ -77,6 +81,8 @@ function ZonesBody({
         </button>
         <button
           type="button"
+          disabled={incomplete.length > 0}
+          title={incomplete.length > 0 ? "Finish drawing or remove the zones with fewer than 3 points" : undefined}
           onClick={() => {
             onSave(camera.camera_key, zones);
             onClose();

@@ -10,6 +10,7 @@
 import { randomId } from "@/lib/uuid";
 import {
   DEFAULT_CAMERAS_SETTINGS,
+  readCamerasConfig,
   toCamerasConfig,
   type CameraEntry,
   type CamerasSettings,
@@ -170,4 +171,34 @@ export function planCameraConversion(
     settings,
     nodes: converted,
   };
+}
+
+export interface DuplicateCleanup {
+  /** Camera nodes that only repeat a camera the Cameras node already lists under the same name. */
+  duplicates: FlowNode<FlowData>[];
+  /** The node list without them. */
+  nodes: FlowNode<FlowData>[];
+}
+
+/**
+ * A draft can hold both a Cameras node and the Camera nodes it was converted from (a conversion saved one node at
+ * a time did that before the fix in 0.1.57). Backend validation then reports every camera as configured more than once.
+ * A Camera node is a duplicate when the Cameras node lists the same camera under the same name; the Cameras node is the
+ * one that was edited since, so it wins and the Camera node goes. Camera nodes that repeat nothing are left alone.
+ */
+export function planDuplicateCameraCleanup(nodes: FlowNode<FlowData>[]): DuplicateCleanup {
+  const group = nodes.find((n) => n.data?.toolType === "cameras");
+  if (!group) return { duplicates: [], nodes };
+  const listed = new Map<string, string>();
+  for (const camera of readCamerasConfig(configOf(group)).cameras) {
+    if (camera.node_key) listed.set(camera.camera_key, camera.node_key);
+  }
+  const duplicates = nodes.filter((n) => {
+    if (n.data?.toolType !== "camera") return false;
+    const cameraKey = configOf(n).camera_key;
+    return typeof cameraKey === "string" && listed.get(cameraKey) === keyOf(n);
+  });
+  if (duplicates.length === 0) return { duplicates, nodes };
+  const gone = new Set(duplicates.map((n) => n.id));
+  return { duplicates, nodes: nodes.filter((n) => !gone.has(n.id)) };
 }

@@ -6,7 +6,11 @@ import { GenericConfig } from "./GenericConfig";
 import { CameraConfig } from "./CameraConfig";
 import { CamerasConfig } from "./CamerasConfig";
 import { ConvertCamerasDialog } from "./ConvertCamerasDialog";
-import { planCameraConversion, type CameraConversion } from "@/lib/workflowEditor/convertCameras";
+import {
+  planCameraConversion,
+  planDuplicateCameraCleanup,
+  type CameraConversion,
+} from "@/lib/workflowEditor/convertCameras";
 import { EventConfig } from "./EventConfig";
 import { HttpConfig } from "./HttpConfig";
 import { MeasureConfig } from "./MeasureConfig";
@@ -76,6 +80,8 @@ export function NodeSetupTab({
   // A workflow with an Edge that still lists its cameras as separate Camera nodes can convert them (ADR 012).
   const plainCameraCount = toolNodes.filter((n) => n.data.toolType === "camera").length;
   const [conversion, setConversion] = useState<CameraConversion | null>(null);
+  // Camera nodes that only repeat a camera the Cameras node already lists (left by an interrupted conversion).
+  const cleanup = planDuplicateCameraCleanup(nodes);
   const addable = tools.filter((tool) => {
     if (tool.type === "camera") return !workflowEdgeId;
     if (tool.type === "cameras") return Boolean(workflowEdgeId);
@@ -128,6 +134,18 @@ export function NodeSetupTab({
             onClick={() => setConversion(planCameraConversion(nodes, workflowEdgeId))}
           >
             Convert to a Cameras node…
+          </button>
+        </div>
+      )}
+      {hasCamerasNode && cleanup.duplicates.length > 0 && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-box border border-warning/40 bg-warning/10 px-3 py-2">
+          <span className="text-xs">
+            {cleanup.duplicates.length} Camera node{cleanup.duplicates.length === 1 ? "" : "s"} (
+            {cleanup.duplicates.map((n) => String(n.data.nodeKey)).join(", ")}) repeat cameras the Cameras node already
+            lists, so each camera counts twice. The Cameras node is kept, its zones included.
+          </span>
+          <button type="button" className="btn btn-warning btn-xs" onClick={() => onReplaceNodes(cleanup.nodes)}>
+            Remove {cleanup.duplicates.length} duplicate{cleanup.duplicates.length === 1 ? "" : "s"}
           </button>
         </div>
       )}

@@ -2202,6 +2202,31 @@ duration; stable error code; redacted error message; core resource metrics.
 - Cutover backed up the original config and Compose at `/home/jmadmin/gateway/backups/caddy-cutover-20261130T051846Z`; nginx and canary are retained stopped. `deploy/caddy/switch.sh` auto-restores nginx on smoke failure; `rollback.sh --execute` restores it manually. No real authenticated sign-in, production signed download or 2-GB upload was performed. IAM/test-FA/holiday upstream availability remains outside this migration.
 
 
+### 2026-12-02 (Zone editor: one frame for all zones; frontend) — Built, not committed or deployed (frontend 0.1.58, platform 0.1.110, same release as the duplicate-node cleanup above)
+
+- Request (user, with a screenshot of a camera with two zones): every zone had its own copy of the camera picture, so ten zones would be ten pictures. Now there is one.
+- `ZoneEditor` (used by the Cameras node's zone modal and by a plain Camera node) shows a single `ZonesCanvas`: all zones drawn on the one frame, each with its colour and
+  name; the zone being drawn shows its numbered points and takes the clicks, the others are lighter. The zone being drawn is chosen from the list under the picture or by
+  clicking its name on the frame; **Add zone** adds an empty zone and selects it (before, it added a full-frame box, which stacks badly with many zones). Full, Center,
+  Undo and Clear act on the zone being drawn. Name, dwell, trigger mode and delete stay per zone, in a compact list with each zone's point count. A zone with fewer than
+  three points is flagged (the Edge refuses it) and the modal's **Save zones** stays off until it is finished or removed.
+- `lib/workflowEditor/zones.ts` (centroid for the label, point counts, which zone is active) with 3 tests. The Measure ROI editor still uses the single-polygon canvas.
+- Verification: frontend `npm test` 160 pass, `tsc`, eslint and `npm run build` clean. Not exercised in a browser: how it feels to click, and that the names sit where
+  expected on a real frame, still has to be looked at.
+- Limitations: points cannot be dragged yet (undo and redraw); zones that overlap share the click to the zone being drawn, so a different zone is chosen by its name
+  on the frame or from the list.
+
+### 2026-12-02 (Cameras node: clean up the doubled draft left by the interrupted conversion; frontend) — Built, not committed or deployed (frontend 0.1.58, platform 0.1.110)
+
+- Report (user): the "Convert to a Cameras node…" banner was gone. Read-only check of production: `curing-unit-3`'s saved draft (saved 14:03) holds **8 Camera nodes and one
+  Cameras node with the same 8 cameras**, the state the 0.1.56 Save node left. The convert banner is shown only while there is no Cameras node, so it hid itself.
+  The published version and the running deployment were not touched.
+- My mistake: the advice after the 0.1.57 fix said to refresh first and then press Save draft. Refreshing reloads the saved (doubled) draft and drops the removals that
+  were only in the editor, so Save draft then had nothing to save. The right order was Save draft first (or delete the 8 old Camera nodes by hand and save).
+- Fix: `planDuplicateCameraCleanup` finds Camera nodes that repeat a camera the Cameras node lists under the same name (the Cameras node is the one edited since, so it wins) and Node
+  Setup shows a warning banner with **Remove N duplicates** (one undo step; then Save draft). Camera nodes that repeat nothing are left alone. 3 tests.
+- Verification: frontend `npm test` 157 pass, `tsc` and eslint clean on the touched files. Not exercised in a browser.
+
 ### 2026-12-02 (Cameras node: saving the converted node left the old Camera nodes in the saved draft; frontend) — Deployed 2026-12-02 (frontend 0.1.57, platform 0.1.109)
 
 - Report (user, converting a workflow): saving the new Cameras node showed `cameras[0].camera_key: camera cam01-curing-unit3 is configured more than once`.
