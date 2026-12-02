@@ -14,6 +14,8 @@ import { DashboardWidgetCard } from "./DashboardWidgetCard";
 import { WidgetConfigDialog } from "./WidgetConfigDialog";
 import { EdgeDisplaySettings } from "./EdgeDisplaySettings";
 import { OpenEdgeDisplay } from "./OpenEdgeDisplay";
+import { LiveCameraActions } from "./LiveCameraActions";
+import { cameraSlotCount } from "@/lib/liveCameras";
 import { useProjectEdges } from "@/hooks/useProjectEdges";
 import { randomId } from "@/lib/uuid";
 
@@ -122,6 +124,14 @@ export function DashboardView({
  }}
  />
  <OpenEdgeDisplay edges={edges} mapping={draft.edge_display} />
+ <LiveCameraActions
+ widgets={draft.widgets}
+ edges={edges}
+ onChange={(widgets) => {
+ setDraft((d) => ({ ...d, widgets }));
+ touch();
+ }}
+ />
  <button type="button"onClick={addWidget} className="btn btn-outline btn-sm">
  <Plus size={14} /> Widget
  </button>
@@ -168,6 +178,7 @@ export function DashboardView({
  <WidgetConfigDialog
  catalog={catalog}
  cameraKeys={cameraKeys}
+ slotCount={cameraSlotCount(edges)}
  widget={configWidget}
  onApply={upsertWidget}
  onClose={() => setConfigWidget(null)}

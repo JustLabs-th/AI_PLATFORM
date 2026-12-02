@@ -1,5 +1,6 @@
 import { Video } from "lucide-react";
 import type { DashboardWidget } from "@/lib/dashboardsApi";
+import { liveCameraLabel } from "@/lib/liveCameras";
 
 /** live widget in the frontend: the stream only plays on the Edge display. */
 export function LiveWidgetPlaceholder({ widget }: { widget: DashboardWidget }) {
@@ -8,7 +9,7 @@ export function LiveWidgetPlaceholder({ widget }: { widget: DashboardWidget }) {
       <div className="flex flex-col items-center gap-1 px-4 text-sm text-base-content/60">
         <Video size={22} />
         <span>
-          Live <span className="font-mono">{widget.camera_key || "—"}</span>
+          Live <span className="font-mono">{liveCameraLabel(widget)}</span>
           {widget.live_mode === "ai" ? " with AI overlay" : ""}
         </span>
         <span className="text-xs text-base-content/45">Plays on the Edge display (:9090/display)</span>

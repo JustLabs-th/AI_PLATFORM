@@ -105,6 +105,9 @@ func validateDashboardDefinition(raw json.RawMessage) error {
 	if len(def.Widgets) > 50 {
 		return errors.New("a dashboard supports at most 50 widgets")
 	}
+	if problem := validateLiveWidgets(def.Widgets); problem != "" {
+		return errors.New(problem)
+	}
 	if def.EdgeDisplay != nil {
 		if len(def.EdgeDisplay.EdgeIDs) > 50 {
 			return errors.New("edge_display supports at most 50 Edges")

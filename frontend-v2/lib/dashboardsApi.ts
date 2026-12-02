@@ -41,6 +41,11 @@ export interface DashboardWidget {
   rows?: number;
   /** live: the camera to play, and whether to draw AI boxes. Plays only on the Edge display. */
   camera_key?: string;
+  /**
+   * live: instead of one camera, "the Nth camera of each Edge" (1-based). The backend turns it into that Edge's real
+   * camera before the Edge pulls the dashboard; an Edge with fewer cameras leaves the widget out.
+   */
+  camera_slot?: number;
   live_mode?: "raw" | "ai";
   width: 3 | 4 | 6 | 8 | 12;
 }

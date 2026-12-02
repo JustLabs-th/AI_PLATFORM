@@ -53,12 +53,23 @@ func (h *EdgeDashboardHandler) list(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "failed to list dashboards", http.StatusInternalServerError)
 		return
 	}
+	// Live widgets are tailored to this Edge's own cameras (see dashboard_edge_cameras.go).
+	cameras, err := h.edgeUC.ListCameras(r.Context(), edge.ID)
+	if err != nil {
+		jsonError(w, "failed to list cameras", http.StatusInternalServerError)
+		return
+	}
+	cameraKeys := edgeCameraKeys(cameras)
 	for _, d := range items {
 		if !domain.ShownOnEdge(d.Definition, edge.ID) {
 			continue
 		}
-		out = append(out, edgeDashboard{ID: d.ID, Name: d.Name, Definition: d.Definition,
-			UpdatedAt: d.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z07:00")})
+		definition, hasLive := resolveLiveCameras(d.Definition, cameraKeys)
+		version := d.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z07:00")
+		if hasLive {
+			version += "+" + cameraSetVersion(cameraKeys)
+		}
+		out = append(out, edgeDashboard{ID: d.ID, Name: d.Name, Definition: definition, UpdatedAt: version})
 	}
 	jsonOK(w, map[string]any{"data": out})
 }

@@ -2202,6 +2202,25 @@ duration; stable error code; redacted error message; core resource metrics.
 - Cutover backed up the original config and Compose at `/home/jmadmin/gateway/backups/caddy-cutover-20261130T051846Z`; nginx and canary are retained stopped. `deploy/caddy/switch.sh` auto-restores nginx on smoke failure; `rollback.sh --execute` restores it manually. No real authenticated sign-in, production signed download or 2-GB upload was performed. IAM/test-FA/holiday upstream availability remains outside this migration.
 
 
+### 2026-12-03 (Dashboards: Live widgets play each Edge's own camera; Phase 14 + ai-service) — Built, not committed or deployed (ai-service 0.1.47, frontend 0.1.60, platform 0.1.112)
+
+- Report (user, with the Live widget dialog): the camera list mixes the cameras of every Edge and stores one `camera_key`, so a dashboard shown on another Edge asks that Edge for a camera it does
+  not have and the widget shows an error. Cause confirmed in `edge-agent/web/display.html` (`startLive` plays `w.camera_key` as is) and the dialog (`cameraKeys` is the union over Edges).
+- Design: a dashboard is a template shown on many Edges, so a Live widget can say "the Nth camera of each Edge" (`camera_slot`). The backend resolves it per Edge before the Edge pulls the dashboard
+  (`dashboard_edge_cameras.go`, in `GET /v1/edge/dashboards`), so **the Edge display and the agent are unchanged: no edge-agent release.** "Camera N" is the Edge's enabled cameras in natural name order
+  (cam2 before cam10; the same rule in the editor, `lib/liveCameras.ts`).
+- Backend: a Live widget with `camera_slot` N gets the Edge's Nth camera, or is left out when the Edge has fewer; **a Live widget that names a camera the Edge does not have is also left out** (it was made for
+  another Edge and can only fail there), which stops the errors on existing dashboards as soon as ai-service is deployed. Other widgets and dashboards without Live widgets are returned byte for byte.
+  The version string the Edge compares gets a short digest of its cameras, so the display redraws when the Edge gains or loses a camera. Saving a dashboard now refuses a `camera_slot` that is not a
+  whole number from 1 to 64 and a `camera_key` that is not a short string. 10 tests; the out-of-range rule was removed on purpose and the test failed (it is the rule that prevents an index panic).
+- Frontend: the Live widget's camera choice has two groups, **Auto: Camera N of each Edge** and **One specific camera** (with a warning that only an Edge that has it shows the widget); the
+  placeholder says "Camera 2 of each Edge". New **Live cameras** menu in the dashboard toolbar: add one Live widget for each camera position, and turn the Live widgets that name one camera
+  into positions (the position is the camera's place on the first Edge that has it; a camera no Edge reports is left alone and listed). 7 tests.
+- Verification: `go build`, `go vet`, handler tests pass (only the known `quicksetup` failure in the whole suite); frontend `npm test` 176 pass, `tsc`, eslint and `npm run build` clean. Not opened in a browser and no
+  dashboard was changed in production.
+- Limitations: positions depend on the cameras being named in a sensible order; renaming a camera on an Edge can move it to another position. The number of Live widgets is the author's choice: an Edge with
+  more cameras than the dashboard has widgets shows only the first ones. The editor shows one placeholder per widget, not what a particular Edge will show.
+
 ### 2026-12-03 (Dashboards: Open display button for an Edge's :9090/display page; Phase 14) — Deployed 2026-12-03 (frontend 0.1.59, platform 0.1.111)
 
 - Request (user): on the dashboards page, a button that opens the Edge's `:9090/display` with three choices of address. A dashboard set to "Show on Edge" is rendered by the

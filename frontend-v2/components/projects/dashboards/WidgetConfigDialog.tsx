@@ -14,13 +14,15 @@ interface WidgetConfigDialogProps {
  catalog: EventCatalogEntry[];
  /** Camera keys across the project's Edges, for live widgets. */
  cameraKeys: string[];
+ /** How many "camera N of each Edge" positions to offer (the most cameras any Edge has). */
+ slotCount: number;
  /** null → not open; a widget → editing/adding it */
  widget: DashboardWidget | null;
  onApply: (widget: DashboardWidget) => void;
  onClose: () => void;
 }
 
-export function WidgetConfigDialog({ catalog, cameraKeys, widget, onApply, onClose }: WidgetConfigDialogProps) {
+export function WidgetConfigDialog({ catalog, cameraKeys, slotCount, widget, onApply, onClose }: WidgetConfigDialogProps) {
  const dialogRef = useRef<HTMLDialogElement>(null);
  const [form, setForm] = useState<DashboardWidget | null>(widget);
 
@@ -116,15 +118,30 @@ export function WidgetConfigDialog({ catalog, cameraKeys, widget, onApply, onClo
  <span className="text-xs text-base-content/60">Camera</span>
  <select
  className="select select-sm"
- value={form.camera_key ?? ""}
- onChange={(e) => patch({ camera_key: e.target.value || undefined })}
+ value={form.camera_slot ? `slot:${form.camera_slot}` : form.camera_key ? `key:${form.camera_key}` : ""}
+ onChange={(e) => {
+ const [kind, ...rest] = e.target.value.split(":");
+ const value = rest.join(":");
+ if (kind === "slot") patch({ camera_slot: Number(value), camera_key: undefined });
+ else if (kind === "key") patch({ camera_key: value, camera_slot: undefined });
+ else patch({ camera_key: undefined, camera_slot: undefined });
+ }}
  >
  <option value="">Select camera</option>
- {cameraKeys.map((key) => (
- <option key={key} value={key}>
+ <optgroup label="Auto: each Edge plays its own camera">
+ {Array.from({ length: Math.max(slotCount, form.camera_slot ?? 0) }, (_, i) => (
+ <option key={i + 1} value={`slot:${i + 1}`}>
+ Camera {i + 1} of each Edge
+ </option>
+ ))}
+ </optgroup>
+ <optgroup label="One specific camera">
+ {(form.camera_key && !cameraKeys.includes(form.camera_key) ? [form.camera_key, ...cameraKeys] : cameraKeys).map((key) => (
+ <option key={key} value={`key:${key}`}>
  {key}
  </option>
  ))}
+ </optgroup>
  </select>
  </label>
  <label className="flex flex-col gap-1">
@@ -141,6 +158,17 @@ export function WidgetConfigDialog({ catalog, cameraKeys, widget, onApply, onClo
  <p className="col-span-2 text-xs text-base-content/55">
  Plays only on the Edge display (:9090/display); the dashboard here shows a placeholder.
  </p>
+ {form.camera_slot ? (
+ <p className="col-span-2 text-xs text-base-content/55">
+ Each Edge plays its own camera {form.camera_slot} (its cameras sorted by name). An Edge with fewer cameras leaves
+ this widget out, so nothing shows an error there.
+ </p>
+ ) : form.camera_key ? (
+ <p className="col-span-2 text-xs text-warning">
+ Only an Edge that has {form.camera_key} shows this widget; every other Edge leaves it out. Pick a camera
+ position above to use it on all Edges.
+ </p>
+ ) : null}
  </div>
  )}
 
@@ -282,7 +310,7 @@ export function WidgetConfigDialog({ catalog, cameraKeys, widget, onApply, onClo
  </button>
  <button
  type="button"
- disabled={!form.title.trim() || (form.type === "live" && !form.camera_key)}
+ disabled={!form.title.trim() || (form.type === "live" && !form.camera_key && !form.camera_slot)}
  onClick={() => {
  onApply({ ...form, title: form.title.trim() });
  dialogRef.current?.close();
