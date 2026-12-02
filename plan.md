@@ -2173,7 +2173,7 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
-### 2026-12-02 (Workflow: change or clear a workflow's Edge from the list; Phase 14 + ai-service) — Built, not committed or deployed (ai-service 0.1.42, frontend 0.1.54, platform 0.1.104)
+### 2026-12-02 (Workflow: change or clear a workflow's Edge from the list; Phase 14 + ai-service) — Deployed 2026-12-02 (ai-service 0.1.42, frontend 0.1.54, platform 0.1.104)
 
 - Request: the Workflows list had no way to change a workflow's Edge or leave it empty, and 5 workflows had none. Decision: an Edge can be
   changed to another free Edge or cleared, only while nothing of the workflow is deployed. This replaces "locked after creation";
@@ -2187,6 +2187,7 @@ duration; stable error code; redacted error message; core resource metrics.
 - Verification: `go build`, `go vet`, handler/usecase/edge tests pass (`retargetCameraEdge`, live-deployment refusal, taken Edge, changed
   draft); `TestPostgresWorkflowEdgeRules` runs the move, the stale-draft conflict and the clear on a throwaway PostgreSQL 16. Frontend
   `npm test` 115 pass, eslint clean, `tsc` clean. Not exercised in a browser.
+- Deployed from a clean HEAD worktree (`800ad26`), no migration. ai-service 0.1.42 on 100.5: `/health` 200, `.env` kept as `.env.bak-0.1.41`; an anonymous PUT `/edge` and DELETE through the gateway answer 401. Frontend `ai-frontend-v2:0.1.54-srt` on 100.6 (built with `NEXT_PUBLIC_AI_API_BASE_URL=https://tianyan.ai/api/ai`, checked in the bundle): healthy, `https://tianyan.ai/` 200, the dialog text is in the served chunk, compose saved as `docker-compose.yml.bak-0.1.53-srt`. The first frontend build failed on a Google Fonts download (the `next/font` fetch at build time is flaky from this network) and passed on a retry. Nobody has used the dialog yet.
 - Limitations: a workflow with an Edge but a deployment that is stopped (not removed) still blocks the change until the deployment is
   removed; Live Monitor and Measure still read the Camera node's own `edge_id`.
 
