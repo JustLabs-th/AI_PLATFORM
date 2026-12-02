@@ -297,6 +297,17 @@ func deepCopyJSON(value any, fallback any) any {
 	return out
 }
 
+// draftForLogic is the saved draft as the runtime will see it, for the logic generator: it reads Camera
+// nodes (their node keys, camera keys and zones), so a Cameras node is expanded first. If the node cannot be
+// expanded yet (no camera switched on, say) the draft is used as it is and the context simply lists no cameras.
+func draftForLogic(w *domain.Workflow) json.RawMessage {
+	expanded, errs := expandCameraGroups(w.DraftJSON, workflowEdgeID(w))
+	if len(errs) > 0 {
+		return w.DraftJSON
+	}
+	return expanded
+}
+
 // validateWithCameraGroups validates a definition the way the runtime will see it: the Cameras node
 // expanded into Camera nodes. It returns the expanded definition (what gets published) and the result;
 // problems found while expanding are errors on the Cameras node.

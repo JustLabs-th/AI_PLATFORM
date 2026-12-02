@@ -156,6 +156,7 @@ export default function WorkflowEditorPage() {
             onAddNode={editor.addNode}
             onUpdateConfig={editor.updateNodeConfig}
             onRemoveNode={editor.removeNode}
+            onReplaceNodes={editor.replaceNodes}
             unsavedNodeIds={editor.unsavedNodeIds}
             nodeErrors={editor.nodeErrors}
             validated={editor.validated}

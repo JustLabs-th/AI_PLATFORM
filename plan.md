@@ -2202,6 +2202,30 @@ duration; stable error code; redacted error message; core resource metrics.
 - Cutover backed up the original config and Compose at `/home/jmadmin/gateway/backups/caddy-cutover-20261130T051846Z`; nginx and canary are retained stopped. `deploy/caddy/switch.sh` auto-restores nginx on smoke failure; `rollback.sh --execute` restores it manually. No real authenticated sign-in, production signed download or 2-GB upload was performed. IAM/test-FA/holiday upstream availability remains outside this migration.
 
 
+### 2026-12-02 (Cameras node, batch 3 of 3: convert existing workflows, Measure, logic generator; Phase 14 + ai-service) — Built, not committed or deployed (ai-service 0.1.46, frontend 0.1.56, platform 0.1.108)
+
+- Convert: a workflow with an Edge that lists its cameras as Camera nodes shows a banner with **Convert to a Cameras node…**. `planCameraConversion`
+  (`lib/workflowEditor/convertCameras.ts`) keeps each camera's old node key as its name in logic, its camera and its zones, puts the Cameras node where the
+  first Camera node was, and makes one set of settings: the most common value, with a warning naming the differing nodes (a tie takes the first node's).
+  It refuses, changing nothing, when there is no Edge, a Camera node reads direct RTSP or points at another Edge, the same camera is used twice, a name is
+  not a valid key, or no camera is chosen; a node with no camera is dropped with a warning; settings the Cameras node does not keep are listed
+  (`binding_key` that only repeats the node key is not, it is a leftover of the first editor). `ConvertCamerasDialog` shows the table, the settings and the
+  warnings before it happens; `replaceNodes` makes it one undo step. Nothing is saved or published by converting.
+- Measure: `runtimeCameraNodes` lists plain Camera nodes and one entry per switched-on camera of a Cameras node (by `node_key`, on the workflow's Edge), used by
+  the camera choice and the ROI editor's still frame. The backend needed no change (it validates the expanded definition); a test shows a switched-on camera is
+  accepted and a switched-off one refused.
+- Logic generator: `draftForLogic` expands the saved draft before `logic-context` and `generate-code`, so the generator sees the cameras and zones of a Cameras
+  node (an unexpandable draft is used as it is and lists no cameras). Tested with the real context builder.
+- Real data (read-only): the live drafts of all workflows were exported to a folder outside the repository, converted with the real converter and serializer, and
+  `TestRealWorkflowsConvertToTheSameRuntimeDefinition` (skipped unless `CAMERAS_REAL_DIR` is set; it holds no data) expanded each: for all six workflows that have an
+  Edge and cameras (chemical-out, sizemark-ocr, sizemark-ocr-tl5, **curing-unit-3 and curing-unit-7 with 8 cameras each**, batchup-3) the cameras (names, camera,
+  zones, settings), the other nodes, the bindings to main and the validation result are identical to what the runtime has now. Curing-Unit 3 and 7 converted with no
+  warnings (all their settings agree). A copy with a zone removed and a camera renamed made the test fail. Five workflows without an Edge were skipped.
+- Verification: `go build`, `go vet`, `go test ./...` (only the known `quicksetup` failure), frontend `npm test` 145 pass, eslint and `tsc` clean. Not exercised in a browser.
+- Not done on purpose: no workflow was converted. Deploy's republish check was left alone (the version hash already deduplicates an identical definition). Converting
+  changes the node ids, so the first publish after converting is a new version of the same runtime content; deploying it restarts that Edge's deployment, so do it
+  at a time the detection may pause (Curing-Unit 3 is running).
+
 ### 2026-12-02 (Cameras node, batch 3 item 0: vision normalization counts the Cameras node; ai-service) — Deployed 2026-12-02 (ai-service 0.1.45, platform 0.1.107)
 
 - Found while listing batch 3: `normalizeVisionWorkflowRuntime` decides a workflow is a vision workflow from a Camera node plus a Model node and then forces

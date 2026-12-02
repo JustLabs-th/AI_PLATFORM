@@ -198,7 +198,8 @@ export function CamerasConfig({ projectKey, config, edges, workflowEdgeId, reser
       )}
       <p className="text-xs text-base-content/50">
         {enabledCount} of {rows.length} on. Cameras come from the Edge; a new one appears switched off. The name in
-        logic is given when a camera is first switched on and does not change.
+        logic is given when a camera is first switched on and does not change. Switching a camera on or off makes the
+        Edge rebuild its model engine the next time you deploy.
       </p>
 
       <CameraZonesModal

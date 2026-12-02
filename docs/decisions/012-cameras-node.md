@@ -1,6 +1,6 @@
 # ADR 012: One Cameras node, expanded to Camera nodes at publish
 
-Status: Accepted for implementation, 2026-12-02. Batch 1 (backend) deployed; batch 2 (editor) built; see `plan.md`.
+Status: Accepted, 2026-12-02. Batches 1 and 2 deployed; batch 3 (conversion of existing workflows, Measure, logic generator) built; see `plan.md`.
 
 A workflow belongs to one Edge (workspace invariant 4), and the Edge has a known set of cameras.
 Authoring one Camera node per camera (Curing-Unit 3 and 7 each have eight, with their own settings
@@ -24,6 +24,11 @@ Rules:
   same bytes and the version hash deduplicates.
 - Problems found while expanding (no enabled camera, missing or duplicate camera_key, duplicate or invalid
   node_key, two Cameras nodes) are errors on the Cameras node, and the definition is not published.
+- Converting an existing workflow (editor button, one undoable step) keeps each camera's name, camera and zones, takes the most common value of
+  each setting when the old nodes disagreed (and says so), and refuses when it cannot keep the runtime identical: no Edge, a direct RTSP camera,
+  a camera on another Edge, the same camera twice. Nothing is saved or published by it.
+- Measure nodes choose among the switched-on cameras by `node_key` (the backend already validates against the expanded definition), and the logic
+  generator reads the saved draft expanded, so it sees the same cameras and zones.
 - Changing the workflow's Edge empties the node's camera list (the cameras belonged to the old Edge); the
   shared settings stay.
 

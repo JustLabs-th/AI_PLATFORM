@@ -1,10 +1,14 @@
 package http
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
+
+	"ai-service/internal/domain"
+	quicksetupuc "ai-service/internal/usecase/quicksetup"
 )
 
 // The shape every Camera node has had so far (Curing-Unit 3 and 7 in production): one node per
@@ -303,5 +307,70 @@ func TestVisionNormalizationCountsACamerasNode(t *testing.T) {
 	noModel := definition([]string{mainNode, groupNode("g", `{"cameras":[]}`)}, nil)
 	if out := normalizeVisionWorkflowRuntime(noModel); !strings.Contains(string(out), `"backend":"python"`) {
 		t.Errorf("without a model nothing changes: %s", out)
+	}
+}
+
+// The logic generator reads Camera nodes from the saved draft. A Cameras node must show up there as the
+// cameras (and zones) the runtime will have, under the names the logic uses.
+func TestDraftForLogicShowsTheCamerasOfACamerasNode(t *testing.T) {
+	draft := definition([]string{mainNode, groupNode("g", `{"cameras":[
+		{"camera_key":"a","enabled":true,"node_key":"camera-1","zones":[`+zoneJSON("MC01")+`]},
+		{"camera_key":"b","enabled":false,"node_key":"camera-2","zones":[`+zoneJSON("MC02")+`]}]}`)}, []string{bindingTo("g")})
+	edge := "edge-1"
+	w := &domain.Workflow{DraftJSON: draft, EdgeID: &edge}
+
+	lc, err := quicksetupuc.BuildLogicContext(context.Background(), "p", draftForLogic(w), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lc.Cameras) != 1 || lc.Cameras[0].NodeKey != "camera-1" || lc.Cameras[0].CameraKey != "a" {
+		t.Fatalf("only the switched-on camera, named camera-1: %+v", lc.Cameras)
+	}
+	if len(lc.Cameras[0].Zones) != 1 || lc.Cameras[0].Zones[0].Name != "MC01" {
+		t.Errorf("its zone must reach the generator: %+v", lc.Cameras[0].Zones)
+	}
+
+	// Not expandable yet (nothing switched on): the draft is used as it is and no cameras are listed.
+	empty := &domain.Workflow{DraftJSON: definition([]string{mainNode, groupNode("g", `{"cameras":[]}`)}, nil), EdgeID: &edge}
+	if got := draftForLogic(empty); string(got) != string(empty.DraftJSON) {
+		t.Errorf("an unexpandable draft is passed through: %s", got)
+	}
+	if lc, err = quicksetupuc.BuildLogicContext(context.Background(), "p", draftForLogic(empty), nil); err != nil || len(lc.Cameras) != 0 {
+		t.Errorf("no cameras expected: %+v %v", lc.Cameras, err)
+	}
+}
+
+// A Measure node names its camera by node key. With a Cameras node the key is the camera's node_key, and the
+// existing validation (run on the expanded definition) accepts a switched-on camera and refuses a switched-off one.
+func TestMeasureNodeCanUseACameraOfACamerasNode(t *testing.T) {
+	plain := `{"id":"cam1","type":"tool","data":{"toolType":"camera","tool_key":"camera-1","config":{"zones":[{"polygon":[[0,0],[1,0],[1,1]]}]}}}`
+	grouped := groupNode("cam1", `{"cameras":[
+		{"camera_key":"a","enabled":true,"node_key":"camera-1","zones":[{"polygon":[[0,0],[1,0],[1,1]]}]},
+		{"camera_key":"b","enabled":false,"node_key":"camera-2","zones":[]}]}`)
+	build := func(measureConfig string) json.RawMessage {
+		g := string(measureGraph(measureConfig))
+		if !strings.Contains(g, plain) {
+			t.Fatal("the shared fixture changed; update this test")
+		}
+		return json.RawMessage(strings.Replace(g, plain, grouped, 1))
+	}
+	measureProblems := func(raw json.RawMessage) []ValidationError {
+		_, result := validateWithCameraGroups(raw, "e")
+		var out []ValidationError
+		for _, e := range result.Errors {
+			if e.NodeID != nil && *e.NodeID == "meas1" {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+
+	if problems := measureProblems(build(validMeasureNodeConfig)); len(problems) != 0 {
+		t.Fatalf("a switched-on camera's node key must be accepted: %+v", problems)
+	}
+	switchedOff := strings.Replace(validMeasureNodeConfig, `"camera_node":"camera-1"`, `"camera_node":"camera-2"`, 1)
+	problems := measureProblems(build(switchedOff))
+	if len(problems) != 1 || problems[0].Code != "invalid_reference" {
+		t.Fatalf("a switched-off camera is not a camera of the runtime: %+v", problems)
 	}
 }

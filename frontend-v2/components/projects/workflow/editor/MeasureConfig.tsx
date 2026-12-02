@@ -23,6 +23,8 @@ interface MeasureConfigProps {
   nodeKey: string;
   nodes: FlowNode<FlowData>[];
   edges: EdgeWithCameras[];
+  /** The workflow's own Edge; the cameras of a Cameras node belong to it. */
+  workflowEdgeId: string | null;
   config: JsonMap;
   onChange: (next: JsonMap) => void;
 }
@@ -35,12 +37,12 @@ const asRoi = (value: unknown): number[][] => (Array.isArray(value) ? (value as 
  * white line to the centre of a model's objects — and publishes the result to
  * `event.measurements["<node key>"]`. Pass/fail stays in the Workflow logic.
  */
-export function MeasureConfig({ projectKey, nodeKey, nodes, edges, config, onChange }: MeasureConfigProps) {
+export function MeasureConfig({ projectKey, nodeKey, nodes, edges, workflowEdgeId, config, onChange }: MeasureConfigProps) {
   const { versions } = useModelVersions(projectKey);
   const set = (field: string, value: unknown) => onChange({ ...config, [field]: value });
 
-  const cameras = cameraNodeOptions(nodes);
-  const cameraNode = measureCameraNode(config, nodes);
+  const cameras = cameraNodeOptions(nodes, workflowEdgeId);
+  const cameraNode = measureCameraNode(config, nodes, workflowEdgeId);
   const references = measureReferenceModels(nodes);
   const referenceKey = String(config.reference_model ?? "");
   const referenceNode = nodes.find((node) => node.data?.toolType === "model" && nodeKeyOf(node) === referenceKey);
@@ -78,7 +80,7 @@ export function MeasureConfig({ projectKey, nodeKey, nodes, edges, config, onCha
             className="select w-full"
           >
             <option value="" disabled>
-              {cameras.length === 0 ? "Add a Camera node first" : "Select a camera node"}
+              {cameras.length === 0 ? "Add a Camera node first, or switch a camera on in Cameras" : "Select a camera"}
             </option>
             {cameras.map((camera) => (
               <option key={camera.key} value={camera.key}>

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  cameraNodeOptions,
   classNamesOf,
   edgeCameraId,
   measureCameraNode,
+  runtimeCameraNodes,
   measureReferenceModels,
   parseScaleInput,
   scaleEntered,
@@ -65,4 +67,27 @@ test("edgeCameraId resolves the bound Edge camera by key", () => {
 test("classNamesOf ignores malformed metadata", () => {
   assert.deepEqual(classNamesOf({ class_names: ["5", "", 3, "D"] }), ["5", "D"]);
   assert.deepEqual(classNamesOf(null), []);
+});
+
+test("a Cameras node offers one camera per switched-on camera, by node key, on the workflow's Edge", () => {
+  const group = node("g", "cameras", {
+    cameras: [
+      { camera_key: "a", enabled: true, node_key: "camera-1" },
+      { camera_key: "b", enabled: false, node_key: "camera-2" },
+      { camera_key: "c", enabled: true, node_key: "camera-3" },
+      { camera_key: "d", enabled: true },
+    ],
+  });
+  assert.deepEqual(runtimeCameraNodes([group], "edge-1").map((n) => n.data?.nodeKey), ["camera-1", "camera-3"]);
+  assert.deepEqual(cameraNodeOptions([group], "edge-1").map((o) => o.key), ["camera-1", "camera-3"]);
+  assert.equal((runtimeCameraNodes([group], "edge-1")[0].data?.config as Record<string, unknown>).edge_id, "edge-1");
+  assert.equal(measureCameraNode({ camera_node: "camera-3" }, [group], "edge-1")?.data?.nodeKey, "camera-3");
+  assert.equal(measureCameraNode({}, [group], "edge-1"), undefined, "two cameras on: none is implied");
+  const single = node("g", "cameras", { cameras: [{ camera_key: "a", enabled: true, node_key: "camera-1" }] });
+  assert.equal(measureCameraNode({}, [single], "edge-1")?.data?.nodeKey, "camera-1", "the only camera is implied");
+});
+
+test("plain Camera nodes and a Cameras node are listed together", () => {
+  const group = node("g", "cameras", { cameras: [{ camera_key: "a", enabled: true, node_key: "camera-2" }] });
+  assert.deepEqual(runtimeCameraNodes([node("camera-1", "camera"), group]).map((n) => n.data?.nodeKey), ["camera-1", "camera-2"]);
 });

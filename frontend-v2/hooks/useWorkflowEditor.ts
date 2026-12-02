@@ -355,6 +355,15 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
     [checkpoint]
   );
 
+  /** Replaces the whole node list in one undoable step (used to convert Camera nodes to a Cameras node). */
+  const replaceNodes = useCallback(
+    (next: FlowNode<FlowData>[]) => {
+      checkpoint(`replace:${randomId()}`);
+      setNodes(next);
+    },
+    [checkpoint]
+  );
+
   const setCodeSource = useCallback(
     (code: string) => {
       if (code === latestRef.current.codeSource) return;
@@ -511,6 +520,7 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
     addNode,
     updateNodeConfig,
     removeNode,
+    replaceNodes,
     undo,
     redo,
     canUndo: history.past.length > 0,

@@ -1021,11 +1021,12 @@ func (h *WorkflowHandler) getLogicContext(ctx context.Context, input *GetLogicCo
 	if err != nil {
 		return nil, err
 	}
-	packageContext, err := h.logicPackageContext(ctx, workflow.DraftJSON)
+	logicDraft := draftForLogic(workflow)
+	packageContext, err := h.logicPackageContext(ctx, logicDraft)
 	if err != nil {
 		return nil, err
 	}
-	description, err := h.quicksetupUC.DescribeLogic(ctx, project.ID, workflow.DraftJSON, packageContext)
+	description, err := h.quicksetupUC.DescribeLogic(ctx, project.ID, logicDraft, packageContext)
 	if err != nil {
 		return nil, huma.Error422UnprocessableEntity("workflow draft is not a valid definition")
 	}
@@ -1043,12 +1044,13 @@ func (h *WorkflowHandler) generateQuickSetupCode(ctx context.Context, input *Gen
 	if err != nil {
 		return nil, err
 	}
-	packageContext, err := h.logicPackageContext(ctx, workflow.DraftJSON)
+	logicDraft := draftForLogic(workflow)
+	packageContext, err := h.logicPackageContext(ctx, logicDraft)
 	if err != nil {
 		return nil, err
 	}
 
-	generated, err := h.quicksetupUC.GenerateLogicCode(ctx, project.ID, workflow.DraftJSON, packageContext, input.Body.ExtraLogic)
+	generated, err := h.quicksetupUC.GenerateLogicCode(ctx, project.ID, logicDraft, packageContext, input.Body.ExtraLogic)
 	if err != nil {
 		if errors.Is(err, quicksetupuc.ErrNotConfigured) {
 			return nil, huma.Error503ServiceUnavailable("logic code generation is not configured")

@@ -1,5 +1,6 @@
 import type { FlowData, FlowNode, JsonMap } from "./types";
 import type { EdgeWithCameras } from "@/lib/projectEdgesApi";
+import { readCamerasConfig } from "./cameras";
 
 /**
  * Image Measure node (ADR 009) helpers. The node runs a fixed operation in the
@@ -54,18 +55,54 @@ export function measureReferenceModels(nodes: FlowNode<FlowData>[]): ReferenceMo
     .filter((model) => (model.stage === "primary" ? model.task === "detect" : model.task === "pose"));
 }
 
-export function cameraNodeOptions(nodes: FlowNode<FlowData>[]): NodeOption[] {
-  return nodes
-    .filter((node) => node.data?.toolType === "camera")
-    .map((node) => ({ key: nodeKeyOf(node), label: String(node.data?.label || nodeKeyOf(node)) }));
+/**
+ * The camera nodes the runtime will see: every Camera node as it is, and one per switched-on camera of a
+ * Cameras node (ADR 012), named by its node_key and pinned to the workflow's Edge. The Cameras node is
+ * expanded to exactly these at publish, so a Measure node chooses among them by node key either way.
+ */
+export function runtimeCameraNodes(
+  nodes: FlowNode<FlowData>[],
+  workflowEdgeId?: string | null
+): FlowNode<FlowData>[] {
+  const out: FlowNode<FlowData>[] = [];
+  for (const node of nodes) {
+    if (node.data?.toolType === "camera") {
+      out.push(node);
+    } else if (node.data?.toolType === "cameras") {
+      for (const camera of readCamerasConfig(configOf(node)).cameras) {
+        if (!camera.enabled || !camera.node_key) continue;
+        out.push({
+          id: `${node.id}:${camera.node_key}`,
+          type: "tool",
+          position: { x: 0, y: 0 },
+          data: {
+            kind: "tool",
+            label: `${camera.node_key} · ${camera.camera_key}`,
+            toolType: "camera",
+            nodeKey: camera.node_key,
+            config: { camera_key: camera.camera_key, ...(workflowEdgeId ? { edge_id: workflowEdgeId } : {}) },
+          },
+        } as FlowNode<FlowData>);
+      }
+    }
+  }
+  return out;
+}
+
+export function cameraNodeOptions(nodes: FlowNode<FlowData>[], workflowEdgeId?: string | null): NodeOption[] {
+  return runtimeCameraNodes(nodes, workflowEdgeId).map((node) => ({
+    key: nodeKeyOf(node),
+    label: String(node.data?.label || nodeKeyOf(node)),
+  }));
 }
 
 /** The camera node a Measure node runs on: the selected one, or the only camera. */
 export function measureCameraNode(
   config: JsonMap,
-  nodes: FlowNode<FlowData>[]
+  nodes: FlowNode<FlowData>[],
+  workflowEdgeId?: string | null
 ): FlowNode<FlowData> | undefined {
-  const cameras = nodes.filter((node) => node.data?.toolType === "camera");
+  const cameras = runtimeCameraNodes(nodes, workflowEdgeId);
   const selected = String(config.camera_node ?? "");
   if (!selected) return cameras.length === 1 ? cameras[0] : undefined;
   return cameras.find((node) => nodeKeyOf(node) === selected);
