@@ -2202,7 +2202,7 @@ duration; stable error code; redacted error message; core resource metrics.
 - Cutover backed up the original config and Compose at `/home/jmadmin/gateway/backups/caddy-cutover-20261130T051846Z`; nginx and canary are retained stopped. `deploy/caddy/switch.sh` auto-restores nginx on smoke failure; `rollback.sh --execute` restores it manually. No real authenticated sign-in, production signed download or 2-GB upload was performed. IAM/test-FA/holiday upstream availability remains outside this migration.
 
 
-### 2026-12-03 (Dashboards: Open display button for an Edge's :9090/display page; Phase 14) — Built, not committed or deployed (frontend 0.1.59, platform 0.1.111)
+### 2026-12-03 (Dashboards: Open display button for an Edge's :9090/display page; Phase 14) — Deployed 2026-12-03 (frontend 0.1.59, platform 0.1.111)
 
 - Request (user): on the dashboards page, a button that opens the Edge's `:9090/display` with three choices of address. A dashboard set to "Show on Edge" is rendered by the
   Edge at that page; there was no way to open it from here.
@@ -2218,6 +2218,7 @@ duration; stable error code; redacted error message; core resource metrics.
   `1.2.3.4/evil`, `1.2.3.4@evil.com` and `javascript:` that must be refused). Links carry no credentials; the Edge's own sign-in asks for them.
 - My reading of the three choices, to be confirmed: "ip network" = the Edge's reported IP, "location" = the host of the page being viewed, "127.0.0.1" as written.
 - Verification: frontend `npm test` 169 pass, `tsc`, eslint and `npm run build` clean. Not opened in a browser, and no Edge's display page was opened from it.
+- Deployed from a clean HEAD worktree (`a08fa52`), frontend only: `ai-frontend-v2:0.1.59-srt` on 100.6 (built with `NEXT_PUBLIC_AI_API_BASE_URL=https://tianyan.ai/api/ai`, checked in the bundle): healthy, `https://tianyan.ai/` 200, the bundle contains "Open display", compose saved as `docker-compose.yml.bak-0.1.58-srt`. Not opened in a browser.
 - Limitations: the port is fixed at 9090 (the Edge agent's default). The app is served over https and the link is plain http to the Edge, which a browser allows for a link opened in a new
   tab. "This host" points at the gateway host when the page is opened through it (`tianyan.ai`), which serves no :9090 display: it is useful only from a browser on the Edge or on a host that
   also serves the Edge's page.
