@@ -3,14 +3,12 @@
 import { ScanLine } from "lucide-react";
 import { useAuthConfig } from "@/hooks/useAuthConfig";
 import { useSsoLogin } from "@/hooks/useSsoLogin";
-import { PasswordLoginForm } from "@/components/auth/PasswordLoginForm";
 
 export function LoginForm() {
   const config = useAuthConfig();
   const sso = useSsoLogin();
 
   const ssoEnabled = config?.ssoEnabled === true;
-  const passwordForAdminsOnly = ssoEnabled && config?.passwordLogin === "admins";
 
   return (
     <div className="w-full max-w-[440px]">
@@ -45,23 +43,14 @@ export function LoginForm() {
           <>
             {ssoEnabled && (
               <button type="button" onClick={sso.startSso} className="btn btn-primary h-12 w-full text-base font-bold">
-                Sign in with SSO
+                SRT
               </button>
             )}
 
-            {ssoEnabled && !passwordForAdminsOnly && (
-              <div className="divider my-0 text-sm font-medium text-base-content/60">or use your password</div>
-            )}
-
-            {passwordForAdminsOnly ? (
-              <details className="collapse collapse-arrow border border-base-300">
-                <summary className="collapse-title text-sm font-semibold">Administrator sign-in</summary>
-                <div className="collapse-content">
-                  <PasswordLoginForm emphasis={false} />
-                </div>
-              </details>
-            ) : (
-              <PasswordLoginForm emphasis={!ssoEnabled} />
+            {!ssoEnabled && (
+              <p role="alert" className="alert alert-error text-sm font-medium">
+                SRT sign-in is unavailable. Contact your system administrator.
+              </p>
             )}
           </>
         )}
