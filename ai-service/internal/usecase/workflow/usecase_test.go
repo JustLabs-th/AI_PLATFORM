@@ -23,11 +23,13 @@ type fakeRepo struct {
 	deleteCalls                       int
 	statusSet                         string
 
-	// Workflow Edge: what AssignWorkflowEdge reports, and the workflow CreateWorkflow received.
-	assignOK  bool
-	assignErr error
-	createErr error
-	created   *domain.Workflow
+	// Workflow Edge: what SetWorkflowEdge was given and returns, and the workflow CreateWorkflow received.
+	setEdgeErr   error
+	setEdgeID    *string
+	setEdgeDraft []byte
+	setEdgeCalls int
+	createErr    error
+	created      *domain.Workflow
 }
 
 func newFakeRepo() *fakeRepo {
@@ -57,11 +59,10 @@ func (r *fakeRepo) UpdateWorkflowStatus(ctx context.Context, id, status, updated
 	r.statusSet = status
 	return nil
 }
-func (r *fakeRepo) AssignWorkflowEdge(ctx context.Context, id, edgeID, updatedBy string) (bool, error) {
-	if r.assignErr != nil {
-		return false, r.assignErr
-	}
-	return r.assignOK, nil
+func (r *fakeRepo) SetWorkflowEdge(ctx context.Context, id string, edgeID *string, draftJSON []byte, updatedBy string, expectedUpdatedAt time.Time) error {
+	r.setEdgeCalls++
+	r.setEdgeID, r.setEdgeDraft = edgeID, draftJSON
+	return r.setEdgeErr
 }
 func (r *fakeRepo) CountWorkflowDeployments(ctx context.Context, workflowID string) (int, int, error) {
 	return r.liveDeployments, r.totalDeployments, nil

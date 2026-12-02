@@ -49,9 +49,10 @@ These hold across the whole platform:
 2. Projects own datasets, labels, models, Workflows, deployments, and Events. The system owns the
    central Edge Registry; admins assign an Edge to at most one project at a time.
 3. Workflow drafts are editable; published Workflow versions are immutable.
-4. One Edge runs at most one live Workflow, and a Workflow belongs to exactly one Edge from creation
-   (2026-12-02); the Edge may still hold several deployments of that Workflow's versions. One deployment
-   targets exactly one Edge, always the Workflow's own.
+4. One Edge runs at most one live Workflow (2026-12-02). A Workflow is made for one Edge; while nothing is
+   deployed it can be moved to another free Edge or left without one, and only a Workflow with an Edge can
+   be deployed. The Edge may hold several deployments of that Workflow's versions. One deployment targets
+   exactly one Edge, always the Workflow's own.
 5. Backend owns authorization, dependency resolution, versioning, and orchestration.
 6. Edge Agent owns local devices, package installation, sandboxed execution, and process lifecycle.
 7. Secrets are referenced by binding keys and are never stored in Workflow JSON or frontend code.

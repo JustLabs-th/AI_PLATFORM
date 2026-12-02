@@ -15,8 +15,9 @@ import (
 // One Edge, one workflow. A workflow belongs to a single Edge from creation (workflows.edge_id);
 // its Camera nodes can only use that Edge's cameras, and Deploy needs no Edge choice.
 
-// AssignWorkflowEdgeInput is for a workflow created before the rule, which has no Edge yet.
-type AssignWorkflowEdgeInput struct {
+// SetWorkflowEdgeInput changes a workflow's Edge. An empty edge_id clears it, which frees the Edge
+// for another workflow.
+type SetWorkflowEdgeInput struct {
 	ProjectKey  string `path:"project_key"`
 	WorkflowKey string `path:"workflow_key"`
 	Body        struct {
@@ -24,18 +25,21 @@ type AssignWorkflowEdgeInput struct {
 	}
 }
 
-func (h *WorkflowHandler) registerAssignWorkflowEdge(api huma.API) {
+func (h *WorkflowHandler) registerSetWorkflowEdge(api huma.API) {
 	huma.Register(api, huma.Operation{
-		OperationID: "assign-workflow-edge",
+		OperationID: "set-workflow-edge",
 		Method:      http.MethodPut,
 		Path:        "/v1/projects/{project_key}/workflows/{workflow_key}/edge",
-		Summary:     "Set the Edge of a workflow that has none (cannot be changed afterwards)",
+		Summary:     "Move a workflow to another free Edge, or clear its Edge (empty edge_id)",
 		Tags:        []string{"Workflows"},
 		Middlewares: huma.Middlewares{requireAuth},
-	}, h.assignWorkflowEdge)
+	}, h.setWorkflowEdge)
 }
 
-func (h *WorkflowHandler) assignWorkflowEdge(ctx context.Context, input *AssignWorkflowEdgeInput) (*WorkflowOutput, error) {
+// setWorkflowEdge moves a workflow to another free Edge or leaves it without one. It is refused while
+// a deployment of the workflow is still on its Edge. Camera nodes cannot keep a camera or zones that
+// belong to the old Edge, so the draft is rewritten in the same step (retargetCameraEdge).
+func (h *WorkflowHandler) setWorkflowEdge(ctx context.Context, input *SetWorkflowEdgeInput) (*WorkflowOutput, error) {
 	claims, caller, err := h.callerFromCtx(ctx)
 	if err != nil {
 		return nil, err
@@ -47,10 +51,22 @@ func (h *WorkflowHandler) assignWorkflowEdge(ctx context.Context, input *AssignW
 	if err := h.projectUC.Authorize(ctx, p.ID, caller, domain.ProjectActionUpdate); err != nil {
 		return nil, huma.Error403Forbidden("access denied")
 	}
-	if err := h.requireProjectEdge(ctx, p.ID, input.Body.EdgeID); err != nil {
-		return nil, err
+	current := ""
+	if w.EdgeID != nil {
+		current = *w.EdgeID
 	}
-	if err := h.workflowUC.AssignEdge(ctx, w.ID, input.Body.EdgeID, claims.UserID); err != nil {
+	if input.Body.EdgeID == current {
+		out := &WorkflowOutput{}
+		out.Body.Data = w
+		return out, nil
+	}
+	if input.Body.EdgeID != "" {
+		if err := h.requireProjectEdge(ctx, p.ID, input.Body.EdgeID); err != nil {
+			return nil, err
+		}
+	}
+	draft := retargetCameraEdge(w.DraftJSON, input.Body.EdgeID)
+	if err := h.workflowUC.SetEdge(ctx, w, input.Body.EdgeID, draft, claims.UserID); err != nil {
 		return nil, workflowEdgeError(err)
 	}
 	updated, err := h.workflowUC.GetWorkflowByID(ctx, w.ID)
@@ -81,12 +97,13 @@ func workflowEdgeError(err error) error {
 		return huma.Error422UnprocessableEntity("edge_id is required")
 	case errors.Is(err, workflowuc.ErrEdgeTaken):
 		return huma.Error409Conflict("that Edge already has a workflow")
-	case errors.Is(err, workflowuc.ErrEdgeAlreadySet):
-		return huma.Error409Conflict("this workflow already belongs to an Edge, which cannot be changed")
+	case errors.Is(err, workflowuc.ErrHasLiveDeployments):
+		return huma.Error409Conflict("remove this workflow's deployments from their Edge before changing its Edge")
 	case errors.Is(err, workflowuc.ErrNotFound):
 		return huma.Error404NotFound("workflow not found")
 	case errors.Is(err, workflowuc.ErrConflict):
-		return huma.Error409Conflict("a workflow with this key already exists")
+		// Two writes can hit a unique key or a stale draft; the caller's own context says which.
+		return huma.Error409Conflict("the workflow was changed or a workflow with this key already exists; reload and try again")
 	}
 	return huma.Error500InternalServerError("failed to save the workflow's Edge")
 }
@@ -132,6 +149,52 @@ func lockCameraEdge(definition json.RawMessage, edgeID string) json.RawMessage {
 			delete(config, "camera_key")
 		}
 		config["edge_id"] = edgeID
+		changed = true
+	}
+	if !changed {
+		return definition
+	}
+	out, err := json.Marshal(graph)
+	if err != nil {
+		return definition
+	}
+	return out
+}
+
+// retargetCameraEdge rewrites a draft for a new Edge (edgeID "" = no Edge). An Edge-camera node loses
+// its camera_key and zones, which belong to a camera of the old Edge, and is pointed at the new Edge
+// (or loses its Edge when cleared). Direct RTSP nodes are left alone. Unparseable input is returned as is.
+func retargetCameraEdge(definition json.RawMessage, edgeID string) json.RawMessage {
+	var graph map[string]any
+	if json.Unmarshal(definition, &graph) != nil {
+		return definition
+	}
+	nodes, _ := graph["nodes"].([]any)
+	changed := false
+	for _, raw := range nodes {
+		node, _ := raw.(map[string]any)
+		data, _ := node["data"].(map[string]any)
+		if data == nil {
+			continue
+		}
+		toolType, _ := data["toolType"].(string)
+		if toolType == "" {
+			toolType, _ = node["type"].(string)
+		}
+		config, _ := data["config"].(map[string]any)
+		if toolType != "camera" || config == nil {
+			continue
+		}
+		if mode, _ := config["connection_mode"].(string); mode == "direct_rtsp" {
+			continue
+		}
+		delete(config, "camera_key")
+		delete(config, "zones")
+		if edgeID == "" {
+			delete(config, "edge_id")
+		} else {
+			config["edge_id"] = edgeID
+		}
 		changed = true
 	}
 	if !changed {

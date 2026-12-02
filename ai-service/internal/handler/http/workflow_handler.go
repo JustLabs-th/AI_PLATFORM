@@ -1346,7 +1346,7 @@ func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.
 	}, h.getWorkflow)
 
 	h.registerDeleteWorkflow(api)
-	h.registerAssignWorkflowEdge(api)
+	h.registerSetWorkflowEdge(api)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "save-workflow-draft",

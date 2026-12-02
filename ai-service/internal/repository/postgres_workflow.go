@@ -47,18 +47,25 @@ func (r *postgresWorkflowRepo) CreateWorkflow(ctx context.Context, w *domain.Wor
 	return workflowWriteError(err)
 }
 
-// AssignWorkflowEdge sets the Edge of a workflow that has none yet. It never changes an Edge that is
-// already set (returns false), and ErrEdgeTaken when another live workflow owns the Edge.
-func (r *postgresWorkflowRepo) AssignWorkflowEdge(ctx context.Context, id, edgeID, updatedBy string) (bool, error) {
+// SetWorkflowEdge changes or clears a workflow's Edge together with its rewritten draft, in one
+// statement guarded by the draft's updated_at. ErrConflict when the draft changed since it was read,
+// ErrEdgeTaken when another live workflow owns the Edge.
+func (r *postgresWorkflowRepo) SetWorkflowEdge(ctx context.Context, id string, edgeID *string, draftJSON []byte, updatedBy string, expectedUpdatedAt time.Time) error {
 	res, err := r.db.ExecContext(ctx,
-		`UPDATE workflows SET edge_id = $2, updated_by = $3, updated_at = NOW()
-		 WHERE id = $1 AND edge_id IS NULL`,
-		id, edgeID, updatedBy)
+		`UPDATE workflows SET edge_id = $2, draft_json = $3, updated_by = $4, updated_at = NOW()
+		 WHERE id = $1 AND updated_at = $5`,
+		id, edgeID, draftJSON, updatedBy, expectedUpdatedAt)
 	if err != nil {
-		return false, workflowWriteError(err)
+		return workflowWriteError(err)
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrConflict
+	}
+	return nil
 }
 
 func (r *postgresWorkflowRepo) GetWorkflowByKey(ctx context.Context, projectID, workflowKey string) (*domain.Workflow, error) {

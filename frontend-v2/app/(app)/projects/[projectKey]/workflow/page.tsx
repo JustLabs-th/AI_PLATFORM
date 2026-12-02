@@ -3,10 +3,11 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { Copy, Trash2, Workflow as WorkflowIcon } from "lucide-react";
+import { Copy, Pencil, Trash2, Workflow as WorkflowIcon } from "lucide-react";
 import { useWorkflows } from "@/hooks/useWorkflows";
 import { CreateWorkflowDialog } from "@/components/projects/workflow/CreateWorkflowDialog";
 import { DeleteWorkflowDialog } from "@/components/projects/workflow/DeleteWorkflowDialog";
+import { EditEdgeDialog } from "@/components/projects/workflow/EditEdgeDialog";
 import { DuplicateWorkflowDialog } from "@/components/projects/workflow/DuplicateWorkflowDialog";
 import { edgeLabel } from "@/lib/workflowEdges";
 import { workflowNodeCount, type Workflow, type WorkflowStatus } from "@/lib/workflowApi";
@@ -34,10 +35,11 @@ function formatWhen(iso: string): string {
  */
 export default function WorkflowListPage() {
   const { projectKey } = useParams<{ projectKey: string }>();
-  const { workflows, edges, freeEdgeList, loading, error, create, duplicate, remove } =
+  const { workflows, edges, freeEdgeList, loading, error, create, duplicate, changeEdge, remove } =
     useWorkflows(projectKey);
   const [duplicateSource, setDuplicateSource] = useState<Workflow | null>(null);
   const [deleteSource, setDeleteSource] = useState<Workflow | null>(null);
+  const [edgeSource, setEdgeSource] = useState<Workflow | null>(null);
 
   return (
     <main className="flex flex-1 flex-col gap-4 p-6">
@@ -80,7 +82,7 @@ export default function WorkflowListPage() {
                   </div>
                   <span
                     className={`hidden shrink-0 text-xs sm:inline ${wf.edge_id ? "text-base-content/60" : "text-warning"}`}
-                    title={wf.edge_id ? "The Edge this workflow runs on" : "No Edge yet: choose one when you deploy"}
+                    title={wf.edge_id ? "The Edge this workflow runs on" : "No Edge: choose one with the pencil or when you deploy"}
                   >
                     {wf.edge_id ? edgeLabel(edges.find((e) => e.id === wf.edge_id), "Edge") : "No Edge"}
                   </span>
@@ -96,9 +98,18 @@ export default function WorkflowListPage() {
                     {formatWhen(wf.updated_at)}
                   </span>
                   {/* Reserves the space of the absolutely placed buttons below. */}
-                  <span className="w-16 shrink-0" aria-hidden />
+                  <span className="w-24 shrink-0" aria-hidden />
                 </Link>
                 <div className="absolute top-1/2 right-3 flex -translate-y-1/2 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setEdgeSource(wf)}
+                    className="btn btn-ghost btn-xs btn-square"
+                    title="Change Edge"
+                    aria-label={`Change the Edge of ${wf.name}`}
+                  >
+                    <Pencil size={14} />
+                  </button>
                   <button
                     type="button"
                     onClick={() => setDuplicateSource(wf)}
@@ -129,6 +140,13 @@ export default function WorkflowListPage() {
         freeEdges={freeEdgeList}
         onClose={() => setDuplicateSource(null)}
         onDuplicate={duplicate}
+      />
+      <EditEdgeDialog
+        source={edgeSource}
+        edges={edges}
+        freeEdges={freeEdgeList}
+        onClose={() => setEdgeSource(null)}
+        onSave={changeEdge}
       />
       <DeleteWorkflowDialog
         source={deleteSource}

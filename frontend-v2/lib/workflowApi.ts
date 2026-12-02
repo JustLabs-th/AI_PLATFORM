@@ -265,20 +265,21 @@ export async function listWorkflows(projectKey: string): Promise<Workflow[]> {
 }
 
 /**
- * `PUT .../workflows/{workflow_key}/edge` — gives a workflow made before the one-Edge rule its Edge.
- * One time only: the Edge cannot be changed afterwards, and an Edge that already has a workflow is a 409.
+ * `PUT .../workflows/{workflow_key}/edge` — moves a workflow to another free Edge, or clears its Edge
+ * (`null`) so the Edge is free again. Camera nodes lose their camera and zones. A 409 means an Edge that
+ * already has a workflow, a draft changed elsewhere, or a deployment still on the current Edge.
  */
-export async function assignWorkflowEdge(
+export async function setWorkflowEdge(
   projectKey: string,
   workflowKey: string,
-  edgeId: string
+  edgeId: string | null
 ): Promise<Workflow> {
   const res = await aiFetch(`${wf(projectKey, workflowKey)}/edge`, {
     method: "PUT",
-    body: { edge_id: edgeId },
+    body: { edge_id: edgeId ?? "" },
   });
   const body = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(body?.detail || body?.title || "Failed to assign the Edge");
+  if (!res.ok) throw new Error(body?.detail || body?.title || "Failed to change the Edge");
   return body.data as Workflow;
 }
 

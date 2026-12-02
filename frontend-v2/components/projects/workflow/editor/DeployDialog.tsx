@@ -3,12 +3,12 @@
 import { useRef, useState } from "react";
 import { CheckCircle2, Rocket, TriangleAlert } from "lucide-react";
 import {
-  assignWorkflowEdge,
   createDeployment,
   getWorkflow,
   listWorkflows,
   listWorkflowVersions,
   publishWorkflowVersion,
+  setWorkflowEdge,
   validateWorkflowDefinition,
   type WorkflowVersion,
 } from "@/lib/workflowApi";
@@ -60,7 +60,8 @@ function validationMessage(errors: unknown[]): string {
  *
  * One Edge, one workflow: the deployment always runs on the workflow's own Edge and each Camera
  * node already names its camera in Node Setup, so there is no Edge or camera choice here. Only a
- * workflow made before that rule, which has no Edge yet, is asked once to take a free one.
+ * workflow without an Edge (one made before that rule, or one whose Edge was cleared) is asked to
+ * take a free one first.
  */
 export function DeployDialog({
   projectKey,
@@ -185,7 +186,7 @@ export function DeployDialog({
     setBusy(true);
     setError(null);
     try {
-      await assignWorkflowEdge(projectKey, workflowKey, assignChoice);
+      await setWorkflowEdge(projectKey, workflowKey, assignChoice);
       onEdgeAssigned(assignChoice);
       setStep("review");
     } catch (err) {
@@ -252,8 +253,8 @@ export function DeployDialog({
             <>
               <h3 className="text-base font-semibold">Choose this workflow&apos;s Edge</h3>
               <p className="mt-0.5 text-xs text-base-content/60">
-                One Edge runs one workflow. This workflow was made before that rule, so it has no Edge
-                yet. Pick a free one — it cannot be changed afterwards.
+                One Edge runs one workflow, and this workflow has no Edge. Pick a free one. You can change
+                it later from the Workflows list while nothing is deployed.
               </p>
               <div className="mt-4 flex flex-col gap-3">
                 {error && (

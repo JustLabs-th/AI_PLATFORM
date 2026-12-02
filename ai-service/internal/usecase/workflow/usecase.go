@@ -17,9 +17,8 @@ var (
 	ErrConflict = repository.ErrConflict
 
 	// One Edge, one workflow.
-	ErrEdgeRequired   = errors.New("edge_id is required")
-	ErrEdgeTaken      = repository.ErrEdgeTaken
-	ErrEdgeAlreadySet = errors.New("workflow already belongs to an Edge")
+	ErrEdgeRequired = errors.New("edge_id is required")
+	ErrEdgeTaken    = repository.ErrEdgeTaken
 )
 
 type UseCase struct {
@@ -87,20 +86,22 @@ func (uc *UseCase) CreateWorkflow(ctx context.Context, p CreateWorkflowParams) (
 	return w, nil
 }
 
-// AssignEdge gives a workflow created before the one-Edge rule its Edge. It is a one-time step:
-// a workflow that already has an Edge keeps it.
-func (uc *UseCase) AssignEdge(ctx context.Context, id, edgeID, updatedBy string) error {
-	if edgeID == "" {
-		return ErrEdgeRequired
-	}
-	assigned, err := uc.repo.AssignWorkflowEdge(ctx, id, edgeID, updatedBy)
+// SetEdge moves a workflow to another Edge, or clears its Edge (edgeID ""), storing the draft the
+// caller already rewrote for it (see the handler's retargetCameraEdge). Refused while any of the
+// workflow's deployments is not removed: the Edge is not changed under a running deployment.
+func (uc *UseCase) SetEdge(ctx context.Context, w *domain.Workflow, edgeID string, draftJSON []byte, updatedBy string) error {
+	live, _, err := uc.repo.CountWorkflowDeployments(ctx, w.ID)
 	if err != nil {
 		return err
 	}
-	if !assigned {
-		return ErrEdgeAlreadySet
+	if live > 0 {
+		return ErrHasLiveDeployments
 	}
-	return nil
+	var edge *string
+	if edgeID != "" {
+		edge = &edgeID
+	}
+	return uc.repo.SetWorkflowEdge(ctx, w.ID, edge, draftJSON, updatedBy, w.UpdatedAt)
 }
 
 func (uc *UseCase) GetWorkflowByKey(ctx context.Context, projectID, workflowKey string) (*domain.Workflow, error) {

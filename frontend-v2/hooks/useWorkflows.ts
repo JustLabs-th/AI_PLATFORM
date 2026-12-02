@@ -8,6 +8,7 @@ import {
   deleteWorkflow,
   duplicateWorkflow,
   listWorkflows,
+  setWorkflowEdge,
   type Workflow,
 } from "@/lib/workflowApi";
 
@@ -56,6 +57,14 @@ export function useWorkflows(projectKey: string) {
     [projectKey, refresh]
   );
 
+  const changeEdge = useCallback(
+    async (workflowKey: string, edgeId: string | null) => {
+      await setWorkflowEdge(projectKey, workflowKey, edgeId);
+      await refresh();
+    },
+    [projectKey, refresh]
+  );
+
   const remove = useCallback(
     async (workflowKey: string) => {
       const outcome = await deleteWorkflow(projectKey, workflowKey);
@@ -65,5 +74,5 @@ export function useWorkflows(projectKey: string) {
     [projectKey, refresh]
   );
 
-  return { workflows, edges, freeEdgeList, loading, error, refresh, create, duplicate, remove };
+  return { workflows, edges, freeEdgeList, loading, error, refresh, create, duplicate, changeEdge, remove };
 }

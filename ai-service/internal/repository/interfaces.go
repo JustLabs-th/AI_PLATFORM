@@ -305,9 +305,10 @@ type WorkflowRepository interface {
 	// SaveDraft is optimistic-locked on expectedUpdatedAt; returns ErrConflict if stale.
 	SaveDraft(ctx context.Context, id string, draftJSON []byte, updatedBy string, expectedUpdatedAt time.Time) (newUpdatedAt time.Time, err error)
 	UpdateWorkflowStatus(ctx context.Context, id, status, updatedBy string) error
-	// AssignWorkflowEdge sets the Edge of a workflow that has none; false when it already has one.
-	// ErrEdgeTaken when another live workflow owns the Edge.
-	AssignWorkflowEdge(ctx context.Context, id, edgeID, updatedBy string) (assigned bool, err error)
+	// SetWorkflowEdge changes the Edge of a workflow, or clears it (edgeID nil), and stores the draft
+	// the caller rewrote for the new Edge in the same statement. Locked on expectedUpdatedAt
+	// (ErrConflict when the draft changed meanwhile); ErrEdgeTaken when another live workflow holds the Edge.
+	SetWorkflowEdge(ctx context.Context, id string, edgeID *string, draftJSON []byte, updatedBy string, expectedUpdatedAt time.Time) error
 	// CountWorkflowDeployments counts the deployments of every version of a workflow:
 	// live = any status except removed, total = all rows (a removed row still
 	// references its version, and its Events, so it still blocks a hard delete).

@@ -20,6 +20,24 @@ export function freeEdges<E extends EdgeLike>(edges: E[], workflows: WorkflowLik
   return edges.filter((edge) => !taken.has(edge.id) && edge.access_status !== "disabled");
 }
 
+/** How many Edge-camera nodes a draft (object or JSON string) has: what changing the Edge would reset. */
+export function edgeCameraNodeCount(draft: unknown): number {
+  let value = draft;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return 0;
+    }
+  }
+  const nodes = (value as { nodes?: unknown } | null)?.nodes;
+  if (!Array.isArray(nodes)) return 0;
+  return nodes.filter((node) => {
+    const data = (node as { data?: { toolType?: unknown; config?: { connection_mode?: unknown } } } | null)?.data;
+    return data?.toolType === "camera" && data.config?.connection_mode !== "direct_rtsp";
+  }).length;
+}
+
 /** Display name of an Edge for a row or a read-only field. */
 export function edgeLabel(edge: { name?: string; edge_key: string } | undefined, fallback = "—"): string {
   return edge ? edge.name || edge.edge_key : fallback;

@@ -2173,6 +2173,23 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
+### 2026-12-02 (Workflow: change or clear a workflow's Edge from the list; Phase 14 + ai-service) — Built, not committed or deployed (ai-service 0.1.42, frontend 0.1.54, platform 0.1.104)
+
+- Request: the Workflows list had no way to change a workflow's Edge or leave it empty, and 5 workflows had none. Decision: an Edge can be
+  changed to another free Edge or cleared, only while nothing of the workflow is deployed. This replaces "locked after creation";
+  workspace invariant 4 in `CLAUDE.md` says so.
+- Backend: `PUT /workflows/{key}/edge` now moves or clears (`edge_id: ""`). It is refused (409) while any deployment of the workflow is not
+  removed, when the Edge already has a workflow, or when the draft changed since it was read. The draft is rewritten in the same
+  statement (`SetWorkflowEdge`, locked on `updated_at`): Edge-camera nodes lose `camera_key` and `zones` and point at the new Edge (or lose
+  `edge_id`); direct RTSP and non-camera nodes are left alone. Clearing frees the Edge at once (the unique index). No migration.
+- Frontend: a pencil on each row opens `EditEdgeDialog` (current Edge, free Edges, "No Edge"), with a warning of how many Camera nodes
+  will lose their camera and zones. Deploy for a workflow without an Edge still asks for a free one, through the same route.
+- Verification: `go build`, `go vet`, handler/usecase/edge tests pass (`retargetCameraEdge`, live-deployment refusal, taken Edge, changed
+  draft); `TestPostgresWorkflowEdgeRules` runs the move, the stale-draft conflict and the clear on a throwaway PostgreSQL 16. Frontend
+  `npm test` 115 pass, eslint clean, `tsc` clean. Not exercised in a browser.
+- Limitations: a workflow with an Edge but a deployment that is stopped (not removed) still blocks the change until the deployment is
+  removed; Live Monitor and Measure still read the Camera node's own `edge_id`.
+
 ### 2026-12-02 (Workflow: one Edge, one workflow; Phase 14 + ai-service) — Deployed 2026-12-02 (ai-service 0.1.41, frontend 0.1.53, platform 0.1.103)
 
 - Decision (user, 2026-12-02): a workflow is made for one Edge and stays on it, and Deploy needs no Edge or camera choice. Workspace
@@ -2195,8 +2212,7 @@ duration; stable error code; redacted error message; core resource metrics.
   (set `WORKFLOW_TEST_DSN`), including last round's delete SQL. Frontend `npm test` 114 pass, eslint clean, `tsc` only the known
   `LayoutProps` error. Not exercised in a browser or against the production database.
 - Deployed from a clean HEAD worktree (`8e7ee68`). Database backed up first (`~/db-backups/ai_db-pre-041-20261202-0302.dump` on 100.4, 19.9 MB, `pg_restore -l` readable), then `./migrate` from the 0.1.41 image through compose: `schema_migrations` now ends at `041_workflow_edge.sql`. The backfill assigned 6 of the 11 workflows (chemical-out to mixing#6, sizemark-ocr to edge, sizemark-ocr-tl5 to edge-8gb-tl5, curing-unit-3 to Curing-Unit 3, batchup-3 to 1261M7X, curing-unit-7 to Curing-Unit 7); the 5 left without an Edge are `test` (twice), `work-test-1`, `work-test-1-multimodel-canary` and `chemical-bag-detection`. ai-service 0.1.41 on 100.5: `/health` 200, `.env` kept as `.env.bak-0.1.40`; anonymous DELETE, PUT `/edge` and POST on `/workflows` answer 401 through the gateway. Frontend `ai-frontend-v2:0.1.53-srt` on 100.6 (built with `NEXT_PUBLIC_AI_API_BASE_URL=https://tianyan.ai/api/ai`, checked in the bundle): healthy, `https://tianyan.ai/` 200, the new picker text is in the served chunk, compose saved as `docker-compose.yml.bak-0.1.52-srt`. Nobody has created, duplicated or deployed a workflow through the new flow yet.
-- Limitations: a legacy workflow cannot deploy until it is given an Edge; the Edge of a workflow cannot be changed (delete or archive
-  it and make a new one); an Edge that is offline still counts as taken when it has a workflow; other Edge-aware code (Live Monitor, Measure) still reads the Camera node's own `edge_id`.
+- Limitations: a legacy workflow cannot deploy until it is given an Edge; the Edge can be changed or cleared only while nothing is deployed (see the entry above); an Edge that is offline still counts as taken when it has a workflow; other Edge-aware code (Live Monitor, Measure) still reads the Camera node's own `edge_id`.
 
 ### 2026-12-01 (Workflow: delete a workflow; Phase 14 + ai-service) — Deployed 2026-12-02 (ai-service 0.1.40, frontend 0.1.52, platform 0.1.102)
 

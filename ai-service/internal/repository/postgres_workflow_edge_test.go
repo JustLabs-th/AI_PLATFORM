@@ -105,19 +105,35 @@ func TestPostgresWorkflowEdgeRules(t *testing.T) {
 		t.Fatalf("HasLiveWorkflow(edgeB) = %v, %v; want false", bound, err)
 	}
 
-	// Assignment is one time only, and cannot take an Edge another live workflow holds.
+	// Changing or clearing the Edge: one statement with the rewritten draft, locked on updated_at,
+	// and it cannot take an Edge another live workflow holds.
 	legacy, err := create("legacy", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := workflows.AssignWorkflowEdge(ctx, legacy.ID, edgeA, user); !errors.Is(err, ErrEdgeTaken) || ok {
-		t.Fatalf("assign a held Edge: want ErrEdgeTaken, got %v %v", ok, err)
+	draft := []byte(`{"schema_version":2,"nodes":[],"edges":[]}`)
+	stale := legacy.UpdatedAt
+	if err = workflows.SetWorkflowEdge(ctx, legacy.ID, &edgeA, draft, user, legacy.UpdatedAt); !errors.Is(err, ErrEdgeTaken) {
+		t.Fatalf("take a held Edge: want ErrEdgeTaken, got %v", err)
 	}
-	if ok, err := workflows.AssignWorkflowEdge(ctx, legacy.ID, edgeB, user); err != nil || !ok {
-		t.Fatalf("assign a free Edge: %v %v", ok, err)
+	if err = workflows.SetWorkflowEdge(ctx, legacy.ID, &edgeB, draft, user, legacy.UpdatedAt); err != nil {
+		t.Fatalf("take a free Edge: %v", err)
 	}
-	if ok, err := workflows.AssignWorkflowEdge(ctx, legacy.ID, edgeA, user); err != nil || ok {
-		t.Fatalf("an Edge that is already set must not change: %v %v", ok, err)
+	moved, _ := workflows.GetWorkflowByID(ctx, legacy.ID)
+	if moved.EdgeID == nil || *moved.EdgeID != edgeB || string(moved.DraftJSON) != string(draft) && !strings.Contains(string(moved.DraftJSON), `"schema_version"`) {
+		t.Fatalf("the Edge and the draft must be stored together: %+v", moved)
+	}
+	if err = workflows.SetWorkflowEdge(ctx, legacy.ID, nil, draft, user, stale); !errors.Is(err, ErrConflict) {
+		t.Fatalf("a draft changed since it was read: want ErrConflict, got %v", err)
+	}
+	if err = workflows.SetWorkflowEdge(ctx, legacy.ID, nil, draft, user, moved.UpdatedAt); err != nil {
+		t.Fatalf("clear the Edge: %v", err)
+	}
+	if cleared, _ := workflows.GetWorkflowByID(ctx, legacy.ID); cleared.EdgeID != nil {
+		t.Fatalf("a cleared Edge must be NULL: %+v", cleared.EdgeID)
+	}
+	if bound, _ := edges.HasLiveWorkflow(ctx, edgeB); bound {
+		t.Fatal("clearing the Edge must free it")
 	}
 
 	// Archiving frees the Edge for a new workflow.

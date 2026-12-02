@@ -100,9 +100,53 @@ func TestResolveDeploymentEdge(t *testing.T) {
 	}
 }
 
-func TestAssignWorkflowEdgeRejectsAnonymous(t *testing.T) {
+func TestRetargetCameraEdge(t *testing.T) {
+	definition := json.RawMessage(`{"nodes":[
+	  {"id":"a","data":{"toolType":"camera","config":{"edge_id":"old","camera_key":"cam1","zones":[1],"fps":5}}},
+	  {"id":"b","data":{"toolType":"camera","config":{"connection_mode":"direct_rtsp","rtsp_url":"rtsp://x/${C}","edge_id":"keep"}}},
+	  {"id":"m","data":{"toolType":"model","config":{"edge_id":"untouched"}}}
+	]}`)
+	read := func(t *testing.T, got json.RawMessage, i int) map[string]any {
+		t.Helper()
+		var g struct {
+			Nodes []struct {
+				Data struct {
+					Config map[string]any `json:"config"`
+				} `json:"data"`
+			} `json:"nodes"`
+		}
+		if err := json.Unmarshal(got, &g); err != nil {
+			t.Fatal(err)
+		}
+		return g.Nodes[i].Data.Config
+	}
+
+	moved := retargetCameraEdge(definition, "new")
+	if cfg := read(t, moved, 0); cfg["edge_id"] != "new" || cfg["camera_key"] != nil || cfg["zones"] != nil || cfg["fps"] != float64(5) {
+		t.Errorf("moving: the node points at the new Edge, loses camera and zones, keeps the rest: %v", cfg)
+	}
+	cleared := retargetCameraEdge(definition, "")
+	if cfg := read(t, cleared, 0); cfg["edge_id"] != nil || cfg["camera_key"] != nil || cfg["zones"] != nil {
+		t.Errorf("clearing: no Edge, camera or zones left: %v", cfg)
+	}
+	for name, got := range map[string]json.RawMessage{"moved": moved, "cleared": cleared} {
+		if cfg := read(t, got, 1); cfg["edge_id"] != "keep" || cfg["rtsp_url"] == nil {
+			t.Errorf("%s: a direct RTSP node is not tied to an Edge: %v", name, cfg)
+		}
+		if cfg := read(t, got, 2); cfg["edge_id"] != "untouched" {
+			t.Errorf("%s: a non-camera node is left alone: %v", name, cfg)
+		}
+	}
+	for _, odd := range []json.RawMessage{json.RawMessage(`{`), json.RawMessage(`{"nodes":[{"data":{"toolType":"model"}}]}`)} {
+		if got := retargetCameraEdge(odd, "new"); string(got) != string(odd) {
+			t.Errorf("odd input must come back unchanged: %s -> %s", odd, got)
+		}
+	}
+}
+
+func TestSetWorkflowEdgeRejectsAnonymous(t *testing.T) {
 	_, api := humatest.New(t)
-	(&WorkflowHandler{}).registerAssignWorkflowEdge(api)
+	(&WorkflowHandler{}).registerSetWorkflowEdge(api)
 
 	resp := api.Put("/v1/projects/p/workflows/w/edge", map[string]any{"edge_id": "e"})
 	if resp.Code != http.StatusUnauthorized {
