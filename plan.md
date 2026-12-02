@@ -2202,7 +2202,7 @@ duration; stable error code; redacted error message; core resource metrics.
 - Cutover backed up the original config and Compose at `/home/jmadmin/gateway/backups/caddy-cutover-20261130T051846Z`; nginx and canary are retained stopped. `deploy/caddy/switch.sh` auto-restores nginx on smoke failure; `rollback.sh --execute` restores it manually. No real authenticated sign-in, production signed download or 2-GB upload was performed. IAM/test-FA/holiday upstream availability remains outside this migration.
 
 
-### 2026-12-02 (Zone editor: one frame for all zones; frontend) — Built, not committed or deployed (frontend 0.1.58, platform 0.1.110, same release as the duplicate-node cleanup above)
+### 2026-12-02 (Zone editor: one frame for all zones; frontend) — Deployed 2026-12-02 (frontend 0.1.58, platform 0.1.110, same release as the duplicate-node cleanup above)
 
 - Request (user, with a screenshot of a camera with two zones): every zone had its own copy of the camera picture, so ten zones would be ten pictures. Now there is one.
 - `ZoneEditor` (used by the Cameras node's zone modal and by a plain Camera node) shows a single `ZonesCanvas`: all zones drawn on the one frame, each with its colour and
@@ -2213,10 +2213,11 @@ duration; stable error code; redacted error message; core resource metrics.
 - `lib/workflowEditor/zones.ts` (centroid for the label, point counts, which zone is active) with 3 tests. The Measure ROI editor still uses the single-polygon canvas.
 - Verification: frontend `npm test` 160 pass, `tsc`, eslint and `npm run build` clean. Not exercised in a browser: how it feels to click, and that the names sit where
   expected on a real frame, still has to be looked at.
+- Deployed from a clean HEAD worktree (`ac15481`), frontend only: `ai-frontend-v2:0.1.58-srt` on 100.6 (built with `NEXT_PUBLIC_AI_API_BASE_URL=https://tianyan.ai/api/ai`, checked in the bundle): healthy, `https://tianyan.ai/` 200, compose saved as `docker-compose.yml.bak-0.1.57-srt`. This release also carries the duplicate-node cleanup. Not exercised in a browser.
 - Limitations: points cannot be dragged yet (undo and redraw); zones that overlap share the click to the zone being drawn, so a different zone is chosen by its name
   on the frame or from the list.
 
-### 2026-12-02 (Cameras node: clean up the doubled draft left by the interrupted conversion; frontend) — Built, not committed or deployed (frontend 0.1.58, platform 0.1.110)
+### 2026-12-02 (Cameras node: clean up the doubled draft left by the interrupted conversion; frontend) — Deployed 2026-12-02 (frontend 0.1.58, platform 0.1.110)
 
 - Report (user): the "Convert to a Cameras node…" banner was gone. Read-only check of production: `curing-unit-3`'s saved draft (saved 14:03) holds **8 Camera nodes and one
   Cameras node with the same 8 cameras**, the state the 0.1.56 Save node left. The convert banner is shown only while there is no Cameras node, so it hid itself.
