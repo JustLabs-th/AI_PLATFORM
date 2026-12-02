@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { grabFrame } from "@/lib/grabFrame";
 import { useCameraLivePreview } from "@/hooks/useCameraLivePreview";
 
 export type CameraFrameMode = "idle" | "grabbing" | "live";
@@ -9,30 +10,10 @@ export type CameraFrameMode = "idle" | "grabbing" | "live";
 // switching tabs does not open a stream again just to redraw the same frame.
 const frameCache = new Map<string, string>();
 const GRAB_TIMEOUT_MS = 20_000;
+// The full-resolution ("still") grab gets a shorter deadline: if the camera's own-size stream does not
+// deliver a frame in time, the grab is retried once on the standard 720p preview.
+const STILL_GRAB_TIMEOUT_MS = 10_000;
 const LIVE_LIMIT_MS = 60_000;
-
-async function grabFrame(stream: MediaStream): Promise<string> {
-  const video = document.createElement("video");
-  video.muted = true;
-  video.playsInline = true;
-  video.srcObject = stream;
-  await video.play();
-  // Wait for decoded frames rather than the first (possibly blank) paint.
-  for (let i = 0; i < 2; i++) {
-    await new Promise<void>((resolve) => {
-      if ("requestVideoFrameCallback" in video) video.requestVideoFrameCallback(() => resolve());
-      else window.setTimeout(resolve, 300);
-    });
-  }
-  if (!video.videoWidth || !video.videoHeight) throw new Error("The camera returned an empty frame.");
-  const canvas = document.createElement("canvas");
-  canvas.width = video.videoWidth;
-  canvas.height = video.videoHeight;
-  canvas.getContext("2d")?.drawImage(video, 0, 0);
-  video.pause();
-  video.srcObject = null;
-  return canvas.toDataURL("image/jpeg", 0.92);
-}
 
 /**
  * A still frame of an Edge camera for drawing zones. The WebRTC preview is
@@ -47,6 +28,8 @@ export function useCameraFrame(projectKey: string, cameraId: string) {
   const [error, setError] = useState("");
   const modeRef = useRef<CameraFrameMode>("idle");
   const cameraRef = useRef(cameraId);
+  // Which preview the current grab uses; "still" falls back to "raw" once.
+  const grabKindRef = useRef<"still" | "raw">("still");
 
   const setModeBoth = useCallback((next: CameraFrameMode) => {
     modeRef.current = next;
@@ -58,8 +41,21 @@ export function useCameraFrame(projectKey: string, cameraId: string) {
     setError("");
     setModeBoth("grabbing");
     // A still keeps the camera's own resolution; the regular preview is capped at 720p.
+    grabKindRef.current = "still";
     void startLive(cameraRef.current, { mode: "still" });
   }, [setModeBoth, startLive]);
+
+  // The full-resolution grab failed or timed out: try once more on the standard preview.
+  const [grabAttempt, setGrabAttempt] = useState(0);
+  const retryGrabAsRaw = useCallback(async () => {
+    if (grabKindRef.current === "raw") return;
+    const camera = cameraRef.current;
+    grabKindRef.current = "raw";
+    setGrabAttempt((n) => n + 1); // re-arms the deadline below with the raw preview's own
+    await stopLive("stopped");
+    if (cameraRef.current !== camera || modeRef.current !== "grabbing") return;
+    void startLive(camera, { mode: "raw" });
+  }, [startLive, stopLive]);
 
   const startLiveView = useCallback(() => {
     if (!cameraRef.current || modeRef.current !== "idle") return;
@@ -105,7 +101,8 @@ export function useCameraFrame(projectKey: string, cameraId: string) {
     if (mode !== "grabbing" || !mediaStream) return;
     const camera = cameraRef.current;
     let cancelled = false;
-    void grabFrame(mediaStream)
+    const controller = new AbortController();
+    void grabFrame(mediaStream, controller.signal)
       .then((url) => {
         if (cancelled || cameraRef.current !== camera) return;
         frameCache.set(camera, url);
@@ -121,24 +118,31 @@ export function useCameraFrame(projectKey: string, cameraId: string) {
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [mode, mediaStream, setModeBoth, stopLive]);
 
   // A failed preview ends the grab or live view with its reason.
   useEffect(() => {
     if (previewState !== "error" || modeRef.current === "idle") return;
+    if (modeRef.current === "grabbing" && grabKindRef.current === "still") {
+      void retryGrabAsRaw();
+      return;
+    }
     Promise.resolve().then(() => {
       setError(previewError || "Live preview unavailable.");
       setModeBoth("idle");
     });
-  }, [previewState, previewError, setModeBoth]);
+  }, [previewState, previewError, setModeBoth, retryGrabAsRaw]);
 
   // Never leave a grab or a live view running unattended.
   useEffect(() => {
     if (mode === "idle") return;
     const timer = window.setTimeout(
       () => {
-        if (modeRef.current === "grabbing") {
+        if (modeRef.current === "grabbing" && grabKindRef.current === "still") {
+          void retryGrabAsRaw();
+        } else if (modeRef.current === "grabbing") {
           setError("Timed out waiting for a frame from the camera.");
           setModeBoth("idle");
           void stopLive("stopped");
@@ -146,10 +150,10 @@ export function useCameraFrame(projectKey: string, cameraId: string) {
           void stopLiveView();
         }
       },
-      mode === "grabbing" ? GRAB_TIMEOUT_MS : LIVE_LIMIT_MS
+      mode === "grabbing" ? (grabKindRef.current === "still" ? STILL_GRAB_TIMEOUT_MS : GRAB_TIMEOUT_MS) : LIVE_LIMIT_MS
     );
     return () => window.clearTimeout(timer);
-  }, [mode, setModeBoth, stopLive, stopLiveView]);
+  }, [mode, grabAttempt, setModeBoth, stopLive, stopLiveView, retryGrabAsRaw]);
 
   return {
     frameUrl,

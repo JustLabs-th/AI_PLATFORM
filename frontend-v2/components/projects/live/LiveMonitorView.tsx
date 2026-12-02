@@ -5,6 +5,7 @@ import { Play, Square } from "lucide-react";
 import { useCameraLivePreview } from "@/hooks/useCameraLivePreview";
 import type { EdgeCameraStatus } from "@/lib/projectEdgesApi";
 import type { WorkflowDeployment } from "@/lib/deploymentsApi";
+import { overlayIsEmpty, shouldHoldOverlay } from "@/lib/liveOverlay";
 import { parsePoseOverlayPeople } from "@/lib/poseSkeleton";
 import { DetectionOverlay } from "./DetectionOverlay";
 
@@ -25,7 +26,8 @@ export function LiveMonitorView({ projectKey, deployment, cameras }: LiveMonitor
   const videoRef = useRef<HTMLVideoElement>(null);
   const [pickedCameraId, setCameraId] = useState("");
   // The camera list arrives after the first render, so the choice is derived: the picked camera if
-  // it is still reported, otherwise the first one.
+  // it is still reported, otherwise the first one. (A stored initial value stayed "" and left Start
+  // disabled until the operator switched cameras by hand.)
   const cameraId = cameras.some((c) => c.id === pickedCameraId) ? pickedCameraId : (cameras[0]?.id ?? "");
   const [mode, setMode] = useState<Mode>("ai");
   const [videoSize, setVideoSize] = useState({ width: 1280, height: 720 });
@@ -38,6 +40,40 @@ export function LiveMonitorView({ projectKey, deployment, cameras }: LiveMonitor
     if (videoRef.current) videoRef.current.srcObject = mediaStream;
   }, [mediaStream]);
 
+  // The overlay is clocked by presented video frames: it changes only when a new frame is
+  // shown, so when the video stalls (lost packets) the skeleton and boxes stall with it
+  // instead of moving over a frozen picture. Browsers without requestVideoFrameCallback
+  // show the latest overlay directly.
+  const latestOverlayRef = useRef(overlay);
+  useEffect(() => {
+    latestOverlayRef.current = overlay;
+  }, [overlay]);
+  const [frameOverlay, setFrameOverlay] = useState<typeof overlay>(null);
+  const [frameClocked, setFrameClocked] = useState(false);
+  const lastNonEmptyAtRef = useRef(0);
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !mediaStream || !("requestVideoFrameCallback" in video)) return;
+    let cancelled = false;
+    let handle = 0;
+    const onFrame = () => {
+      if (cancelled) return;
+      setFrameClocked(true);
+      const next = latestOverlayRef.current;
+      const now = performance.now();
+      if (!overlayIsEmpty(next)) lastNonEmptyAtRef.current = now;
+      // Frames skipped by "every N frames" arrive empty: keep the last result on screen briefly.
+      if (!shouldHoldOverlay(next, now - lastNonEmptyAtRef.current)) setFrameOverlay(next);
+      handle = video.requestVideoFrameCallback(onFrame);
+    };
+    handle = video.requestVideoFrameCallback(onFrame);
+    return () => {
+      cancelled = true;
+      video.cancelVideoFrameCallback(handle);
+    };
+  }, [mediaStream]);
+  const shownOverlay = frameClocked && mediaStream ? frameOverlay : overlay;
+
   useEffect(
     () => () => {
       void stopLive("idle");
@@ -47,9 +83,9 @@ export function LiveMonitorView({ projectKey, deployment, cameras }: LiveMonitor
 
   const busy =
     previewState === "connecting" || previewState === "live" || previewState === "reconnecting";
-  const objects = mode === "ai" ? overlay?.objects ?? [] : [];
-  const zones = mode === "ai" ? overlay?.zones ?? [] : [];
-  const people = mode === "ai" ? parsePoseOverlayPeople(overlay?.people) : [];
+  const objects = mode === "ai" ? shownOverlay?.objects ?? [] : [];
+  const zones = mode === "ai" ? shownOverlay?.zones ?? [] : [];
+  const people = mode === "ai" ? parsePoseOverlayPeople(shownOverlay?.people) : [];
 
   return (
     <div className="flex flex-col gap-3">

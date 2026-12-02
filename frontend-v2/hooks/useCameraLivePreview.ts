@@ -33,6 +33,7 @@ import {
   type LivePreviewOptions,
   type LiveSessionStatus,
 } from "@/lib/cameraCaptureApi";
+import { parseOverlayMessage } from "@/lib/liveOverlay";
 
 const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
@@ -110,9 +111,22 @@ export function useCameraLivePreview(projectKey: string) {
       const pendingICE: (RTCIceCandidateInit | null)[] = [];
       let remoteDescriptionReady = false;
       let after = 0;
+      // AI preview: the Edge sends overlay metadata on an "overlay" data channel of this same
+      // connection. Once that delivers, overlays relayed through the backend are ignored.
+      let overlayOnChannel = false;
+      peer.ondatachannel = (event) => {
+        if (event.channel.label !== "overlay") return;
+        event.channel.onmessage = (message) => {
+          const metadata = parseOverlayMessage(message.data);
+          if (!metadata || peerRef.current !== peer) return;
+          overlayOnChannel = true;
+          setOverlay(metadata);
+        };
+      };
 
       peer.ontrack = (event) => {
-        const stream = event.streams[0] ?? new MediaStream([event.track]);
+        if (controller.signal.aborted || peerRef.current !== peer || event.track.kind !== "video") return;
+        const stream = new MediaStream([event.track]);
         setMediaStream(stream);
         setPreviewState("live");
       };
@@ -229,7 +243,7 @@ export function useCameraLivePreview(projectKey: string) {
             await peer.addIceCandidate(candidate).catch((cause: unknown) => {
               console.warn("[live-preview] ignored remote ICE candidate", candidate, cause);
             });
-          } else if (signal.kind === "overlay" && signal.metadata) {
+          } else if (signal.kind === "overlay" && signal.metadata && !overlayOnChannel) {
             setOverlay(signal.metadata);
           }
         }

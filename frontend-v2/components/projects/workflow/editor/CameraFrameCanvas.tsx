@@ -53,7 +53,7 @@ export function CameraFrameControls({ frame, hasLiveCamera, directRtsp, subject 
           ? `Streaming — stops by itself after ${frame.liveLimitSeconds}s and keeps the last frame.`
           : frame.mode === "grabbing"
             ? "Grabbing one frame…"
-            : "Drawing on a still frame; the camera stream is closed."}
+            : frame.frameUrl && "Drawing on a still frame; the camera stream is closed."}
       </span>
       {frame.error && (
         <span role="alert" className="text-error">
