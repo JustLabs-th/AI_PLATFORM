@@ -16,3 +16,4 @@ renumber it. Amend or supersede a record explicitly when the architecture change
 - [ADR 008: Workflow secret bindings](008-workflow-secret-bindings.md)
 - [ADR 009: Image Measure node](009-image-measure-node.md)
 - [ADR 011: OIDC single sign-on through Keycloak](011-oidc-sso-keycloak.md)
+- [ADR 012: One Cameras node, expanded to Camera nodes at publish](012-cameras-node.md)

@@ -2173,6 +2173,28 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
+### 2026-12-02 (Cameras node, batch 1 of 3: backend contract and expansion; Phase 14 + ai-service) — Built, not committed or deployed (ai-service 0.1.43, platform 0.1.105)
+
+- Decision (user, 2026-12-02; ADR 012): authors get one Cameras node (shared settings + the Edge's cameras, each on or off with its own
+  zones, zones drawn in a modal opened from the camera's row). The runtime contract does not change: `expandCameraGroups`
+  (`handler/http/workflow_cameras.go`) replaces the node by one `camera` node per enabled camera, each bound to `main`, when a definition
+  is validated or published. Published versions, the Edge manifest compiler and the Python tools see what they see today: no edge-agent
+  release and no migration.
+- Delivered (not visible to users yet): `expandCameraGroups`, `assignCameraNodeKeys` (a newly enabled camera gets the smallest free
+  `camera-N`, stored at save, never renumbered or reused), `validateWithCameraGroups`; wired into save draft (keys), validate and publish
+  (the expanded definition is what is stored). Changing a workflow's Edge now also empties a Cameras node's camera list.
+  Errors are reported on the Cameras node: `no_enabled_camera`, `required`, `duplicate_camera_key`, `duplicate_tool_key`,
+  `invalid_node_key`, `duplicate_cameras_node`. The `cameras` tool is deliberately NOT in the tool registry yet, so no editor offers it
+  before batch 2.
+- Verification: `go build`, `go vet`, handler tests pass. `TestExpandCameraGroupsMatchesTheCameraNodesTheRuntimeAlreadyKnows` builds the
+  shape Curing-Unit 3 and 7 have today (per-camera node, `fps`, `reconnect`, `zones`, `edge_id`, `camera_key`, binding to main) as a
+  Cameras node and asserts the expansion equals it node for node, edge for edge, and passes the existing graph validation; three rules
+  were broken on purpose and the tests failed. Not run against the real definitions of those workflows (that is batch 3).
+- Limitations: a plain Camera node and a Cameras node can coexist in one definition (keys and camera_keys are checked against each other);
+  the editor's Deploy dialog compares the published definition with the draft, which now always differs for a grouped draft, so it
+  republishes on every deploy (the version hash deduplicates the identical definition, so no new version appears);
+  engine files are named by the camera count (`.batchN`), so switching cameras on or off rebuilds the TensorRT engine on the Edge.
+
 ### 2026-12-02 (Workflow: change or clear a workflow's Edge from the list; Phase 14 + ai-service) — Deployed 2026-12-02 (ai-service 0.1.42, frontend 0.1.54, platform 0.1.104)
 
 - Request: the Workflows list had no way to change a workflow's Edge or leave it empty, and 5 workflows had none. Decision: an Edge can be

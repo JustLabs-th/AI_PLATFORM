@@ -182,6 +182,12 @@ func retargetCameraEdge(definition json.RawMessage, edgeID string) json.RawMessa
 			toolType, _ = node["type"].(string)
 		}
 		config, _ := data["config"].(map[string]any)
+		if toolType == camerasToolType && config != nil {
+			// The cameras listed belong to the old Edge; the editor lists the new Edge's cameras itself.
+			config["cameras"] = []any{}
+			changed = true
+			continue
+		}
 		if toolType != "camera" || config == nil {
 			continue
 		}

@@ -1815,6 +1815,7 @@ func (h *WorkflowHandler) saveDraft(ctx context.Context, input *SaveDraftInput) 
 	if w.EdgeID != nil {
 		input.Body.DraftJSON = lockCameraEdge(input.Body.DraftJSON, *w.EdgeID)
 	}
+	input.Body.DraftJSON = assignCameraNodeKeys(input.Body.DraftJSON)
 	if securityErrors := validateDraftSecrets([]byte(input.Body.DraftJSON)); len(securityErrors) > 0 {
 		detail, _ := json.Marshal(securityErrors)
 		return nil, huma.Error422UnprocessableEntity("workflow draft contains plaintext credentials: " + string(detail))
@@ -1845,7 +1846,7 @@ func (h *WorkflowHandler) validateWorkflow(ctx context.Context, input *ValidateI
 	if w.EdgeID != nil {
 		input.Body.DefinitionJSON = lockCameraEdge(input.Body.DefinitionJSON, *w.EdgeID)
 	}
-	result := validateWorkflowGraph([]byte(input.Body.DefinitionJSON))
+	_, result := validateWithCameraGroups(input.Body.DefinitionJSON, workflowEdgeID(w))
 	out := &ValidateOutput{}
 	out.Body.Data = result
 	return out, nil
@@ -1872,11 +1873,13 @@ func (h *WorkflowHandler) publishVersion(ctx context.Context, input *PublishVers
 	if w.EdgeID != nil {
 		input.Body.DefinitionJSON = lockCameraEdge(input.Body.DefinitionJSON, *w.EdgeID)
 	}
-	graphResult := validateWorkflowGraph([]byte(input.Body.DefinitionJSON))
+	// A Cameras node is stored as the Camera nodes the runtime knows (see workflow_cameras.go).
+	expandedDefinition, graphResult := validateWithCameraGroups(input.Body.DefinitionJSON, workflowEdgeID(w))
 	if !graphResult.Valid {
 		errDetail, _ := json.Marshal(graphResult.Errors)
 		return nil, huma.Error422UnprocessableEntity("workflow definition is invalid: " + string(errDetail))
 	}
+	input.Body.DefinitionJSON = expandedDefinition
 
 	// 2. Resolve and lock runtime packages.
 	runtimeResult := ResolveRuntime([]byte(input.Body.DefinitionJSON), h.allowlistSnapshot())
