@@ -14,6 +14,7 @@ import {
 } from "@/lib/workflowApi";
 import { listModelVersions } from "@/lib/modelsApi";
 import { findUnknownClassNames } from "@/lib/workflowEditor/classCheck";
+import { camerasProblems } from "@/lib/workflowEditor/cameras";
 import { secretReferences } from "@/lib/workflowEditor/secretBindings";
 import { edgeLabel, freeEdges } from "@/lib/workflowEdges";
 import type { EdgeWithCameras } from "@/lib/projectEdgesApi";
@@ -102,6 +103,10 @@ export function DeployDialog({
     return config.connection_mode !== "direct_rtsp" && !config.camera_key;
   });
   const edge = edges.find((e) => e.id === workflowEdgeId);
+  // The Cameras node (ADR 012): at least one camera on, and every camera on still reported by the Edge.
+  const cameraProblems = nodes
+    .filter((n) => n.data.toolType === "cameras")
+    .flatMap((n) => camerasProblems(n.data.config as Record<string, unknown> | undefined, edge?.cameras ?? []));
   // ${KEY} references in the version being deployed; each needs a value.
   const secretKeys = secretReferences(versions.find((v) => v.id === versionId)?.definition_json);
   const missingSecrets = secretKeys.filter((key) => !secretValues[key]);
@@ -199,13 +204,15 @@ export function DeployDialog({
   };
 
   const deploy = async () => {
-    if (!versionId || camerasWithoutChoice.length > 0 || missingSecrets.length > 0) {
+    if (!versionId || camerasWithoutChoice.length > 0 || cameraProblems.length > 0 || missingSecrets.length > 0) {
       setError(
         !versionId
           ? "No version ready — reopen this dialog to try preparing it again."
           : camerasWithoutChoice.length > 0
             ? "Choose a camera for every Camera node in Node Setup."
-            : `Enter a value for every secret binding: ${missingSecrets.join(", ")}.`
+            : cameraProblems.length > 0
+              ? cameraProblems[0]
+              : `Enter a value for every secret binding: ${missingSecrets.join(", ")}.`
       );
       return;
     }
@@ -339,6 +346,13 @@ export function DeployDialog({
                     </div>
                   )}
 
+                  {cameraProblems.length > 0 && (
+                    <div role="alert" className="alert alert-warning py-2 text-sm">
+                      <TriangleAlert size={16} className="shrink-0" />
+                      <span>{cameraProblems.join(" ")}</span>
+                    </div>
+                  )}
+
                   {unknownClassNames.length > 0 && (
                     <div role="alert" className="alert alert-warning py-2 text-sm">
                       <TriangleAlert size={16} className="shrink-0" />
@@ -417,6 +431,7 @@ export function DeployDialog({
                     busy ||
                     !versionId ||
                     camerasWithoutChoice.length > 0 ||
+                    cameraProblems.length > 0 ||
                     missingSecrets.length > 0
                   }
                   className="btn btn-primary btn-sm"

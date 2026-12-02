@@ -248,7 +248,7 @@ export const parseWorkflowDefinition = (value: unknown): WorkflowDefinition => {
 
     const runtime = parsed.runtime;
     const isVision =
-      normalizedNodes.some((n) => n.data?.toolType === "camera") &&
+      normalizedNodes.some((n) => n.data?.toolType === "camera" || n.data?.toolType === "cameras") &&
       normalizedNodes.some((n) => n.data?.toolType === "model");
 
     return {

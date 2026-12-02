@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Plus, Save, Trash2 } from "lucide-react";
 import { GenericConfig } from "./GenericConfig";
 import { CameraConfig } from "./CameraConfig";
+import { CamerasConfig } from "./CamerasConfig";
 import { EventConfig } from "./EventConfig";
 import { HttpConfig } from "./HttpConfig";
 import { MeasureConfig } from "./MeasureConfig";
@@ -64,6 +65,14 @@ export function NodeSetupTab({
 }: NodeSetupTabProps) {
   const toolNodes = nodes.filter((n) => n.data.kind === "tool");
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  // One Edge, one workflow: a workflow with an Edge lists its cameras in one Cameras node (ADR 012), so
+  // the single Camera node is offered only while there is no Edge; there is never more than one Cameras node.
+  const hasCamerasNode = toolNodes.some((n) => n.data.toolType === "cameras");
+  const addable = tools.filter((tool) => {
+    if (tool.type === "camera") return !workflowEdgeId;
+    if (tool.type === "cameras") return Boolean(workflowEdgeId);
+    return true;
+  });
 
   // Open the first node once nodes have loaded (they arrive after mount).
   const autoExpanded = useRef(false);
@@ -82,11 +91,13 @@ export function NodeSetupTab({
           doesn&apos;t need it.
         </p>
         <div className="flex flex-wrap gap-1.5">
-          {tools.map((tool) => (
+          {addable.map((tool) => (
             <button
               key={tool.type}
               type="button"
               onClick={() => onAddNode(tool)}
+              disabled={tool.type === "cameras" && hasCamerasNode}
+              title={tool.type === "cameras" && hasCamerasNode ? "This workflow already has a Cameras node" : undefined}
               className="btn btn-outline btn-xs gap-1.5"
             >
               <Plus size={12} />
@@ -146,7 +157,19 @@ export function NodeSetupTab({
                 </div>
                 {open && (
                   <div className="border-t border-base-300 p-3">
-                    {node.data.toolType === "camera" ? (
+                    {node.data.toolType === "cameras" ? (
+                      <CamerasConfig
+                        projectKey={projectKey}
+                        config={config}
+                        edges={edges}
+                        workflowEdgeId={workflowEdgeId}
+                        reservedKeys={toolNodes
+                          .filter((n) => n.id !== node.id)
+                          .map((n) => String(n.data.nodeKey ?? ""))
+                          .filter(Boolean)}
+                        onChange={(next) => onUpdateConfig(node.id, next)}
+                      />
+                    ) : node.data.toolType === "camera" ? (
                       <CameraConfig
                         projectKey={projectKey}
                         nodeKey={String(node.data.nodeKey ?? node.id)}

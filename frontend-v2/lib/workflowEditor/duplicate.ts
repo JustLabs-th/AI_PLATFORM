@@ -13,6 +13,12 @@ const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null 
 
 function retargetCameraNode(node: Json, edgeId: string): Json {
   const data = isObject(node.data) ? node.data : null;
+  if (data?.toolType === "cameras") {
+    // The cameras listed are the old Edge's; the editor lists the new Edge's cameras itself. The shared
+    // settings stay.
+    const config: Json = isObject(data.config) ? { ...data.config, cameras: [] } : { cameras: [] };
+    return { ...node, data: { ...data, config } };
+  }
   if (!data || data.toolType !== "camera") return node;
   const config: Json = isObject(data.config) ? { ...data.config } : {};
   for (const key of CAMERA_BOUND_KEYS) delete config[key];

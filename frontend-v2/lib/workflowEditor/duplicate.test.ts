@@ -61,6 +61,24 @@ test("the source draft is not mutated", () => {
   assert.deepEqual(src, draft());
 });
 
+test("a Cameras node keeps its settings and loses the old Edge's cameras", () => {
+  const src = {
+    nodes: [
+      {
+        id: "g",
+        type: "tool",
+        data: {
+          toolType: "cameras",
+          config: { settings: { fps: 12 }, cameras: [{ camera_key: "a", enabled: true, node_key: "camera-1", zones: [{ id: "z" }] }] },
+        },
+      },
+    ],
+  };
+  const out = duplicateDraft(src, "new-edge") as typeof src;
+  assert.deepEqual(out.nodes[0].data.config, { settings: { fps: 12 }, cameras: [] });
+  assert.equal(src.nodes[0].data.config.cameras.length, 1, "the source is not mutated");
+});
+
 test("a JSON string draft stays a string", () => {
   const out = duplicateDraft(JSON.stringify(draft()), "new-edge");
   assert.equal(typeof out, "string");

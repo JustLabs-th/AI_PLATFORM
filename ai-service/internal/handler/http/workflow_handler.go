@@ -50,6 +50,19 @@ var toolRegistry = map[string]domain.ToolManifest{
 		// Metadata logic receives their output and needs no Python vision stack.
 		Runtime: domain.ToolRuntime{},
 	},
+	// One node for all of an Edge's cameras (ADR 012). It exists in the draft only: validate and publish
+	// expand it to one "camera" node per enabled camera (workflow_cameras.go). The logic therefore calls
+	// tools.camera.* with each camera's own node_key ("camera-1"), shown in the node's camera table.
+	"cameras": {
+		Type: "cameras", Name: "Cameras", Category: "Input", Version: 1, Icon: "camera",
+		ConfigSchema: json.RawMessage(`{"type":"object","properties":{"settings":{"type":"object","default":{"fps":10,"reconnect":true,"transport":"tcp","reconnect_delay_sec":3},"properties":{"fps":{"type":"integer","minimum":1,"maximum":60,"default":10},"reconnect":{"type":"boolean","default":true},"transport":{"type":"string","enum":["tcp","udp"],"default":"tcp"},"reconnect_delay_sec":{"type":"integer","minimum":0,"maximum":300,"default":3}}},"cameras":{"type":"array","default":[]}}}`),
+		Functions: []domain.ToolFunction{
+			{Name: "get_zones", Label: "Get Camera Zones", Signature: "get_zones(node_key: str) -> list[dict]", Snippet: `zones = tools.camera.get_zones("camera-1")`},
+			{Name: "in_zone", Label: "Check Point in Camera Zone", Signature: "in_zone(node_key: str, zone_name: str, x: float, y: float) -> bool", Snippet: `inside = tools.camera.in_zone("camera-1", "Zone 1", x, y)`},
+			{Name: "filter_by_zone", Label: "Filter Detections by Zone", Signature: "filter_by_zone(node_key: str, zone_name: str, detections: list) -> list", Snippet: `zone_matches = tools.camera.filter_by_zone("camera-1", "Zone 1", detections)`},
+		},
+		Runtime: domain.ToolRuntime{},
+	},
 	"http": {
 		Type: "http", Name: "HTTP", Category: "Network", Version: 1, Icon: "globe",
 		ConfigSchema: json.RawMessage(`{"type":"object","required":["base_url"],"properties":{"base_url":{"type":"string"},"timeout_seconds":{"type":"integer","default":30},"headers":{"type":"object"},"health_check_path":{"type":"string"},"health_check_interval_sec":{"type":"integer","minimum":5,"maximum":300,"default":30},"auth_type":{"type":"string","enum":["header","oauth2_client_credentials"],"description":"absent means header"},"auth_header":{"type":"string"},"oauth_token_url":{"type":"string"},"oauth_client_id":{"type":"string"},"oauth_client_secret":{"type":"string","description":"${KEY} secret binding only"},"oauth_audience":{"type":"string"}}}`),

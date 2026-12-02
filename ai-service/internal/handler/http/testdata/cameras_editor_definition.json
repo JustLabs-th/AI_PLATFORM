@@ -1,0 +1,185 @@
+{
+ "schema_version": 2,
+ "main_node_id": "main",
+ "nodes": [
+  {
+   "id": "main",
+   "type": "python_main",
+   "position": {
+    "x": 440,
+    "y": 220
+   },
+   "deletable": false,
+   "data": {
+    "kind": "main",
+    "label": "Python Main",
+    "blocks": [
+     {
+      "id": "b1",
+      "order": 1,
+      "enabled": true,
+      "code": "def main(event):\n    pass\n"
+     }
+    ]
+   }
+  },
+  {
+   "id": "grp-1",
+   "type": "tool",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "tool",
+    "label": "cameras",
+    "toolType": "cameras",
+    "nodeKey": "cameras-1",
+    "config": {
+     "settings": {
+      "fps": 10,
+      "reconnect": true,
+      "transport": "tcp",
+      "reconnect_delay_sec": 3
+     },
+     "cameras": [
+      {
+       "camera_key": "a",
+       "enabled": true,
+       "node_key": "camera-1",
+       "zones": [
+        {
+         "id": "z1",
+         "name": "MC01",
+         "polygon": [
+          [
+           0.1,
+           0.1
+          ],
+          [
+           0.4,
+           0.1
+          ],
+          [
+           0.4,
+           0.5
+          ]
+         ],
+         "trigger_mode": "occupancy",
+         "min_dwell_sec": 1
+        }
+       ]
+      },
+      {
+       "camera_key": "c",
+       "enabled": true,
+       "node_key": "camera-2",
+       "zones": [
+        {
+         "id": "z2",
+         "name": "MC02",
+         "polygon": [
+          [
+           0.1,
+           0.1
+          ],
+          [
+           0.4,
+           0.1
+          ],
+          [
+           0.4,
+           0.5
+          ]
+         ],
+         "trigger_mode": "entry",
+         "min_dwell_sec": 1
+        }
+       ]
+      }
+     ]
+    },
+    "configComplete": true,
+    "tool_key": "cameras-1"
+   }
+  },
+  {
+   "id": "mdl-1",
+   "type": "tool",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "tool",
+    "label": "model",
+    "toolType": "model",
+    "nodeKey": "model-1",
+    "config": {
+     "model_key": "m",
+     "task": "detect",
+     "stage": "primary",
+     "confidence": 0.5
+    },
+    "configComplete": true,
+    "tool_key": "model-1"
+   }
+  },
+  {
+   "id": "evt-1",
+   "type": "tool",
+   "position": {
+    "x": 0,
+    "y": 0
+   },
+   "data": {
+    "kind": "tool",
+    "label": "event",
+    "toolType": "event",
+    "nodeKey": "event-1",
+    "config": {
+     "event_type": "x.y",
+     "schema_version": 1,
+     "persistence_mode": "full_payload",
+     "retention_days": 30,
+     "output_schema": {
+      "type": "object"
+     }
+    },
+    "configComplete": true,
+    "tool_key": "event-1"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "edge-grp-1-main",
+   "source": "grp-1",
+   "target": "main",
+   "type": "tool_binding",
+   "animated": false
+  },
+  {
+   "id": "edge-mdl-1-main",
+   "source": "mdl-1",
+   "target": "main",
+   "type": "tool_binding",
+   "animated": false
+  },
+  {
+   "id": "edge-evt-1-main",
+   "source": "evt-1",
+   "target": "main",
+   "type": "tool_binding",
+   "animated": false
+  }
+ ],
+ "runtime": {
+  "backend": "deepstream",
+  "python_version": "3.12",
+  "packages": []
+ },
+ "quick_setup": {
+  "extra_logic": ""
+ }
+}

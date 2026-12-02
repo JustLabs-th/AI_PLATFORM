@@ -30,6 +30,8 @@ import {
 } from "@/lib/workflowEditor/editHistory";
 
 const SEED_TYPES = ["camera", "model", "event"] as const;
+/** A workflow that has an Edge gets one Cameras node (ADR 012) instead of a Camera node. */
+const SEED_TYPES_WITH_EDGE = ["cameras", "model", "event"] as const;
 
 /** What undo/redo restores: everything the author edits in this editor. */
 interface EditSnapshot {
@@ -81,7 +83,10 @@ function errorsByNode(errors: unknown[] | undefined): Record<string, string[]> {
     const issue = item as { node_id?: string | null; field?: string; message?: string };
     if (!issue.node_id) continue;
     const text = [issue.field?.replace(/^data\.config\./, ""), issue.message].filter(Boolean).join(": ");
-    (byNode[issue.node_id] ??= []).push(text);
+    // The backend names the Camera nodes it expands from a Cameras node "<cameras node id>:<node key>":
+    // show the problem on the Cameras node and say which camera it is about.
+    const [nodeId, cameraNodeKey] = issue.node_id.split(":");
+    (byNode[nodeId] ??= []).push(cameraNodeKey ? `${cameraNodeKey}: ${text}` : text);
   }
   return byNode;
 }
@@ -214,13 +219,15 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
         const byType = new Map(toolList.map((t) => [t.type, t]));
         const def = parseWorkflowDefinition(wf.draft_json);
 
-        // Seed the Camera -> Model -> Event trio if this workflow has none.
+        // Seed the Camera(s) -> Model -> Event trio if this workflow has none.
         let seeded = def.nodes;
         const usedKeys = new Set(
           seeded.map((n) => String(n.data?.nodeKey || "")).filter(Boolean)
         );
-        for (const type of SEED_TYPES) {
+        for (const type of wf.edge_id ? SEED_TYPES_WITH_EDGE : SEED_TYPES) {
           if (seeded.some((n) => n.data.toolType === type)) continue;
+          // A workflow that still has plain Camera nodes is not given a second kind of camera node.
+          if (type === "cameras" && seeded.some((n) => n.data.toolType === "camera")) continue;
           const tool = byType.get(type);
           if (!tool) continue;
           let seq = 1;

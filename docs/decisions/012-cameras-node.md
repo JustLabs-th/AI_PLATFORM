@@ -1,6 +1,6 @@
 # ADR 012: One Cameras node, expanded to Camera nodes at publish
 
-Status: Accepted for implementation, 2026-12-02. Batch 1 (backend) built; see `plan.md`.
+Status: Accepted for implementation, 2026-12-02. Batch 1 (backend) deployed; batch 2 (editor) built; see `plan.md`.
 
 A workflow belongs to one Edge (workspace invariant 4), and the Edge has a known set of cameras.
 Authoring one Camera node per camera (Curing-Unit 3 and 7 each have eight, with their own settings

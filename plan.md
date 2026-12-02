@@ -2202,6 +2202,25 @@ duration; stable error code; redacted error message; core resource metrics.
 - Cutover backed up the original config and Compose at `/home/jmadmin/gateway/backups/caddy-cutover-20261130T051846Z`; nginx and canary are retained stopped. `deploy/caddy/switch.sh` auto-restores nginx on smoke failure; `rollback.sh --execute` restores it manually. No real authenticated sign-in, production signed download or 2-GB upload was performed. IAM/test-FA/holiday upstream availability remains outside this migration.
 
 
+### 2026-12-02 (Cameras node, batch 2 of 3: the editor; Phase 14 + ai-service) — Built, not committed or deployed (ai-service 0.1.44, frontend 0.1.55, platform 0.1.106)
+
+- Delivered: the `cameras` tool is registered (ai-service tool registry), so a workflow that has an Edge offers **Cameras** in Node Setup instead of
+  **Camera** (a workflow without an Edge keeps Camera; one Cameras node per workflow). A new draft of a workflow with an Edge is seeded
+  with Cameras, Model and Event. `CamerasConfig`: shared settings (transport, FPS, reconnect seconds), and a table of the Edge's cameras (on/off, name in
+  logic `camera-N`, zone count, status, Zones button); a camera new on the Edge appears switched off; one the Edge no longer reports is flagged and can be
+  removed. `CameraZonesModal`: opened from a row and fixed to that camera (no camera chooser), the existing `ZoneEditor` over one still frame
+  (captured on open), edits kept until Save. `lib/workflowEditor/cameras.ts` holds the rules (merge with the Edge's list, node keys with the same
+  smallest-free rule as the backend, problems before deploy), tested. Deploy is blocked with a reason when no camera is on or an enabled one is
+  gone from the Edge. Duplicate and Change Edge empty a Cameras node's list (the cameras were the old Edge's) and keep its settings. Errors the backend
+  reports on an expanded camera show on the Cameras node with the camera named (`camera-2: zones: DeepStream camera requires at least one detection zone`).
+- Contract test: `testdata/cameras_editor_definition.json` is produced by the frontend's own serializer (`toApiWorkflowDefinition`) for a Cameras node
+  with two of three cameras on; `TestEditorSerializedCamerasNodeExpandsAndValidates` expands it and runs the backend validation. Writing it first showed
+  that a vision workflow needs a zone on every enabled camera (an existing DeepStream rule), now visible as a "none" badge in the table and as a named error.
+- Verification: `go build`, `go vet`, `go test ./...` (only the known `quicksetup` failure), frontend `npm test` 126 pass, eslint and `tsc` clean,
+  `npm run build` passes. Not exercised in a browser or on a real Edge.
+- Limitations: Measure nodes still list plain Camera nodes only (their camera choice and ROI do not see a Cameras node yet), as do the logic generator context and
+  the older workflows: batch 3 converts existing Camera nodes and updates those readers. Until then do not mix a Measure node with a Cameras node.
+
 ### 2026-12-02 (Cameras node, batch 1 of 3: backend contract and expansion; Phase 14 + ai-service) — Deployed 2026-12-02 (ai-service 0.1.43, platform 0.1.105)
 
 - Decision (user, 2026-12-02; ADR 012): authors get one Cameras node (shared settings + the Edge's cameras, each on or off with its own
