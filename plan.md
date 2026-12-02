@@ -2202,7 +2202,7 @@ duration; stable error code; redacted error message; core resource metrics.
 - Cutover backed up the original config and Compose at `/home/jmadmin/gateway/backups/caddy-cutover-20261130T051846Z`; nginx and canary are retained stopped. `deploy/caddy/switch.sh` auto-restores nginx on smoke failure; `rollback.sh --execute` restores it manually. No real authenticated sign-in, production signed download or 2-GB upload was performed. IAM/test-FA/holiday upstream availability remains outside this migration.
 
 
-### 2026-12-02 (Cameras node, batch 3 item 0: vision normalization counts the Cameras node; ai-service) — Built, not committed or deployed (ai-service 0.1.45, platform 0.1.107)
+### 2026-12-02 (Cameras node, batch 3 item 0: vision normalization counts the Cameras node; ai-service) — Deployed 2026-12-02 (ai-service 0.1.45, platform 0.1.107)
 
 - Found while listing batch 3: `normalizeVisionWorkflowRuntime` decides a workflow is a vision workflow from a Camera node plus a Model node and then forces
   `runtime.backend = deepstream`, empties the packages and gives a primary model its defaults (`stage`, `task`, `track=false`). It did not count a Cameras node,
@@ -2212,6 +2212,7 @@ duration; stable error code; redacted error message; core resource metrics.
   the Python version, the primary model gets its defaults, the expanded definition keeps the runtime, Cameras without a Model changes nothing); the fix was removed on
   purpose and the test failed.
 - Verification: `go build`, `go vet`, handler tests pass. Backend only, no migration.
+- Deployed from a clean HEAD worktree (`b494b08`), backend only, no migration: ai-service 0.1.45 on 100.5, `/health` 200, `.env` kept as `.env.bak-0.1.44`; anonymous POST validate and POST versions still answer 401 through the gateway. No workflow uses a Cameras node yet, so nothing existing changes.
 
 ### 2026-12-02 (Cameras node, batch 2 of 3: the editor; Phase 14 + ai-service) — Deployed 2026-12-02 (ai-service 0.1.44, frontend 0.1.55, platform 0.1.106)
 
