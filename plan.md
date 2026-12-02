@@ -2202,7 +2202,7 @@ duration; stable error code; redacted error message; core resource metrics.
 - Cutover backed up the original config and Compose at `/home/jmadmin/gateway/backups/caddy-cutover-20261130T051846Z`; nginx and canary are retained stopped. `deploy/caddy/switch.sh` auto-restores nginx on smoke failure; `rollback.sh --execute` restores it manually. No real authenticated sign-in, production signed download or 2-GB upload was performed. IAM/test-FA/holiday upstream availability remains outside this migration.
 
 
-### 2026-12-02 (Cameras node, batch 2 of 3: the editor; Phase 14 + ai-service) — Built, not committed or deployed (ai-service 0.1.44, frontend 0.1.55, platform 0.1.106)
+### 2026-12-02 (Cameras node, batch 2 of 3: the editor; Phase 14 + ai-service) — Deployed 2026-12-02 (ai-service 0.1.44, frontend 0.1.55, platform 0.1.106)
 
 - Delivered: the `cameras` tool is registered (ai-service tool registry), so a workflow that has an Edge offers **Cameras** in Node Setup instead of
   **Camera** (a workflow without an Edge keeps Camera; one Cameras node per workflow). A new draft of a workflow with an Edge is seeded
@@ -2218,6 +2218,7 @@ duration; stable error code; redacted error message; core resource metrics.
   that a vision workflow needs a zone on every enabled camera (an existing DeepStream rule), now visible as a "none" badge in the table and as a named error.
 - Verification: `go build`, `go vet`, `go test ./...` (only the known `quicksetup` failure), frontend `npm test` 126 pass, eslint and `tsc` clean,
   `npm run build` passes. Not exercised in a browser or on a real Edge.
+- Deployed from a clean HEAD worktree (`790238b`), no migration. ai-service 0.1.44 on 100.5: `/health` 200, `.env` kept as `.env.bak-0.1.43`. Frontend `ai-frontend-v2:0.1.55-srt` on 100.6 (built with `NEXT_PUBLIC_AI_API_BASE_URL=https://tianyan.ai/api/ai`, checked in the bundle): healthy, `https://tianyan.ai/` 200, the bundle contains the new table text ("Name in logic") and the SRT-only sign-in text, compose saved as `docker-compose.yml.bak-0.1.54-srt`. **The image also restores the SRT-only login page** (committed from the earlier uncommitted work): images 0.1.51 to 0.1.54 were built from a clean HEAD without it and so showed the password form again. `/v1/workflow-tools` now needs an authorization header through the gateway, so the registry listing was not checked live (it is covered by the unit tests). Nobody has used the Cameras node in a browser yet.
 - Limitations: Measure nodes still list plain Camera nodes only (their camera choice and ROI do not see a Cameras node yet), as do the logic generator context and
   the older workflows: batch 3 converts existing Camera nodes and updates those readers. Until then do not mix a Measure node with a Cameras node.
 
