@@ -2202,6 +2202,17 @@ duration; stable error code; redacted error message; core resource metrics.
 - Cutover backed up the original config and Compose at `/home/jmadmin/gateway/backups/caddy-cutover-20261130T051846Z`; nginx and canary are retained stopped. `deploy/caddy/switch.sh` auto-restores nginx on smoke failure; `rollback.sh --execute` restores it manually. No real authenticated sign-in, production signed download or 2-GB upload was performed. IAM/test-FA/holiday upstream availability remains outside this migration.
 
 
+### 2026-12-02 (Cameras node, batch 3 item 0: vision normalization counts the Cameras node; ai-service) — Built, not committed or deployed (ai-service 0.1.45, platform 0.1.107)
+
+- Found while listing batch 3: `normalizeVisionWorkflowRuntime` decides a workflow is a vision workflow from a Camera node plus a Model node and then forces
+  `runtime.backend = deepstream`, empties the packages and gives a primary model its defaults (`stage`, `task`, `track=false`). It did not count a Cameras node,
+  so a Cameras + Model draft got none of that on the backend. Batch 2 hid it because the editor's own serializer already sets `deepstream`; a draft that did not
+  come through the editor, or a model without `track`, would have been left as stored.
+- Fix: the normalization counts `cameras` as a camera. Test `TestVisionNormalizationCountsACamerasNode` (Cameras + Model becomes deepstream with no packages and keeps
+  the Python version, the primary model gets its defaults, the expanded definition keeps the runtime, Cameras without a Model changes nothing); the fix was removed on
+  purpose and the test failed.
+- Verification: `go build`, `go vet`, handler tests pass. Backend only, no migration.
+
 ### 2026-12-02 (Cameras node, batch 2 of 3: the editor; Phase 14 + ai-service) — Deployed 2026-12-02 (ai-service 0.1.44, frontend 0.1.55, platform 0.1.106)
 
 - Delivered: the `cameras` tool is registered (ai-service tool registry), so a workflow that has an Edge offers **Cameras** in Node Setup instead of

@@ -266,3 +266,42 @@ func TestRetargetCameraEdgeEmptiesACamerasNode(t *testing.T) {
 		t.Errorf("the shared settings stay: %v", cfg["settings"])
 	}
 }
+
+// A Cameras node is the Edge's cameras, so Cameras plus Model is a vision workflow exactly as Camera plus
+// Model is: the runtime becomes deepstream with no Python packages, and a primary model gets its defaults.
+func TestVisionNormalizationCountsACamerasNode(t *testing.T) {
+	grouped := json.RawMessage(`{"schema_version":2,"main_node_id":"main","runtime":{"backend":"python","python_version":"3.11","packages":[{"name":"numpy"}]},
+	  "nodes":[` + mainNode + `,` + groupNode("g", `{"cameras":[{"camera_key":"a","enabled":true,"node_key":"camera-1","zones":[]}]}`) + `,
+	  {"id":"model","type":"tool","data":{"kind":"tool","toolType":"model","nodeKey":"model-1","tool_key":"model-1","config":{}}}],"edges":[]}`)
+
+	var got struct {
+		Runtime struct {
+			Backend       string `json:"backend"`
+			PythonVersion string `json:"python_version"`
+			Packages      []any  `json:"packages"`
+		} `json:"runtime"`
+		Nodes []map[string]any `json:"nodes"`
+	}
+	if err := json.Unmarshal(normalizeVisionWorkflowRuntime(grouped), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Runtime.Backend != "deepstream" || len(got.Runtime.Packages) != 0 || got.Runtime.PythonVersion != "3.11" {
+		t.Errorf("Cameras + Model must run on deepstream, keep the Python version and drop packages: %+v", got.Runtime)
+	}
+	modelConfig := nodeConfig(got.Nodes[2])
+	if modelConfig["stage"] != "primary" || modelConfig["task"] != "detect" || modelConfig["track"] != false {
+		t.Errorf("the primary model gets its defaults: %v", modelConfig)
+	}
+
+	// The same holds after the node is expanded for publish.
+	expanded, errs := expandCameraGroups(normalizeVisionWorkflowRuntime(grouped), "e")
+	if len(errs) != 0 || !strings.Contains(string(expanded), `"backend":"deepstream"`) {
+		t.Errorf("the expanded definition keeps the deepstream runtime: %v %s", errs, expanded)
+	}
+
+	// Cameras without a Model is not a vision workflow: the runtime is left as it is.
+	noModel := definition([]string{mainNode, groupNode("g", `{"cameras":[]}`)}, nil)
+	if out := normalizeVisionWorkflowRuntime(noModel); !strings.Contains(string(out), `"backend":"python"`) {
+		t.Errorf("without a model nothing changes: %s", out)
+	}
+}

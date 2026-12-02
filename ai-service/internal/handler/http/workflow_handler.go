@@ -349,7 +349,8 @@ func normalizeVisionWorkflowRuntime(definitionJSON json.RawMessage) json.RawMess
 		topLevelType, _ := node["type"].(string)
 		toolType, _ := data["toolType"].(string)
 		switch graphNodeType(topLevelType, toolType) {
-		case "camera":
+		case "camera", camerasToolType:
+			// A Cameras node (ADR 012) is the cameras of an Edge; it is expanded to Camera nodes at publish.
 			hasCamera = true
 		case "model":
 			hasModel = true
