@@ -2173,7 +2173,7 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
-### 2026-12-01 (Workflow: delete a workflow; Phase 14 + ai-service) — Built, not committed or deployed (ai-service 0.1.40, frontend 0.1.52, platform 0.1.102)
+### 2026-12-01 (Workflow: delete a workflow; Phase 14 + ai-service) — Deployed 2026-12-02 (ai-service 0.1.40, frontend 0.1.52, platform 0.1.102)
 
 - The backend had no way to remove a workflow. New `DELETE /v1/projects/{key}/workflows/{workflow_key}` (project owner or admin,
   `ProjectActionDelete`; members get 403). Rules in `workflow.UseCase.DeleteWorkflow`: a workflow with any deployment that is not
@@ -2189,6 +2189,7 @@ duration; stable error code; redacted error message; core resource metrics.
   cases and an anonymous-401 handler test; the live-deployment guard was disabled on purpose and the test failed. Frontend
   `npm test` 107 pass, eslint clean, `tsc` only the known `LayoutProps` error. The SQL was not run against a real database
   and nothing was clicked in a browser.
+- Deployed from a clean HEAD worktree (`ecb61f7`, no migration). ai-service 0.1.40 on 100.5: `/health` 200, previous `.env` kept as `.env.bak-0.1.39`. Frontend `ai-frontend-v2:0.1.52-srt` on 100.6 (built with `NEXT_PUBLIC_AI_API_BASE_URL=https://tianyan.ai/api/ai`, checked in the bundle): healthy, `https://tianyan.ai/` 200, the dialog text is in the served chunk, compose saved as `docker-compose.yml.bak-0.1.51-srt`. An anonymous DELETE through the gateway answers 401, so the route exists. No real delete was run (it needs a login), so the SQL has still never run against the production database.
 - Limitations: an archived workflow keeps its `workflow_key`, so a new workflow cannot reuse that key (the UI retries with a
   suffix); an archived workflow is still reachable by its direct URL; the 403 for a plain member is enforced by `CanDo` and
   not covered by a handler test.
