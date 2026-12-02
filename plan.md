@@ -2202,7 +2202,7 @@ duration; stable error code; redacted error message; core resource metrics.
 - Cutover backed up the original config and Compose at `/home/jmadmin/gateway/backups/caddy-cutover-20261130T051846Z`; nginx and canary are retained stopped. `deploy/caddy/switch.sh` auto-restores nginx on smoke failure; `rollback.sh --execute` restores it manually. No real authenticated sign-in, production signed download or 2-GB upload was performed. IAM/test-FA/holiday upstream availability remains outside this migration.
 
 
-### 2026-12-02 (Cameras node: saving the converted node left the old Camera nodes in the saved draft; frontend) — Built, not committed or deployed (frontend 0.1.57, platform 0.1.109)
+### 2026-12-02 (Cameras node: saving the converted node left the old Camera nodes in the saved draft; frontend) — Deployed 2026-12-02 (frontend 0.1.57, platform 0.1.109)
 
 - Report (user, converting a workflow): saving the new Cameras node showed `cameras[0].camera_key: camera cam01-curing-unit3 is configured more than once`.
 - Cause: the per-node "Save node" stores one node onto the last saved draft and, by design, leaves other unsaved edits (including removals) unsaved. A conversion
@@ -2212,6 +2212,7 @@ duration; stable error code; redacted error message; core resource metrics.
 - Fix: the draft built by "Save node" moved to `lib/workflowEditor/saveNode.ts` (`draftWithSavedNode`, tested). Saving a Cameras node now also saves the removal of the
   Camera nodes the editor no longer has (and their edges); other nodes and edits are handled as before. 8 tests; with the rule disabled two of them fail.
 - Verification: frontend `npm test` 154 pass, `tsc` and eslint clean on the touched files. Not exercised in a browser.
+- Deployed from a clean HEAD worktree (`186488a`), frontend only: `ai-frontend-v2:0.1.57-srt` on 100.6 (built with `NEXT_PUBLIC_AI_API_BASE_URL=https://tianyan.ai/api/ai`, checked in the bundle), healthy, `https://tianyan.ai/` 200, compose saved as `docker-compose.yml.bak-0.1.56-srt`. Not exercised in a browser.
 - For a workflow already in that state: **Save draft** (the full save at the top) writes the removals and the draft is consistent again.
 
 ### 2026-12-02 (Cameras node, batch 3 of 3: convert existing workflows, Measure, logic generator; Phase 14 + ai-service) — Deployed 2026-12-02 (ai-service 0.1.46, frontend 0.1.56, platform 0.1.108)
