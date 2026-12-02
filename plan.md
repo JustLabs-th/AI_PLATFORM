@@ -2202,7 +2202,7 @@ duration; stable error code; redacted error message; core resource metrics.
 - Cutover backed up the original config and Compose at `/home/jmadmin/gateway/backups/caddy-cutover-20261130T051846Z`; nginx and canary are retained stopped. `deploy/caddy/switch.sh` auto-restores nginx on smoke failure; `rollback.sh --execute` restores it manually. No real authenticated sign-in, production signed download or 2-GB upload was performed. IAM/test-FA/holiday upstream availability remains outside this migration.
 
 
-### 2026-12-03 (Dashboards: Live widgets play each Edge's own camera; Phase 14 + ai-service) — Built, not committed or deployed (ai-service 0.1.47, frontend 0.1.60, platform 0.1.112)
+### 2026-12-03 (Dashboards: Live widgets play each Edge's own camera; Phase 14 + ai-service) — Deployed 2026-12-03 (ai-service 0.1.47, frontend 0.1.60, platform 0.1.112)
 
 - Report (user, with the Live widget dialog): the camera list mixes the cameras of every Edge and stores one `camera_key`, so a dashboard shown on another Edge asks that Edge for a camera it does
   not have and the widget shows an error. Cause confirmed in `edge-agent/web/display.html` (`startLive` plays `w.camera_key` as is) and the dialog (`cameraKeys` is the union over Edges).
@@ -2218,6 +2218,7 @@ duration; stable error code; redacted error message; core resource metrics.
   into positions (the position is the camera's place on the first Edge that has it; a camera no Edge reports is left alone and listed). 7 tests.
 - Verification: `go build`, `go vet`, handler tests pass (only the known `quicksetup` failure in the whole suite); frontend `npm test` 176 pass, `tsc`, eslint and `npm run build` clean. Not opened in a browser and no
   dashboard was changed in production.
+- Deployed from a clean HEAD worktree (`6781aab`), no migration. ai-service 0.1.47 on 100.5: `/health` 200, `.env` kept as `.env.bak-0.1.46`; anonymous GET `/v1/edge/dashboards` and POST/PUT on project dashboards still answer 401 through the gateway. Frontend `ai-frontend-v2:0.1.60-srt` on 100.6 (built with `NEXT_PUBLIC_AI_API_BASE_URL=https://tianyan.ai/api/ai`, checked in the bundle): healthy, `https://tianyan.ai/` 200, compose saved as `docker-compose.yml.bak-0.1.59-srt`. Read-only look at production dashboards: **Main** is shown on 2 Edges with 8 fixed Live widgets (`cam01` to `cam08-curing-unit3`), so on the other Edge those 8 are now left out instead of failing, until they are made positions; `test1` is shown on every Edge with a fixed `cam01`; `TEST` and `test` have 1 and 2 fixed widgets. Nothing was changed in them. The Edge endpoint was not called (it needs an Edge token), so the per-Edge resolution is covered by the unit tests only.
 - Limitations: positions depend on the cameras being named in a sensible order; renaming a camera on an Edge can move it to another position. The number of Live widgets is the author's choice: an Edge with
   more cameras than the dashboard has widgets shows only the first ones. The editor shows one placeholder per widget, not what a particular Edge will show.
 
