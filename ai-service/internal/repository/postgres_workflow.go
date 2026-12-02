@@ -90,6 +90,36 @@ func (r *postgresWorkflowRepo) UpdateWorkflowStatus(ctx context.Context, id, sta
 	return err
 }
 
+func (r *postgresWorkflowRepo) CountWorkflowDeployments(ctx context.Context, workflowID string) (live, total int, err error) {
+	var row struct {
+		Live  int `db:"live"`
+		Total int `db:"total"`
+	}
+	err = r.db.GetContext(ctx, &row,
+		`SELECT COUNT(*) FILTER (WHERE d.status <> 'removed') AS live, COUNT(*) AS total
+		 FROM workflow_deployments d
+		 JOIN workflow_versions v ON v.id = d.workflow_version_id
+		 WHERE v.workflow_id = $1`,
+		workflowID)
+	return row.Live, row.Total, err
+}
+
+func (r *postgresWorkflowRepo) DeleteWorkflowIfUnused(ctx context.Context, id string) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`DELETE FROM workflows w
+		 WHERE w.id = $1
+		   AND NOT EXISTS (
+		     SELECT 1 FROM workflow_deployments d
+		     JOIN workflow_versions v ON v.id = d.workflow_version_id
+		     WHERE v.workflow_id = w.id)`,
+		id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // ── Versions ───────────────────────────────────────────────────────────────────
 
 func (r *postgresWorkflowRepo) CreateWorkflowVersion(ctx context.Context, v *domain.WorkflowVersion) error {

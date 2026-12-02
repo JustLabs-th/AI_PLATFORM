@@ -1342,6 +1342,8 @@ func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.
 		Middlewares: huma.Middlewares{requireAuth},
 	}, h.getWorkflow)
 
+	h.registerDeleteWorkflow(api)
+
 	huma.Register(api, huma.Operation{
 		OperationID: "save-workflow-draft",
 		Method:      http.MethodPut,

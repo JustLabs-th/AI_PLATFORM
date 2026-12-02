@@ -2173,6 +2173,26 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
+### 2026-12-01 (Workflow: delete a workflow; Phase 14 + ai-service) — Built, not committed or deployed (ai-service 0.1.40, frontend 0.1.52, platform 0.1.102)
+
+- The backend had no way to remove a workflow. New `DELETE /v1/projects/{key}/workflows/{workflow_key}` (project owner or admin,
+  `ProjectActionDelete`; members get 403). Rules in `workflow.UseCase.DeleteWorkflow`: a workflow with any deployment that is not
+  `removed` is refused with 409; one that was never deployed is hard-deleted (versions, sessions, executions cascade); one that
+  has only removed deployments is archived (`status=archived`, already hidden from the list) because deployments and their
+  Events reference its versions with `ON DELETE RESTRICT`. Response `{"data":{"outcome":"deleted"|"archived"}}`.
+- New repository methods `CountWorkflowDeployments` and `DeleteWorkflowIfUnused` (the delete re-checks for deployments in the
+  same statement, so a deployment created mid-request falls back to archive). Route and handler live in the new
+  `workflow_delete_handler.go`; `workflow_handler.go` only gains the one registration line.
+- Frontend: a trash button next to Duplicate on each Workflows row, `DeleteWorkflowDialog` explains the two outcomes, a 409
+  or 403 is shown in the dialog.
+- Verification: `go build`, `go vet`, `go test` for the handler, workflow usecase and repository packages pass; 4 new usecase
+  cases and an anonymous-401 handler test; the live-deployment guard was disabled on purpose and the test failed. Frontend
+  `npm test` 107 pass, eslint clean, `tsc` only the known `LayoutProps` error. The SQL was not run against a real database
+  and nothing was clicked in a browser.
+- Limitations: an archived workflow keeps its `workflow_key`, so a new workflow cannot reuse that key (the UI retries with a
+  suffix); an archived workflow is still reachable by its direct URL; the 403 for a plain member is enforced by `CanDo` and
+  not covered by a handler test.
+
 ### 2026-12-01 (Workflow: duplicate a workflow for another Edge, zones cleared; Phase 14) — Deployed 2026-12-01 (frontend 0.1.51, which also ships 0.1.50; platform 0.1.101)
 
 - Need: a project with several Edges, each camera at a different angle, so zones cannot be shared. Decision: keep one workflow

@@ -16,6 +16,12 @@ type fakeRepo struct {
 	mu          sync.Mutex
 	deployments map[string]*domain.WorkflowDeployment
 	versions    map[string]*domain.WorkflowVersion
+
+	// Workflow delete: counts the fake reports, whether a hard delete succeeds, and what was done.
+	liveDeployments, totalDeployments int
+	deleteSucceeds                    bool
+	deleteCalls                       int
+	statusSet                         string
 }
 
 func newFakeRepo() *fakeRepo {
@@ -39,7 +45,15 @@ func (r *fakeRepo) SaveDraft(ctx context.Context, id string, draftJSON []byte, u
 	return time.Time{}, nil
 }
 func (r *fakeRepo) UpdateWorkflowStatus(ctx context.Context, id, status, updatedBy string) error {
+	r.statusSet = status
 	return nil
+}
+func (r *fakeRepo) CountWorkflowDeployments(ctx context.Context, workflowID string) (int, int, error) {
+	return r.liveDeployments, r.totalDeployments, nil
+}
+func (r *fakeRepo) DeleteWorkflowIfUnused(ctx context.Context, id string) (bool, error) {
+	r.deleteCalls++
+	return r.deleteSucceeds, nil
 }
 func (r *fakeRepo) CreateWorkflowVersion(ctx context.Context, v *domain.WorkflowVersion) error {
 	return nil

@@ -3,9 +3,10 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { Copy, Workflow as WorkflowIcon } from "lucide-react";
+import { Copy, Trash2, Workflow as WorkflowIcon } from "lucide-react";
 import { useWorkflows } from "@/hooks/useWorkflows";
 import { CreateWorkflowDialog } from "@/components/projects/workflow/CreateWorkflowDialog";
+import { DeleteWorkflowDialog } from "@/components/projects/workflow/DeleteWorkflowDialog";
 import { DuplicateWorkflowDialog } from "@/components/projects/workflow/DuplicateWorkflowDialog";
 import { workflowNodeCount, type Workflow, type WorkflowStatus } from "@/lib/workflowApi";
 
@@ -27,13 +28,14 @@ function formatWhen(iso: string): string {
  * Workflow — list/create shell. The visual editor (React Flow canvas, tool
  * nodes, Python adapters, publish/deploy) is a large separate port; a row
  * links to the editor route, which is a placeholder for now (see plan.md
- * Phase 14). The backend has no delete/rename for a workflow, so neither
- * does this page.
+ * Phase 14). Each row can be duplicated or deleted; the backend has no
+ * rename for a workflow, so this page has none.
  */
 export default function WorkflowListPage() {
   const { projectKey } = useParams<{ projectKey: string }>();
-  const { workflows, loading, error, create, duplicate } = useWorkflows(projectKey);
+  const { workflows, loading, error, create, duplicate, remove } = useWorkflows(projectKey);
   const [duplicateSource, setDuplicateSource] = useState<Workflow | null>(null);
+  const [deleteSource, setDeleteSource] = useState<Workflow | null>(null);
 
   return (
     <main className="flex flex-1 flex-col gap-4 p-6">
@@ -85,18 +87,29 @@ export default function WorkflowListPage() {
                   <span className="hidden shrink-0 text-xs text-base-content/40 sm:inline">
                     {formatWhen(wf.updated_at)}
                   </span>
-                  {/* Reserves the space of the absolutely placed button below. */}
-                  <span className="w-8 shrink-0" aria-hidden />
+                  {/* Reserves the space of the absolutely placed buttons below. */}
+                  <span className="w-16 shrink-0" aria-hidden />
                 </Link>
-                <button
-                  type="button"
-                  onClick={() => setDuplicateSource(wf)}
-                  className="btn btn-ghost btn-xs btn-square absolute top-1/2 right-3 -translate-y-1/2"
-                  title="Duplicate for another Edge"
-                  aria-label={`Duplicate ${wf.name}`}
-                >
-                  <Copy size={14} />
-                </button>
+                <div className="absolute top-1/2 right-3 flex -translate-y-1/2 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setDuplicateSource(wf)}
+                    className="btn btn-ghost btn-xs btn-square"
+                    title="Duplicate for another Edge"
+                    aria-label={`Duplicate ${wf.name}`}
+                  >
+                    <Copy size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteSource(wf)}
+                    className="btn btn-ghost btn-xs btn-square text-error"
+                    title="Delete workflow"
+                    aria-label={`Delete ${wf.name}`}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
               </li>
             );
           })}
@@ -107,6 +120,11 @@ export default function WorkflowListPage() {
         source={duplicateSource}
         onClose={() => setDuplicateSource(null)}
         onDuplicate={duplicate}
+      />
+      <DeleteWorkflowDialog
+        source={deleteSource}
+        onClose={() => setDeleteSource(null)}
+        onDelete={remove}
       />
     </main>
   );

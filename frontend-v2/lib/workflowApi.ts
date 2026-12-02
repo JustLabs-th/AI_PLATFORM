@@ -8,8 +8,8 @@ export type WorkflowStatus = "draft" | "active" | "archived";
  * `domain.Workflow`. The v2 Workflow section is a **list/create shell** —
  * the visual React Flow editor (`frontend/components/workflow/*`,
  * `@xyflow/react`, tool registry, Python adapters, publish/deploy) is a
- * large separate port (see plan.md Phase 14). The backend also exposes no
- * delete/rename for a workflow, so this client only lists and creates.
+ * large separate port (see plan.md Phase 14). The backend has no rename for a
+ * workflow; this client lists, creates, duplicates and deletes.
  * `GET`/`POST /v1/projects/{key}/workflows`.
  */
 export interface Workflow {
@@ -259,6 +259,21 @@ export async function listWorkflows(projectKey: string): Promise<Workflow[]> {
   const body = await res.json().catch(() => null);
   if (!res.ok) throw new Error(body?.detail || body?.title || "Failed to load workflows");
   return Array.isArray(body?.data) ? (body.data as Workflow[]) : [];
+}
+
+/**
+ * `DELETE /v1/projects/{key}/workflows/{workflow_key}` — owners and admins only. "deleted" means it is
+ * gone; "archived" means it had been deployed, so its history is kept and it is only hidden from the
+ * list. A workflow with a deployment that is not removed yet is a 409.
+ */
+export async function deleteWorkflow(
+  projectKey: string,
+  workflowKey: string
+): Promise<"deleted" | "archived"> {
+  const res = await aiFetch(wf(projectKey, workflowKey), { method: "DELETE" });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(body?.detail || body?.title || "Failed to delete workflow");
+  return body?.data?.outcome === "archived" ? "archived" : "deleted";
 }
 
 /**

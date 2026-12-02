@@ -303,6 +303,14 @@ type WorkflowRepository interface {
 	// SaveDraft is optimistic-locked on expectedUpdatedAt; returns ErrConflict if stale.
 	SaveDraft(ctx context.Context, id string, draftJSON []byte, updatedBy string, expectedUpdatedAt time.Time) (newUpdatedAt time.Time, err error)
 	UpdateWorkflowStatus(ctx context.Context, id, status, updatedBy string) error
+	// CountWorkflowDeployments counts the deployments of every version of a workflow:
+	// live = any status except removed, total = all rows (a removed row still
+	// references its version, and its Events, so it still blocks a hard delete).
+	CountWorkflowDeployments(ctx context.Context, workflowID string) (live, total int, err error)
+	// DeleteWorkflowIfUnused hard-deletes the workflow with its versions, sessions and
+	// executions, but only while no deployment references any of its versions.
+	// Returns false (and deletes nothing) when one does.
+	DeleteWorkflowIfUnused(ctx context.Context, id string) (deleted bool, err error)
 
 	// ── Versions ───────────────────────────────────────────────────────────────
 	CreateWorkflowVersion(ctx context.Context, v *domain.WorkflowVersion) error

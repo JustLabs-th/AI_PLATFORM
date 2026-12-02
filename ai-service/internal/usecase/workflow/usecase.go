@@ -105,6 +105,46 @@ func (uc *UseCase) SaveDraft(ctx context.Context, id string, draftJSON []byte, u
 	return uc.repo.SaveDraft(ctx, id, draftJSON, updatedBy, expectedUpdatedAt)
 }
 
+// ErrHasLiveDeployments blocks deleting a workflow while any of its deployments is not removed.
+var ErrHasLiveDeployments = errors.New("workflow still has deployments that are not removed")
+
+// DeleteOutcome says what DeleteWorkflow actually did.
+type DeleteOutcome string
+
+const (
+	// OutcomeDeleted: the workflow and its versions are gone.
+	OutcomeDeleted DeleteOutcome = "deleted"
+	// OutcomeArchived: it was deployed before, so its versions, deployments and Events are
+	// kept (they reference each other) and it is only hidden from the list.
+	OutcomeArchived DeleteOutcome = "archived"
+)
+
+// DeleteWorkflow removes a workflow that was never deployed, and archives one that was.
+// A workflow with a deployment that is not yet removed is refused: remove it from its Edge first.
+func (uc *UseCase) DeleteWorkflow(ctx context.Context, id, updatedBy string) (DeleteOutcome, error) {
+	live, total, err := uc.repo.CountWorkflowDeployments(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if live > 0 {
+		return "", ErrHasLiveDeployments
+	}
+	if total == 0 {
+		deleted, err := uc.repo.DeleteWorkflowIfUnused(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		if deleted {
+			return OutcomeDeleted, nil
+		}
+		// A deployment appeared after the count; fall through to keep the history.
+	}
+	if err := uc.repo.UpdateWorkflowStatus(ctx, id, domain.WorkflowStatusArchived, updatedBy); err != nil {
+		return "", err
+	}
+	return OutcomeArchived, nil
+}
+
 // ── Versions ───────────────────────────────────────────────────────────────────
 
 type PublishVersionParams struct {
