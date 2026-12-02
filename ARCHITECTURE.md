@@ -10,6 +10,12 @@ TLS entry through the shared gateway `.9` forwarding to `.11:7310`; a direct-hos
 listener remains temporarily for a pending client hosts update. AI frontend/backend placement remains separate. See
 [service domain migration](deploy/SERVICE_DOMAIN_MIGRATION.md).
 
+Operational gateway update (2026-11-30): the shared gateway on `192.168.100.9` now uses Caddy 2.11.9 on Docker bridge networking with ports 80/443 published. Existing certificates and client allowlists remain; nginx is retained stopped for rollback. Retired IAM API-key exchange/cache and Bifrost response-body substitution are omitted. See [Caddy gateway runbook](deploy/caddy/README.md).
+
+Gateway publication cleanup (2026-11-30, after migration): active inventory is 11 names/IP entries and 43 routes. Bifrost/key-portal/old LLM/IAM/test-FA host routes, holiday/docs/legacy admin proxies and the three old AI aliases are retired. Material and both curing entries on TIANYAN/IP remain unchanged. DNS/PKI/upstream installations were not removed; retired hosts are not forwarded to surviving applications. See the current section of the [gateway runbook](deploy/caddy/README.md).
+
+Latest gateway cleanup (2026-11-30): Peeko, its admin hostname and FA production hostname are no longer published. Active inventory is 8 names/IP entries and 39 routes. The backend domain remains for inspection/company-login dependencies. Upstream installations and DNS/PKI data remain; this change affects gateway routing only.
+
 ## System context
 
 Edge software releases follow ADR 010: System Admin publishes immutable Ed25519-signed
@@ -98,6 +104,12 @@ uploads artifacts, and completes the job. The implemented YOLO training path val
 and produces model metadata/artifacts. Workers require no inbound control port.
 
 ### Edge Agent and native runtime
+
+Local monitor signalling (2026-11-24 source candidate): `/live` and `/display` share one
+same-origin `/api/live/socket` WebSocket per page for keyed previews, SDP/ICE and overlay
+fallback. Legacy local SSE/POST routes remain compatible; camera media still travels directly
+by WebRTC. Production installation/browser acceptance are pending; see
+`docs/edge-preview-fix-2026-11-24.md`.
 
 `edge-agent/` is a long-running Go process, normally managed by systemd. It owns local configuration,
 device authentication, heartbeat, desired-state reconciliation, model/runtime installation,

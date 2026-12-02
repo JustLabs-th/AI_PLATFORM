@@ -1,0 +1,74 @@
+{
+  "passed": 10,
+  "total": 10,
+  "results": [
+    {
+      "host": "tianyan.ai",
+      "path": "/",
+      "expected": 200,
+      "actual": 200,
+      "pass": true
+    },
+    {
+      "check": "frontend_asset",
+      "pass": true,
+      "actual": 200
+    },
+    {
+      "host": "192.168.100.9",
+      "path": "/",
+      "expected": 200,
+      "actual": 200,
+      "pass": true
+    },
+    {
+      "host": "192.168.100.9",
+      "path": "/api/ai/health",
+      "expected": 200,
+      "actual": 200,
+      "pass": true
+    },
+    {
+      "host": "tianyan.ai",
+      "path": "/api/ai/health",
+      "expected": 200,
+      "actual": 200,
+      "pass": true
+    },
+    {
+      "host": "tianyan.ai",
+      "path": "/api/ai/v1/projects",
+      "expected": 401,
+      "actual": 401,
+      "pass": true
+    },
+    {
+      "host": "tianyan.ai",
+      "path": "/ai-bucket/",
+      "expected": 403,
+      "actual": 403,
+      "pass": true
+    },
+    {
+      "host": "backend.digitaltransformation-fa.srt",
+      "path": "/health/live",
+      "expected": 200,
+      "actual": 200,
+      "pass": true
+    },
+    {
+      "host": "ant-queen.digitalx.srt",
+      "path": "/",
+      "expected": 303,
+      "actual": 303,
+      "pass": true
+    },
+    {
+      "host": "backend.digitaltransformation-fa.srt",
+      "path": "/api/curing/health/ready",
+      "expected": 403,
+      "actual": 403,
+      "pass": true
+    }
+  ]
+}

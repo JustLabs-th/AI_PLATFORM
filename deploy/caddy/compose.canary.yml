@@ -1,0 +1,6 @@
+services:
+  caddy:
+    restart: "no"
+    ports: !override
+      - "8088:80"
+      - "8443:443"

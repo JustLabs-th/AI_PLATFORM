@@ -1,6 +1,6 @@
 # TIANYAN Industrial Vision & Edge AI Platform — Plan & Status
 
-**Last updated:** 2026-11-26 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
+**Last updated:** 2026-11-30 · **Owner:** AI Platform team · **Source of truth:** `AI_PLATFORM/plan.md`
 
 > **How to use this file**
 > - Want the big picture fast? Read **§1 Status Dashboard** and **§2 Now**.
@@ -762,6 +762,12 @@ scanning, pentest.
 returned after creation; policies enforced in backend + runtime, not only frontend.
 
 ### Phase 11 — Production Hardening & Release — 🟡
+**Latest gateway scope (2026-11-30):** Peeko/admin/FA hostnames also removed at operator request; 8 names/IP entries, 39 routes remain. Production checks 41/41; backend retained for live dependencies.
+
+**2026-11-30 retirement cleanup:** deployed after migration; 11 names/IP entries and 43 routes remain, retaining the requested material/curing entries. Production verification 47/47 and real clients 5/5 pass. See `deploy/caddy/README.md`.
+
+**2026-11-30 shared gateway:** Caddy 2.11.9 now serves 192.168.100.9:80/443 with existing certificates, IP allowlists and application routes. Retired IAM API-key exchange/cache and Bifrost response substitution were omitted by operator instruction. Production checks pass 80/80 plus 5/5 real allowlisted-client checks; nginx and the canary remain stopped for rollback. Existing IAM/test-FA/holiday upstream outages remain. See `deploy/caddy/README.md`.
+
 **Goal:** predictable, recoverable, scalable releases.
 **Deliverables:** env-specific config (dev/staging/prod); automated migration checks; backward-compat
 rolling upgrades; service/worker/Edge compat matrix; image signing + provenance; SBOM; backup/DR
@@ -2172,6 +2178,29 @@ duration; stable error code; redacted error message; core resource metrics.
 ---
 
 ## 10. Change Log
+
+### 2026-11-30 (remove Peeko/admin and FA hostname; Phase 11) - Deployed
+
+- After a read-only usage audit, the operator explicitly retired `peeko.ai`, `admin-digitaltransformation-fa.srt` and `digitaltransformation-fa.srt`. Removed their host blocks, HTTP redirects and proxy targets .13:8089/.13:8090/.6:3003. Active inventory is 8 names/IP entries and 39 application routes.
+- Preserved `backend.digitaltransformation-fa.srt`: running inspection-service AD_LOGIN_URL and FA AUTH_API_URL/BACKEND_URL reference it. No upstream uninstall or DNS/certificate deletion.
+- Canary proxy/streaming 39/39, production certificate/status 41/41, retirement 34/34, smoke 10/10 and real backend clients 4/4 pass. Graceful reload; zero container restarts. Backup: `/home/jmadmin/gateway/backups/caddy-pre-peeko-fa-removal-20261130`. See `deploy/caddy/README.md` and `retired.json`.
+
+
+### 2026-11-30 (shared gateway: remove retired publications; Phase 11) - Deployed
+
+- Operator kept only `/api/material/`, `/curing`/`/curing/`, and the AI-domain `/api/curing/` from the retirement-candidate table, and requested removal of the other candidates plus `ai.dxfa.srt`, `dx.ai-vision.srt`, `srt-platform.ai`.
+- Removed Bifrost/key portal/old LLM/IAM/test-FA host blocks; holiday/docs and legacy admin-portal proxies. Current frontend admin pages remain. Kept IP-based access, material and curing targets unchanged, plus all other active services. HTTP/HTTPS fallback rejects unknown/retired hosts. No DNS, certificate, or upstream-service uninstall.
+- Active inventory: 11 names/IP entries, 43 application routes. Canary route/streaming 43/43; removal/retention checks 25/25; production certificate/status checks 47/47; smoke 10/10; real clients .100.6/.100.15/.89.222 5/5. Caddy was gracefully reloaded with zero container restarts. Backup: `/home/jmadmin/gateway/backups/caddy-pre-retirement-20261130`.
+- Updated route inventory, smoke/current production verification and runbook; original migration artifacts remain historical. Full authenticated workflows/large uploads are still outside these checks.
+
+
+### 2026-11-30 (shared gateway nginx to Caddy; Phase 11) - Deployed
+
+- Migrated the live shared gateway on 192.168.100.9 to digest-pinned Caddy 2.11.9 using the existing CA/leaves, 19 hostnames/IP entries and 66 application routes. The user confirmed IAM API-key exchange/cache and Bifrost response-body rewriting are retired; ordinary IAM/Bifrost proxy routes remain.
+- Docker bridge/published ports match nginx; host-network canary tests had failed from external clients. No DNS/firewall/private-key change. Preserved path rewrites, admin exceptions, MinIO Host/encoded URI, body limits, SSE/WebSocket, per-route method and IP restrictions, and header sanitization. Access/error logs omit query strings and Referer; confidential hosts/login keep logging disabled.
+- Evidence: canary route/streaming 59/59, deliberate broken AI rewrite 55/59, corrected spoof-IP denial 8/8, TLS/log 6/6, smoke before/after 10/10. Production certificate/status checks 80/80; real clients .100.6/.100.15 and Peeko admin workstation .89.222 pass 5/5. Full comparison has five existing upstream problems and eight invalid loopback/DNAT probes superseded by the passing corrected spoof tests.
+- Cutover backed up the original config and Compose at `/home/jmadmin/gateway/backups/caddy-cutover-20261130T051846Z`; nginx and canary are retained stopped. `deploy/caddy/switch.sh` auto-restores nginx on smoke failure; `rollback.sh --execute` restores it manually. No real authenticated sign-in, production signed download or 2-GB upload was performed. IAM/test-FA/holiday upstream availability remains outside this migration.
+
 
 ### 2026-12-02 (Cameras node, batch 1 of 3: backend contract and expansion; Phase 14 + ai-service) — Deployed 2026-12-02 (ai-service 0.1.43, platform 0.1.105)
 

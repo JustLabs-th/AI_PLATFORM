@@ -1,0 +1,30 @@
+{
+  "passed": 6,
+  "total": 6,
+  "results": [
+    {
+      "check": "no_sni_same_certificate",
+      "pass": true
+    },
+    {
+      "check": "TLSv1_2",
+      "pass": true
+    },
+    {
+      "check": "TLSv1_3",
+      "pass": true
+    },
+    {
+      "check": "http_redirect",
+      "pass": true
+    },
+    {
+      "check": "access_log_still_emitted",
+      "pass": true
+    },
+    {
+      "check": "query_headers_redacted_access_and_error",
+      "pass": true
+    }
+  ]
+}

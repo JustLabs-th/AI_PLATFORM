@@ -1,0 +1,199 @@
+{
+  "passed": 39,
+  "total": 39,
+  "results": [
+    {
+      "host": "192.168.100.9",
+      "path": "/curing",
+      "pass": true
+    },
+    {
+      "host": "192.168.100.9",
+      "path": "/admin/python-packages",
+      "pass": true
+    },
+    {
+      "host": "192.168.100.9",
+      "path": "/admin/edge-registry",
+      "pass": true
+    },
+    {
+      "host": "192.168.100.9",
+      "path": "/admin/settings",
+      "pass": true
+    },
+    {
+      "host": "192.168.100.9",
+      "path": "/api/material/",
+      "pass": true
+    },
+    {
+      "host": "192.168.100.9",
+      "path": "/admin/workers",
+      "pass": true
+    },
+    {
+      "host": "192.168.100.9",
+      "path": "/api/curing/",
+      "pass": true
+    },
+    {
+      "host": "192.168.100.9",
+      "path": "/ai-bucket/",
+      "pass": true
+    },
+    {
+      "host": "192.168.100.9",
+      "path": "/api/ai/",
+      "pass": true
+    },
+    {
+      "host": "192.168.100.9",
+      "path": "/curing/",
+      "pass": true
+    },
+    {
+      "host": "192.168.100.9",
+      "path": "/",
+      "pass": true
+    },
+    {
+      "host": "tianyan.ai",
+      "path": "/curing",
+      "pass": true
+    },
+    {
+      "host": "tianyan.ai",
+      "path": "/admin/python-packages",
+      "pass": true
+    },
+    {
+      "host": "tianyan.ai",
+      "path": "/admin/edge-registry",
+      "pass": true
+    },
+    {
+      "host": "tianyan.ai",
+      "path": "/admin/settings",
+      "pass": true
+    },
+    {
+      "host": "tianyan.ai",
+      "path": "/api/material/",
+      "pass": true
+    },
+    {
+      "host": "tianyan.ai",
+      "path": "/admin/workers",
+      "pass": true
+    },
+    {
+      "host": "tianyan.ai",
+      "path": "/api/curing/",
+      "pass": true
+    },
+    {
+      "host": "tianyan.ai",
+      "path": "/ai-bucket/",
+      "pass": true
+    },
+    {
+      "host": "tianyan.ai",
+      "path": "/api/ai/",
+      "pass": true
+    },
+    {
+      "host": "tianyan.ai",
+      "path": "/curing/",
+      "pass": true
+    },
+    {
+      "host": "tianyan.ai",
+      "path": "/",
+      "pass": true
+    },
+    {
+      "host": "backend.digitaltransformation-fa.srt",
+      "path": "/api/inspection/health/ready",
+      "pass": true
+    },
+    {
+      "host": "backend.digitaltransformation-fa.srt",
+      "path": "/api/curing/health/ready",
+      "pass": true
+    },
+    {
+      "host": "backend.digitaltransformation-fa.srt",
+      "path": "/api/curing/files",
+      "pass": true
+    },
+    {
+      "host": "backend.digitaltransformation-fa.srt",
+      "path": "/auth/api/login",
+      "pass": true
+    },
+    {
+      "host": "backend.digitaltransformation-fa.srt",
+      "path": "/api/curing/static/uploads/",
+      "pass": true
+    },
+    {
+      "host": "backend.digitaltransformation-fa.srt",
+      "path": "/api/inspection/idmetal/",
+      "pass": true
+    },
+    {
+      "host": "backend.digitaltransformation-fa.srt",
+      "path": "/api/curing/idmetal/",
+      "pass": true
+    },
+    {
+      "host": "backend.digitaltransformation-fa.srt",
+      "path": "/",
+      "pass": true
+    },
+    {
+      "host": "ragflow.digitalx.srt",
+      "path": "/",
+      "pass": true
+    },
+    {
+      "host": "home.digitalx.srt",
+      "path": "/",
+      "pass": true
+    },
+    {
+      "host": "coolify.digitalx.srt",
+      "path": "/terminal/ws",
+      "pass": true
+    },
+    {
+      "host": "coolify.digitalx.srt",
+      "path": "/app/",
+      "pass": true
+    },
+    {
+      "host": "coolify.digitalx.srt",
+      "path": "/apps",
+      "pass": true
+    },
+    {
+      "host": "coolify.digitalx.srt",
+      "path": "/",
+      "pass": true
+    },
+    {
+      "host": "ant-queen.digitalx.srt",
+      "path": "/",
+      "pass": true
+    },
+    {
+      "check": "sse_first_event",
+      "pass": true
+    },
+    {
+      "check": "websocket_upgrade_and_frame",
+      "pass": true
+    }
+  ]
+}

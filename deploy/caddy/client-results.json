@@ -1,0 +1,37 @@
+[
+  {
+    "path": "/api/inspection/health/ready",
+    "baseline": 200,
+    "candidate": 200,
+    "pass": true,
+    "client": "192.168.100.6"
+  },
+  {
+    "path": "/api/curing/health/ready",
+    "baseline": 200,
+    "candidate": 200,
+    "pass": true,
+    "client": "192.168.100.6"
+  },
+  {
+    "path": "/api/inspection/health/ready",
+    "baseline": 200,
+    "candidate": 200,
+    "pass": true,
+    "client": "192.168.100.15"
+  },
+  {
+    "path": "/api/curing/health/ready",
+    "baseline": 200,
+    "candidate": 200,
+    "pass": true,
+    "client": "192.168.100.15"
+  },
+  {
+    "client": "workstation",
+    "host": "admin-digitaltransformation-fa.srt",
+    "baseline": 200,
+    "candidate": 200,
+    "pass": true
+  }
+]

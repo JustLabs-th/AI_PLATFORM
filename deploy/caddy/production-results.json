@@ -1,0 +1,310 @@
+{
+  "passed": 41,
+  "total": 41,
+  "results": [
+    {
+      "check": "certificate",
+      "host": "192.168.100.9",
+      "pass": true
+    },
+    {
+      "check": "certificate",
+      "host": "ant-queen.digitalx.srt",
+      "pass": true
+    },
+    {
+      "check": "certificate",
+      "host": "backend.digitaltransformation-fa.srt",
+      "pass": true
+    },
+    {
+      "check": "certificate",
+      "host": "backend.dxfa.srt",
+      "pass": true
+    },
+    {
+      "check": "certificate",
+      "host": "coolify.digitalx.srt",
+      "pass": true
+    },
+    {
+      "check": "certificate",
+      "host": "home.digitalx.srt",
+      "pass": true
+    },
+    {
+      "check": "certificate",
+      "host": "ragflow.digitalx.srt",
+      "pass": true
+    },
+    {
+      "check": "certificate",
+      "host": "tianyan.ai",
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "192.168.100.9",
+      "path": "/",
+      "expected": 200,
+      "actual": 200,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "ant-queen.digitalx.srt",
+      "path": "/",
+      "expected": 303,
+      "actual": 303,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "backend.digitaltransformation-fa.srt",
+      "path": "/",
+      "expected": 404,
+      "actual": 404,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "backend.dxfa.srt",
+      "path": "/",
+      "expected": 404,
+      "actual": 404,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "coolify.digitalx.srt",
+      "path": "/",
+      "expected": 302,
+      "actual": 302,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "home.digitalx.srt",
+      "path": "/",
+      "expected": 200,
+      "actual": 200,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "ragflow.digitalx.srt",
+      "path": "/",
+      "expected": 200,
+      "actual": 200,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "tianyan.ai",
+      "path": "/",
+      "expected": 200,
+      "actual": 200,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "tianyan.ai",
+      "path": "/api/ai/v1/projects",
+      "expected": 401,
+      "actual": 401,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "tianyan.ai",
+      "path": "/ai-bucket/",
+      "expected": 403,
+      "actual": 403,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "tianyan.ai",
+      "path": "/admin/settings",
+      "expected": 200,
+      "actual": 200,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "tianyan.ai",
+      "path": "/admin/edge-registry",
+      "expected": 200,
+      "actual": 200,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "tianyan.ai",
+      "path": "/admin/workers",
+      "expected": 200,
+      "actual": 200,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "tianyan.ai",
+      "path": "/admin/python-packages",
+      "expected": 200,
+      "actual": 200,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "tianyan.ai",
+      "path": "/curing",
+      "expected": 307,
+      "actual": 307,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "tianyan.ai",
+      "path": "/api/material/",
+      "expected": 502,
+      "actual": 502,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "tianyan.ai",
+      "path": "/api/curing/",
+      "expected": 404,
+      "actual": 404,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "192.168.100.9",
+      "path": "/api/ai/v1/projects",
+      "expected": 401,
+      "actual": 401,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "192.168.100.9",
+      "path": "/ai-bucket/",
+      "expected": 403,
+      "actual": 403,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "192.168.100.9",
+      "path": "/admin/settings",
+      "expected": 200,
+      "actual": 200,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "192.168.100.9",
+      "path": "/admin/edge-registry",
+      "expected": 200,
+      "actual": 200,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "192.168.100.9",
+      "path": "/admin/workers",
+      "expected": 200,
+      "actual": 200,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "192.168.100.9",
+      "path": "/admin/python-packages",
+      "expected": 200,
+      "actual": 200,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "192.168.100.9",
+      "path": "/curing",
+      "expected": 307,
+      "actual": 307,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "192.168.100.9",
+      "path": "/api/material/",
+      "expected": 502,
+      "actual": 502,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "192.168.100.9",
+      "path": "/api/curing/",
+      "expected": 404,
+      "actual": 404,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "backend.digitaltransformation-fa.srt",
+      "path": "/health/live",
+      "expected": 200,
+      "actual": 200,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "backend.digitaltransformation-fa.srt",
+      "path": "/api/inspection/idmetal/",
+      "expected": 403,
+      "actual": 403,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "backend.digitaltransformation-fa.srt",
+      "path": "/api/curing/idmetal/",
+      "expected": 403,
+      "actual": 403,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "backend.digitaltransformation-fa.srt",
+      "path": "/api/inspection/health/ready",
+      "expected": 403,
+      "actual": 403,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "backend.digitaltransformation-fa.srt",
+      "path": "/api/curing/health/ready",
+      "expected": 403,
+      "actual": 403,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "backend.digitaltransformation-fa.srt",
+      "path": "/api/curing/static/uploads/probe-not-found",
+      "expected": 403,
+      "actual": 403,
+      "pass": true
+    },
+    {
+      "check": "http",
+      "host": "ant-queen.digitalx.srt",
+      "path": "/v1/models",
+      "expected": 401,
+      "actual": 401,
+      "pass": true
+    }
+  ]
+}

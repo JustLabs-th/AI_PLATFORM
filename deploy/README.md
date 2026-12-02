@@ -1,5 +1,7 @@
 # Deployment Toolkit
 
+The shared `.9` gateway now runs Caddy; see [configuration, verification and rollback](caddy/README.md).
+
 Current service domains and operational changes: [2026-10-21 domain migration](SERVICE_DOMAIN_MIGRATION.md).
 
 The Jetson Edge installer configures `192.168.100.9` as the only upstream DNS server.
@@ -110,7 +112,9 @@ sudo cp /usr/local/bin/edge-agent /usr/local/bin/edge-agent.previous
 sudo install -m 0755 /tmp/edge-agent /usr/local/bin/edge-agent
 sudo systemctl restart edge-agent
 sudo systemctl status edge-agent --no-pager
-curl -fsS http://localhost:9090/api/status
+# The local API is behind a login: HTTP 401 (or 200/403) means the web server is up; `curl -f` would fail on 401.
+# curl is NOT installed on a fresh JetPack image, so use bash itself:
+timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/9090 && printf "GET /api/status HTTP/1.0\r\n\r\n" >&3 && head -n1 <&3'
 ```
 
 If verification fails, restore the previous binary:

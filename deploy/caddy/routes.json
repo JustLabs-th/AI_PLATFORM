@@ -1,0 +1,418 @@
+[
+  {
+    "hosts": [
+      "192.168.100.9"
+    ],
+    "match": "exact",
+    "path": "/curing",
+    "upstream": "http://curing_monitor",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "192.168.100.9"
+    ],
+    "match": "prefix",
+    "path": "/admin/python-packages",
+    "upstream": "http://frontend",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "192.168.100.9"
+    ],
+    "match": "prefix",
+    "path": "/admin/edge-registry",
+    "upstream": "http://frontend",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "192.168.100.9"
+    ],
+    "match": "prefix",
+    "path": "/admin/settings",
+    "upstream": "http://frontend",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "192.168.100.9"
+    ],
+    "match": "prefix",
+    "path": "/api/material/",
+    "upstream": "http://material_service/api/",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "192.168.100.9"
+    ],
+    "match": "prefix",
+    "path": "/admin/workers",
+    "upstream": "http://frontend",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "192.168.100.9"
+    ],
+    "match": "prefix",
+    "path": "/api/curing/",
+    "upstream": "http://curing_service/api/v1/",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "192.168.100.9"
+    ],
+    "match": "prefix",
+    "path": "/ai-bucket/",
+    "upstream": "http://ai_object_storage",
+    "allow": [],
+    "body_limit": "2g"
+  },
+  {
+    "hosts": [
+      "192.168.100.9"
+    ],
+    "match": "prefix",
+    "path": "/api/ai/",
+    "upstream": "http://ai_service/",
+    "allow": [],
+    "body_limit": "2g"
+  },
+  {
+    "hosts": [
+      "192.168.100.9"
+    ],
+    "match": "prefix",
+    "path": "/curing/",
+    "upstream": "http://curing_monitor",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "192.168.100.9"
+    ],
+    "match": "prefix",
+    "path": "/api/",
+    "upstream": null,
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "192.168.100.9"
+    ],
+    "match": "prefix",
+    "path": "/",
+    "upstream": "http://frontend",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "tianyan.ai"
+    ],
+    "match": "exact",
+    "path": "/curing",
+    "upstream": "http://curing_monitor",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "tianyan.ai"
+    ],
+    "match": "prefix",
+    "path": "/admin/python-packages",
+    "upstream": "http://frontend",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "tianyan.ai"
+    ],
+    "match": "prefix",
+    "path": "/admin/edge-registry",
+    "upstream": "http://frontend",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "tianyan.ai"
+    ],
+    "match": "prefix",
+    "path": "/admin/settings",
+    "upstream": "http://frontend",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "tianyan.ai"
+    ],
+    "match": "prefix",
+    "path": "/api/material/",
+    "upstream": "http://material_service/api/",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "tianyan.ai"
+    ],
+    "match": "prefix",
+    "path": "/admin/workers",
+    "upstream": "http://frontend",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "tianyan.ai"
+    ],
+    "match": "prefix",
+    "path": "/api/curing/",
+    "upstream": "http://curing_service/api/v1/",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "tianyan.ai"
+    ],
+    "match": "prefix",
+    "path": "/ai-bucket/",
+    "upstream": "http://ai_object_storage",
+    "allow": [],
+    "body_limit": "2g"
+  },
+  {
+    "hosts": [
+      "tianyan.ai"
+    ],
+    "match": "prefix",
+    "path": "/api/ai/",
+    "upstream": "http://ai_service/",
+    "allow": [],
+    "body_limit": "2g"
+  },
+  {
+    "hosts": [
+      "tianyan.ai"
+    ],
+    "match": "prefix",
+    "path": "/curing/",
+    "upstream": "http://curing_monitor",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "tianyan.ai"
+    ],
+    "match": "prefix",
+    "path": "/api/",
+    "upstream": null,
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "tianyan.ai"
+    ],
+    "match": "prefix",
+    "path": "/",
+    "upstream": "http://frontend",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "backend.digitaltransformation-fa.srt",
+      "backend.dxfa.srt"
+    ],
+    "match": "exact",
+    "path": "/api/inspection/health/ready",
+    "upstream": "http://192.168.100.11:7311/health/ready",
+    "allow": [
+      "192.168.100.6",
+      "192.168.100.15"
+    ],
+    "body_limit": "1m"
+  },
+  {
+    "hosts": [
+      "backend.digitaltransformation-fa.srt",
+      "backend.dxfa.srt"
+    ],
+    "match": "exact",
+    "path": "/api/curing/health/ready",
+    "upstream": "http://192.168.100.11:7312/health/ready",
+    "allow": [
+      "192.168.100.6",
+      "192.168.100.15"
+    ],
+    "body_limit": "1m"
+  },
+  {
+    "hosts": [
+      "backend.digitaltransformation-fa.srt",
+      "backend.dxfa.srt"
+    ],
+    "match": "exact",
+    "path": "/api/curing/files",
+    "upstream": "http://192.168.100.11:7312/files",
+    "allow": [
+      "192.168.100.6",
+      "192.168.100.15"
+    ],
+    "body_limit": "11m"
+  },
+  {
+    "hosts": [
+      "backend.digitaltransformation-fa.srt",
+      "backend.dxfa.srt"
+    ],
+    "match": "exact",
+    "path": "/auth/api/login",
+    "upstream": "http://192.168.75.16:8001/api/login",
+    "allow": [],
+    "body_limit": "1m"
+  },
+  {
+    "hosts": [
+      "backend.digitaltransformation-fa.srt",
+      "backend.dxfa.srt"
+    ],
+    "match": "prefix",
+    "path": "/api/curing/static/uploads/",
+    "upstream": "http://192.168.100.11:7312/static/uploads/",
+    "allow": [
+      "192.168.100.6",
+      "192.168.100.15"
+    ],
+    "body_limit": "1m"
+  },
+  {
+    "hosts": [
+      "backend.digitaltransformation-fa.srt",
+      "backend.dxfa.srt"
+    ],
+    "match": "prefix",
+    "path": "/api/inspection/idmetal/",
+    "upstream": "http://192.168.100.11:7311/inspection/",
+    "allow": [
+      "192.168.100.6",
+      "192.168.100.15"
+    ],
+    "body_limit": "1m"
+  },
+  {
+    "hosts": [
+      "backend.digitaltransformation-fa.srt",
+      "backend.dxfa.srt"
+    ],
+    "match": "prefix",
+    "path": "/api/curing/idmetal/",
+    "upstream": "http://192.168.100.11:7312/idmetal/",
+    "allow": [
+      "192.168.100.6",
+      "192.168.100.15"
+    ],
+    "body_limit": "11m"
+  },
+  {
+    "hosts": [
+      "backend.digitaltransformation-fa.srt",
+      "backend.dxfa.srt"
+    ],
+    "match": "prefix",
+    "path": "/",
+    "upstream": "http://threadline_service",
+    "allow": [],
+    "body_limit": "1m"
+  },
+  {
+    "hosts": [
+      "ragflow.digitalx.srt"
+    ],
+    "match": "prefix",
+    "path": "/",
+    "upstream": "http://192.168.100.25:80",
+    "allow": [],
+    "body_limit": "1g"
+  },
+  {
+    "hosts": [
+      "home.digitalx.srt"
+    ],
+    "match": "prefix",
+    "path": "/",
+    "upstream": "http://192.168.100.15:7575",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "coolify.digitalx.srt"
+    ],
+    "match": "prefix",
+    "path": "/terminal/ws",
+    "upstream": "http://192.168.100.15:6002",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "coolify.digitalx.srt"
+    ],
+    "match": "prefix",
+    "path": "/app/",
+    "upstream": "http://192.168.100.15:6001",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "coolify.digitalx.srt"
+    ],
+    "match": "prefix",
+    "path": "/apps",
+    "upstream": "http://192.168.100.15:6001",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "coolify.digitalx.srt"
+    ],
+    "match": "prefix",
+    "path": "/",
+    "upstream": "http://192.168.100.15:8000",
+    "allow": [],
+    "body_limit": "20m"
+  },
+  {
+    "hosts": [
+      "ant-queen.digitalx.srt"
+    ],
+    "match": "prefix",
+    "path": "/",
+    "upstream": "http://192.168.100.13:8080",
+    "allow": [],
+    "body_limit": "20m"
+  }
+]

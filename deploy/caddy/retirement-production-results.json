@@ -1,0 +1,146 @@
+{
+  "passed": 25,
+  "total": 25,
+  "results": [
+    {
+      "check": "only_active_host_matchers",
+      "pass": true
+    },
+    {
+      "check": "retired_upstream_absent",
+      "upstream": "192.168.100.3:443",
+      "pass": true
+    },
+    {
+      "check": "retired_upstream_absent",
+      "upstream": "192.168.100.11:7300",
+      "pass": true
+    },
+    {
+      "check": "retired_upstream_absent",
+      "upstream": "192.168.100.15:3000",
+      "pass": true
+    },
+    {
+      "check": "retired_upstream_absent",
+      "upstream": "192.168.100.24:3000",
+      "pass": true
+    },
+    {
+      "check": "retired_upstream_absent",
+      "upstream": "192.168.89.19:3002",
+      "pass": true
+    },
+    {
+      "check": "requested_upstream_retained",
+      "upstream": "192.168.89.222:8081",
+      "pass": true
+    },
+    {
+      "check": "requested_upstream_retained",
+      "upstream": "192.168.100.11:3000",
+      "pass": true
+    },
+    {
+      "check": "requested_upstream_retained",
+      "upstream": "192.168.100.11:7200",
+      "pass": true
+    },
+    {
+      "check": "retired_host_http",
+      "host": "ai.dxfa.srt",
+      "status": 404,
+      "pass": true
+    },
+    {
+      "check": "retired_host_https",
+      "host": "ai.dxfa.srt",
+      "status": 404,
+      "pass": true
+    },
+    {
+      "check": "retired_host_http",
+      "host": "bifrost.digitalx.srt",
+      "status": 404,
+      "pass": true
+    },
+    {
+      "check": "retired_host_https",
+      "host": "bifrost.digitalx.srt",
+      "status": 404,
+      "pass": true
+    },
+    {
+      "check": "retired_host_http",
+      "host": "dx.ai-vision.srt",
+      "status": 404,
+      "pass": true
+    },
+    {
+      "check": "retired_host_https",
+      "host": "dx.ai-vision.srt",
+      "status": 404,
+      "pass": true
+    },
+    {
+      "check": "retired_host_http",
+      "host": "iam.dxfa.srt",
+      "status": 404,
+      "pass": true
+    },
+    {
+      "check": "retired_host_https",
+      "host": "iam.dxfa.srt",
+      "status": 404,
+      "pass": true
+    },
+    {
+      "check": "retired_host_http",
+      "host": "key-portal.digitalx.srt",
+      "status": 404,
+      "pass": true
+    },
+    {
+      "check": "retired_host_https",
+      "host": "key-portal.digitalx.srt",
+      "status": 404,
+      "pass": true
+    },
+    {
+      "check": "retired_host_http",
+      "host": "llm.dxfa.srt",
+      "status": 404,
+      "pass": true
+    },
+    {
+      "check": "retired_host_https",
+      "host": "llm.dxfa.srt",
+      "status": 404,
+      "pass": true
+    },
+    {
+      "check": "retired_host_http",
+      "host": "srt-platform.ai",
+      "status": 404,
+      "pass": true
+    },
+    {
+      "check": "retired_host_https",
+      "host": "srt-platform.ai",
+      "status": 404,
+      "pass": true
+    },
+    {
+      "check": "retired_host_http",
+      "host": "test.digitaltransformation-fa.srt",
+      "status": 404,
+      "pass": true
+    },
+    {
+      "check": "retired_host_https",
+      "host": "test.digitaltransformation-fa.srt",
+      "status": 404,
+      "pass": true
+    }
+  ]
+}

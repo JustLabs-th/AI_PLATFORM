@@ -6,6 +6,14 @@ resolved.
 
 ## Completed
 
+- TIANYAN browser sign-in now shows only the SRT button (2026-11-30). Production frontend image `ai-frontend-v2:0.1.49-srt` is based on deployed revision `1ed320c`. A browser verified the button and redirect to Keycloak. The FA shared role includes the `tianyan` access role; 2 of 5 FA members have active TIANYAN accounts and both are existing System Administrators. Three accounts are still missing. The password API retains its current configuration.
+
+- Peeko/FA gateway retirement (2026-11-30): removed `peeko.ai`, `admin-digitaltransformation-fa.srt` and `digitaltransformation-fa.srt` by operator instruction. Active gateway: 8 names/IP entries, 39 routes. Backend domain remains for inspection login and existing callers. Production 41/41, retirement 34/34, smoke 10/10 and real backend clients 4/4 pass; graceful reload, backup retained. See `deploy/caddy/README.md`.
+
+- Shared gateway retirement cleanup (2026-11-30): Caddy now publishes 11 names/IP entries and 43 routes. Removed Bifrost/key portal/old LLM/IAM/test-FA, holiday/docs/legacy-admin routing, and the three old AI aliases at the operator's instruction. Material and both curing entries remain unchanged; IP-based access remains. Production verification 47/47, retirement checks 25/25, smoke 10/10 and real clients 5/5 pass. Graceful reload; backup retained. See `deploy/caddy/README.md`.
+
+- Shared gateway migrated to Caddy (2026-11-30): `.9:80/443` serves 19 names/IP entries and 66 routes using the original certificates. Retired IAM API-key exchange/cache and Bifrost body rewriting are omitted. Production verification 80/80 and real allowlisted clients 5/5 pass; nginx/canary remain stopped for rollback. Existing IAM/test-FA/holiday upstream problems remain. See `deploy/caddy/README.md`.
+
 - Gateway certificate compatibility (2026-11-05): dedicated SNI block serves `tianyan.ai.crt` for the new name while old AI names/IP/no-SNI retain `server.crt`. All 17 existing certificate fingerprints are preserved; TLS 1.2/1.3 and read-only AI/backend/LLM/Peeko checks pass. Known DNS/CORS/upstream issues and authenticated app/device checks remain pending. See `deploy/TIANYAN_DOMAIN_ALIAS.md` and `../cert/tools/verify-gateway-cert-compat.py`.
 
 - Peeko gateway publication (2026-10-21): `peeko.ai` -> `.13:8089`, `admin-digitaltransformation-fa.srt` -> `.13:8090` through `.9`, using the existing Root CA. Admin is restricted to workstation `192.168.89.222` by nginx and the service; UFW permits only gateway access to the application ports. Native D068 chat listener, secure cookies, Windows/eight-host aliases, HTTPS and per-client limit checks pass. Real authenticated sign-in/conversation remains untested. See `deploy/PEEKO_GATEWAY.md`.
@@ -50,6 +58,14 @@ resolved.
 - TIANYAN / “by piepie” branding is present in current frontend changes.
 
 ## In Progress
+
+- Eight-camera preview (2026-11-24, `1268f6j` / `.81.230`): local signalling multiplexes over
+  one same-origin WebSocket; native WebRTC callback reference cycles are removed. Original
+  native reproduces descriptor exhaustion/SIGSEGV with eight synthetic H.265 cameras; candidate
+  passes six rounds with flat idle descriptors, H.264 shared/passthrough and native self-tests.
+  Go/JS tests, vet/build and Linux arm64 socket tests pass except the known fixed-date retention
+  test. Candidate artifacts/paired rollback installer are staged only; real-camera browser
+  acceptance, installation and soak remain pending. See `docs/edge-preview-fix-2026-11-24.md`.
 
 - Edge release updates (2026-11-11, candidate Edge 1.9.42 / API 0.1.21 / UI 0.1.28):
   signed Agent/native bundles, System Admin release publication and manual requests,

@@ -1,0 +1,586 @@
+# Gateway 192.168.100.9; converted from live nginx on 2026-11-30.
+# No IAM API-key exchange/cache or Bifrost response-body substitution.
+{
+	admin localhost:{$CADDY_ADMIN_PORT:2019}
+	auto_https off
+	http_port {$CADDY_HTTP_PORT:80}
+	https_port {$CADDY_HTTPS_PORT:443}
+	default_sni 192.168.100.9
+	servers {
+		protocols h1 h2
+	}
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp "[?].*$" ""
+				request>headers delete
+			}
+		}
+	}
+}
+
+(internal_only) {
+	@outside not remote_ip 192.168.0.0/16 10.88.0.0/16
+	respond @outside 403
+}
+
+(safe_access_log) {
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp "[?].*$" ""
+				request>headers delete
+			}
+		}
+	}
+}
+
+(proxy_192_168_100_11_7312_1) {
+	reverse_proxy http://192.168.100.11:7312 {
+		header_up X-Real-IP {remote_host}
+		header_up -Authorization
+		header_up -X-Access-Token
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto https
+		transport http {
+			versions 1.1
+			max_response_header 1MiB
+			dial_timeout 5s
+			response_header_timeout 60s
+			read_timeout 60s
+			write_timeout 60s
+		}
+	}
+}
+
+(proxy_192_168_100_15_6001_2) {
+	reverse_proxy http://192.168.100.15:6001 {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Host {host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto https
+		flush_interval -1
+		stream_close_delay 5m
+		transport http {
+			versions 1.1
+			max_response_header 1MiB
+			dial_timeout 10s
+			response_header_timeout 600s
+			read_timeout 600s
+			write_timeout 600s
+		}
+	}
+}
+
+(proxy_192_168_100_11_3000_3) {
+	reverse_proxy http://192.168.100.11:3000 {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto https
+		flush_interval -1
+		stream_close_delay 5m
+		transport http {
+			versions 1.1
+			max_response_header 1MiB
+			dial_timeout 60s
+			response_header_timeout 60s
+			read_timeout 60s
+			write_timeout 60s
+		}
+	}
+}
+
+(proxy_192_168_100_6_3002_4) {
+	reverse_proxy http://192.168.100.6:3002 {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto https
+		transport http {
+			versions 1.1
+			max_response_header 1MiB
+			dial_timeout 60s
+			response_header_timeout 60s
+			read_timeout 60s
+			write_timeout 60s
+		}
+	}
+}
+
+(ai_routes) {
+	route {
+		import internal_only
+		handle /curing {
+			request_body {
+				max_size 20971520
+			}
+			import proxy_192_168_100_11_3000_3
+		}
+
+		handle /admin/python-packages* {
+			request_body {
+				max_size 20971520
+			}
+			import proxy_192_168_100_6_3002_4
+		}
+		handle /admin/edge-registry* {
+			request_body {
+				max_size 20971520
+			}
+			import proxy_192_168_100_6_3002_4
+		}
+		handle /admin/settings* {
+			request_body {
+				max_size 20971520
+			}
+			import proxy_192_168_100_6_3002_4
+		}
+		handle /api/material/* {
+			request_body {
+				max_size 20971520
+			}
+			uri path_regexp ^/api/material /api
+			reverse_proxy http://192.168.89.222:8081 {
+				header_up X-Real-IP {remote_host}
+				header_up X-Forwarded-For {remote_host}
+				header_up X-Forwarded-Proto https
+				flush_interval -1
+				stream_close_delay 5m
+				transport http {
+					versions 1.1
+					max_response_header 1MiB
+					dial_timeout 60s
+					response_header_timeout 3600s
+					read_timeout 3600s
+					write_timeout 60s
+				}
+			}
+		}
+		handle /admin/workers* {
+			request_body {
+				max_size 20971520
+			}
+			import proxy_192_168_100_6_3002_4
+		}
+
+		handle /api/curing/* {
+			request_body {
+				max_size 20971520
+			}
+			uri path_regexp ^/api/curing /api/v1
+			reverse_proxy http://192.168.100.11:7200 {
+				header_up X-Real-IP {remote_host}
+				header_up X-Forwarded-For {remote_host}
+				header_up X-Forwarded-Proto https
+				flush_interval -1
+				stream_close_delay 5m
+				transport http {
+					versions 1.1
+					max_response_header 1MiB
+					dial_timeout 60s
+					response_header_timeout 3600s
+					read_timeout 3600s
+					write_timeout 60s
+				}
+			}
+		}
+		handle /ai-bucket/* {
+			request_body {
+				max_size 2147483648
+			}
+			reverse_proxy http://192.168.100.5:9000 {
+				header_up X-Real-IP {remote_host}
+				header_up X-Forwarded-For {remote_host}
+				header_up X-Forwarded-Proto https
+				flush_interval -1
+				stream_close_delay 5m
+				transport http {
+					versions 1.1
+					max_response_header 1MiB
+					dial_timeout 60s
+					response_header_timeout 300s
+					read_timeout 300s
+					write_timeout 300s
+				}
+			}
+		}
+
+		handle /api/ai/* {
+			request_body {
+				max_size 2147483648
+			}
+			uri strip_prefix /api/ai
+			reverse_proxy http://192.168.100.5:8084 {
+				header_up X-Real-IP {remote_host}
+				header_up X-Forwarded-For {remote_host}
+				header_up X-Forwarded-Proto https
+				flush_interval -1
+				stream_close_delay 5m
+				transport http {
+					versions 1.1
+					max_response_header 1MiB
+					dial_timeout 60s
+					response_header_timeout 300s
+					read_timeout 300s
+					write_timeout 300s
+				}
+			}
+		}
+		handle /curing/* {
+			request_body {
+				max_size 20971520
+			}
+			import proxy_192_168_100_11_3000_3
+		}
+
+		handle /api/* {
+			request_body {
+				max_size 20971520
+			}
+			@options method OPTIONS
+			handle @options {
+				header Access-Control-Allow-Origin {http.request.header.Origin}
+				header Access-Control-Allow-Methods "GET, POST, PUT, DELETE, OPTIONS"
+				header Access-Control-Allow-Headers "Authorization, Content-Type"
+				header Access-Control-Max-Age 86400
+				respond 204
+			}
+			respond 404
+		}
+		handle {
+			request_body {
+				max_size 20971520
+			}
+			import proxy_192_168_100_6_3002_4
+		}
+	}
+}
+
+:{$CADDY_HTTP_PORT:80} {
+	@active host 192.168.100.9 ant-queen.digitalx.srt backend.digitaltransformation-fa.srt backend.dxfa.srt coolify.digitalx.srt home.digitalx.srt ragflow.digitalx.srt tianyan.ai
+	redir @active https://{host}{uri} 301
+	respond 404
+}
+
+https://192.168.100.9:{$CADDY_HTTPS_PORT:443} {
+	tls /etc/caddy/certs/server.crt /etc/caddy/certs/server.key {
+		protocols tls1.2 tls1.3
+	}
+	import safe_access_log
+	import ai_routes
+}
+
+https://tianyan.ai:{$CADDY_HTTPS_PORT:443} {
+	tls /etc/caddy/certs/tianyan.ai.crt /etc/caddy/certs/server.key {
+		protocols tls1.2 tls1.3
+	}
+	import safe_access_log
+	import ai_routes
+}
+
+https://backend.digitaltransformation-fa.srt:{$CADDY_HTTPS_PORT:443}, https://backend.dxfa.srt:{$CADDY_HTTPS_PORT:443} {
+	tls /etc/caddy/certs/backend.digitaltransformation-fa.srt.crt /etc/caddy/certs/backend.dxfa.srt.key {
+		protocols tls1.2 tls1.3
+	}
+	import safe_access_log
+	route {
+		import internal_only
+		handle /api/inspection/health/ready {
+			@denied0 not remote_ip 192.168.100.6 192.168.100.15
+			respond @denied0 403
+			request_body {
+				max_size 1048576
+			}
+			rewrite * /health/ready
+			reverse_proxy http://192.168.100.11:7311 {
+				header_up -Authorization
+				header_up -X-Access-Token
+				header_up X-Forwarded-For {remote_host}
+				header_up X-Forwarded-Proto https
+				transport http {
+					versions 1.1
+					max_response_header 1MiB
+					dial_timeout 5s
+					response_header_timeout 30s
+					read_timeout 30s
+					write_timeout 60s
+				}
+			}
+		}
+		handle /api/curing/health/ready {
+			@denied1 not remote_ip 192.168.100.6 192.168.100.15
+			respond @denied1 403
+			request_body {
+				max_size 1048576
+			}
+			rewrite * /health/ready
+			reverse_proxy http://192.168.100.11:7312 {
+				header_up -Authorization
+				header_up -X-Access-Token
+				header_up X-Forwarded-For {remote_host}
+				header_up X-Forwarded-Proto https
+				transport http {
+					versions 1.1
+					max_response_header 1MiB
+					dial_timeout 5s
+					response_header_timeout 30s
+					read_timeout 30s
+					write_timeout 60s
+				}
+			}
+		}
+		handle /api/curing/files {
+			@denied2 not remote_ip 192.168.100.6 192.168.100.15
+			respond @denied2 403
+			request_body {
+				max_size 11534336
+			}
+			rewrite * /files
+			import proxy_192_168_100_11_7312_1
+		}
+		handle /auth/api/login {
+			log_skip
+			request_body {
+				max_size 1048576
+			}
+			rewrite * /api/login
+			reverse_proxy http://192.168.75.16:8001 {
+				header_up Host 192.168.75.16:8001
+				header_up X-Real-IP {remote_host}
+				header_up X-Forwarded-Host {host}
+				header_up -X-Access-Token
+				header_up X-Forwarded-For {remote_host}
+				header_up X-Forwarded-Proto https
+				transport http {
+					versions 1.1
+					max_response_header 1MiB
+					dial_timeout 5s
+					response_header_timeout 30s
+					read_timeout 30s
+					write_timeout 30s
+				}
+			}
+		}
+		handle /api/curing/static/uploads/* {
+			@denied4 not remote_ip 192.168.100.6 192.168.100.15
+			respond @denied4 403
+			request_body {
+				max_size 1048576
+			}
+			uri path_regexp ^/api/curing/static/uploads /static/uploads
+			import proxy_192_168_100_11_7312_1
+		}
+		handle /api/inspection/idmetal/* {
+			@denied5 not remote_ip 192.168.100.6 192.168.100.15
+			respond @denied5 403
+			request_body {
+				max_size 1048576
+			}
+			uri path_regexp ^/api/inspection/idmetal /inspection
+			reverse_proxy http://192.168.100.11:7311 {
+				header_up X-Real-IP {remote_host}
+				header_up -Authorization
+				header_up -X-Access-Token
+				header_up X-Forwarded-For {remote_host}
+				header_up X-Forwarded-Proto https
+				transport http {
+					versions 1.1
+					max_response_header 1MiB
+					dial_timeout 5s
+					response_header_timeout 60s
+					read_timeout 60s
+					write_timeout 60s
+				}
+			}
+		}
+		handle /api/curing/idmetal/* {
+			@denied6 not remote_ip 192.168.100.6 192.168.100.15
+			respond @denied6 403
+			request_body {
+				max_size 11534336
+			}
+			uri path_regexp ^/api/curing/idmetal /idmetal
+			import proxy_192_168_100_11_7312_1
+		}
+		handle {
+			request_body {
+				max_size 1048576
+			}
+			reverse_proxy http://192.168.100.11:7310 {
+				header_up X-Real-IP {remote_host}
+				header_up -X-Access-Token
+				header_up X-Forwarded-For {remote_host}
+				header_up X-Forwarded-Proto https
+				transport http {
+					versions 1.1
+					max_response_header 1MiB
+					dial_timeout 5s
+					response_header_timeout 30s
+					read_timeout 30s
+					write_timeout 30s
+				}
+			}
+		}
+	}
+}
+
+https://ragflow.digitalx.srt:{$CADDY_HTTPS_PORT:443} {
+	tls /etc/caddy/certs/ragflow.digitalx.srt.crt /etc/caddy/certs/ragflow.digitalx.srt.key {
+		protocols tls1.2 tls1.3
+	}
+	route {
+		import internal_only
+		handle {
+			request_body {
+				max_size 1073741824
+			}
+			reverse_proxy http://192.168.100.25:80 {
+				header_up X-Real-IP {remote_host}
+				header_up X-Forwarded-Host {host}
+				header_up X-Forwarded-For {remote_host}
+				header_up X-Forwarded-Proto https
+				flush_interval -1
+				stream_close_delay 5m
+				transport http {
+					versions 1.1
+					max_response_header 1MiB
+					dial_timeout 10s
+					response_header_timeout 3600s
+					read_timeout 3600s
+					write_timeout 3600s
+				}
+			}
+		}
+	}
+}
+
+https://home.digitalx.srt:{$CADDY_HTTPS_PORT:443} {
+	tls /etc/caddy/certs/digitalx-gateway.crt /etc/caddy/certs/digitalx-gateway.key {
+		protocols tls1.2 tls1.3
+	}
+	route {
+		import internal_only
+		handle {
+			request_body {
+				max_size 20971520
+			}
+			reverse_proxy http://192.168.100.15:7575 {
+				header_up X-Real-IP {remote_host}
+				header_up X-Forwarded-Host {host}
+				header_up X-Forwarded-For {remote_host}
+				header_up X-Forwarded-Proto https
+				flush_interval -1
+				stream_close_delay 5m
+				transport http {
+					versions 1.1
+					max_response_header 1MiB
+					dial_timeout 10s
+					response_header_timeout 600s
+					read_timeout 600s
+					write_timeout 600s
+				}
+			}
+		}
+	}
+}
+
+https://coolify.digitalx.srt:{$CADDY_HTTPS_PORT:443} {
+	tls /etc/caddy/certs/digitalx-gateway.crt /etc/caddy/certs/digitalx-gateway.key {
+		protocols tls1.2 tls1.3
+	}
+	route {
+		import internal_only
+		handle /terminal/ws* {
+			request_body {
+				max_size 20971520
+			}
+			reverse_proxy http://192.168.100.15:6002 {
+				header_up X-Real-IP {remote_host}
+				header_up X-Forwarded-Host {host}
+				header_up X-Forwarded-For {remote_host}
+				header_up X-Forwarded-Proto https
+				flush_interval -1
+				stream_close_delay 5m
+				transport http {
+					versions 1.1
+					max_response_header 1MiB
+					dial_timeout 10s
+					response_header_timeout 600s
+					read_timeout 600s
+					write_timeout 600s
+				}
+			}
+		}
+		handle /app/* {
+			request_body {
+				max_size 20971520
+			}
+			import proxy_192_168_100_15_6001_2
+		}
+		handle /apps* {
+			request_body {
+				max_size 20971520
+			}
+			import proxy_192_168_100_15_6001_2
+		}
+		handle {
+			request_body {
+				max_size 20971520
+			}
+			reverse_proxy http://192.168.100.15:8000 {
+				header_up X-Real-IP {remote_host}
+				header_up X-Forwarded-Host {host}
+				header_up X-Forwarded-For {remote_host}
+				header_up X-Forwarded-Proto https
+				flush_interval -1
+				stream_close_delay 5m
+				transport http {
+					versions 1.1
+					max_response_header 1MiB
+					dial_timeout 10s
+					response_header_timeout 600s
+					read_timeout 600s
+					write_timeout 600s
+				}
+			}
+		}
+	}
+}
+
+https://ant-queen.digitalx.srt:{$CADDY_HTTPS_PORT:443} {
+	tls /etc/caddy/certs/ant-queen.digitalx.srt.crt /etc/caddy/certs/ant-queen.digitalx.srt.key {
+		protocols tls1.2 tls1.3
+	}
+	route {
+		import internal_only
+		handle {
+			request_body {
+				max_size 20971520
+			}
+			reverse_proxy http://192.168.100.13:8080 {
+				header_up X-Forwarded-For {remote_host}
+				header_up X-Forwarded-Proto https
+				flush_interval -1
+				stream_close_delay 5m
+				transport http {
+					versions 1.1
+					max_response_header 1MiB
+					dial_timeout 10s
+					response_header_timeout 900s
+					read_timeout 900s
+					write_timeout 900s
+				}
+			}
+		}
+	}
+}
+
+# Unknown/retired hosts never fall through to a surviving application.
+:{$CADDY_HTTPS_PORT:443} {
+    tls /etc/caddy/certs/server.crt /etc/caddy/certs/server.key {
+        protocols tls1.2 tls1.3
+    }
+    respond 404
+}

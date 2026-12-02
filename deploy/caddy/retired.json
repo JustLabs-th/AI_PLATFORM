@@ -1,0 +1,44 @@
+{
+  "hosts": [
+    "admin-digitaltransformation-fa.srt",
+    "ai.dxfa.srt",
+    "bifrost.digitalx.srt",
+    "digitaltransformation-fa.srt",
+    "dx.ai-vision.srt",
+    "iam.dxfa.srt",
+    "key-portal.digitalx.srt",
+    "llm.dxfa.srt",
+    "peeko.ai",
+    "srt-platform.ai",
+    "test.digitaltransformation-fa.srt"
+  ],
+  "ai_paths": [
+    "/admin",
+    "/docs",
+    "/docs/",
+    "/holiday/",
+    "/holiday/api/"
+  ],
+  "kept_ai_paths": [
+    "/api/material/",
+    "/curing",
+    "/curing/",
+    "/api/curing/"
+  ],
+  "active_hosts": [
+    "192.168.100.9",
+    "ant-queen.digitalx.srt",
+    "backend.digitaltransformation-fa.srt",
+    "backend.dxfa.srt",
+    "coolify.digitalx.srt",
+    "home.digitalx.srt",
+    "ragflow.digitalx.srt",
+    "tianyan.ai"
+  ],
+  "active_application_routes": 39,
+  "additional_absent_upstreams": [
+    "192.168.100.13:8089",
+    "192.168.100.13:8090",
+    "192.168.100.6:3003"
+  ]
+}

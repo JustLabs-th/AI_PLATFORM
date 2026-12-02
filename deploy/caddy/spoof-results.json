@@ -1,0 +1,54 @@
+{
+  "passed": 8,
+  "total": 8,
+  "results": [
+    {
+      "check": "spoofed_ip_denied",
+      "host": "tianyan.ai",
+      "status": 403,
+      "pass": true
+    },
+    {
+      "check": "spoofed_ip_denied",
+      "host": "tianyan.ai",
+      "status": 403,
+      "pass": true
+    },
+    {
+      "check": "spoofed_ip_denied",
+      "host": "peeko.ai",
+      "status": 403,
+      "pass": true
+    },
+    {
+      "check": "spoofed_ip_denied",
+      "host": "peeko.ai",
+      "status": 403,
+      "pass": true
+    },
+    {
+      "check": "spoofed_ip_denied",
+      "host": "admin-digitaltransformation-fa.srt",
+      "status": 403,
+      "pass": true
+    },
+    {
+      "check": "spoofed_ip_denied",
+      "host": "admin-digitaltransformation-fa.srt",
+      "status": 403,
+      "pass": true
+    },
+    {
+      "check": "spoofed_ip_denied",
+      "host": "backend.digitaltransformation-fa.srt",
+      "status": 403,
+      "pass": true
+    },
+    {
+      "check": "spoofed_ip_denied",
+      "host": "backend.digitaltransformation-fa.srt",
+      "status": 403,
+      "pass": true
+    }
+  ]
+}
