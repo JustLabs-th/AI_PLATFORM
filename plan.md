@@ -2202,6 +2202,18 @@ duration; stable error code; redacted error message; core resource metrics.
 - Cutover backed up the original config and Compose at `/home/jmadmin/gateway/backups/caddy-cutover-20261130T051846Z`; nginx and canary are retained stopped. `deploy/caddy/switch.sh` auto-restores nginx on smoke failure; `rollback.sh --execute` restores it manually. No real authenticated sign-in, production signed download or 2-GB upload was performed. IAM/test-FA/holiday upstream availability remains outside this migration.
 
 
+### 2026-12-02 (Cameras node: saving the converted node left the old Camera nodes in the saved draft; frontend) — Built, not committed or deployed (frontend 0.1.57, platform 0.1.109)
+
+- Report (user, converting a workflow): saving the new Cameras node showed `cameras[0].camera_key: camera cam01-curing-unit3 is configured more than once`.
+- Cause: the per-node "Save node" stores one node onto the last saved draft and, by design, leaves other unsaved edits (including removals) unsaved. A conversion
+  removes the Camera nodes in the editor and adds the Cameras node, so saving only the Cameras node stored it next to the still-saved Camera nodes: every camera was
+  listed twice. The backend was right to refuse that draft. My earlier tests covered the conversion and the backend expansion, not this save path. The inconsistent
+  draft was saved (a draft save does not validate the graph), so it stays until the workflow is saved in full; nothing was published and no deployment was touched.
+- Fix: the draft built by "Save node" moved to `lib/workflowEditor/saveNode.ts` (`draftWithSavedNode`, tested). Saving a Cameras node now also saves the removal of the
+  Camera nodes the editor no longer has (and their edges); other nodes and edits are handled as before. 8 tests; with the rule disabled two of them fail.
+- Verification: frontend `npm test` 154 pass, `tsc` and eslint clean on the touched files. Not exercised in a browser.
+- For a workflow already in that state: **Save draft** (the full save at the top) writes the removals and the draft is consistent again.
+
 ### 2026-12-02 (Cameras node, batch 3 of 3: convert existing workflows, Measure, logic generator; Phase 14 + ai-service) — Deployed 2026-12-02 (ai-service 0.1.46, frontend 0.1.56, platform 0.1.108)
 
 - Convert: a workflow with an Edge that lists its cameras as Camera nodes shows a banner with **Convert to a Cameras node…**. `planCameraConversion`

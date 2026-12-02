@@ -28,6 +28,7 @@ import {
   undoEdit,
   type EditHistory,
 } from "@/lib/workflowEditor/editHistory";
+import { draftWithSavedNode } from "@/lib/workflowEditor/saveNode";
 
 const SEED_TYPES = ["camera", "model", "event"] as const;
 /** A workflow that has an Edge gets one Cameras node (ADR 012) instead of a Camera node. */
@@ -475,22 +476,8 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
   const saveNode = useCallback(
     async (nodeId: string): Promise<boolean> => {
       if (!savedDefinition) return false;
-      const node = current.nodes.find((n) => n.id === nodeId);
-      if (!node) return false;
-      const exists = savedDefinition.nodes.some((n) => n.id === nodeId);
-      const savedEdgeIds = new Set(savedDefinition.edges.map((e) => e.id));
-      const draft: ApiDefinition = {
-        ...savedDefinition,
-        nodes: exists
-          ? savedDefinition.nodes.map((n) => (n.id === nodeId ? node : n))
-          : [...savedDefinition.nodes, node],
-        edges: [
-          ...savedDefinition.edges,
-          ...current.edges.filter(
-            (e) => (e.source === nodeId || e.target === nodeId) && !savedEdgeIds.has(e.id)
-          ),
-        ],
-      };
+      const draft = draftWithSavedNode(savedDefinition, current, nodeId);
+      if (!draft) return false;
       setSavingNodeId(nodeId);
       try {
         return await persist(draft);
