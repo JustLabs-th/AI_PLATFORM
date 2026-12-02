@@ -2173,7 +2173,7 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
-### 2026-12-02 (Cameras node, batch 1 of 3: backend contract and expansion; Phase 14 + ai-service) — Built, not committed or deployed (ai-service 0.1.43, platform 0.1.105)
+### 2026-12-02 (Cameras node, batch 1 of 3: backend contract and expansion; Phase 14 + ai-service) — Deployed 2026-12-02 (ai-service 0.1.43, platform 0.1.105)
 
 - Decision (user, 2026-12-02; ADR 012): authors get one Cameras node (shared settings + the Edge's cameras, each on or off with its own
   zones, zones drawn in a modal opened from the camera's row). The runtime contract does not change: `expandCameraGroups`
@@ -2190,6 +2190,7 @@ duration; stable error code; redacted error message; core resource metrics.
   shape Curing-Unit 3 and 7 have today (per-camera node, `fps`, `reconnect`, `zones`, `edge_id`, `camera_key`, binding to main) as a
   Cameras node and asserts the expansion equals it node for node, edge for edge, and passes the existing graph validation; three rules
   were broken on purpose and the tests failed. Not run against the real definitions of those workflows (that is batch 3).
+- Deployed from a clean HEAD worktree (`4c65399`), no migration, backend only: ai-service 0.1.43 on 100.5, `/health` 200, `.env` kept as `.env.bak-0.1.42`; anonymous POST validate, PUT draft and POST versions still answer 401 through the gateway. A definition with no Cameras node is returned byte for byte by `expandCameraGroups`, so every existing workflow validates and publishes as before; nobody has exercised a real validate or publish since the deploy (needs a login).
 - Limitations: a plain Camera node and a Cameras node can coexist in one definition (keys and camera_keys are checked against each other);
   the editor's Deploy dialog compares the published definition with the draft, which now always differs for a grouped draft, so it
   republishes on every deploy (the version hash deduplicates the identical definition, so no new version appears);
