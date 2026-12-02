@@ -2202,7 +2202,7 @@ duration; stable error code; redacted error message; core resource metrics.
 - Cutover backed up the original config and Compose at `/home/jmadmin/gateway/backups/caddy-cutover-20261130T051846Z`; nginx and canary are retained stopped. `deploy/caddy/switch.sh` auto-restores nginx on smoke failure; `rollback.sh --execute` restores it manually. No real authenticated sign-in, production signed download or 2-GB upload was performed. IAM/test-FA/holiday upstream availability remains outside this migration.
 
 
-### 2026-12-02 (Cameras node, batch 3 of 3: convert existing workflows, Measure, logic generator; Phase 14 + ai-service) — Built, not committed or deployed (ai-service 0.1.46, frontend 0.1.56, platform 0.1.108)
+### 2026-12-02 (Cameras node, batch 3 of 3: convert existing workflows, Measure, logic generator; Phase 14 + ai-service) — Deployed 2026-12-02 (ai-service 0.1.46, frontend 0.1.56, platform 0.1.108)
 
 - Convert: a workflow with an Edge that lists its cameras as Camera nodes shows a banner with **Convert to a Cameras node…**. `planCameraConversion`
   (`lib/workflowEditor/convertCameras.ts`) keeps each camera's old node key as its name in logic, its camera and its zones, puts the Cameras node where the
@@ -2222,6 +2222,7 @@ duration; stable error code; redacted error message; core resource metrics.
   zones, settings), the other nodes, the bindings to main and the validation result are identical to what the runtime has now. Curing-Unit 3 and 7 converted with no
   warnings (all their settings agree). A copy with a zone removed and a camera renamed made the test fail. Five workflows without an Edge were skipped.
 - Verification: `go build`, `go vet`, `go test ./...` (only the known `quicksetup` failure), frontend `npm test` 145 pass, eslint and `tsc` clean. Not exercised in a browser.
+- Deployed from a clean HEAD worktree (`218332e`), no migration. ai-service 0.1.46 on 100.5: `/health` 200, `.env` kept as `.env.bak-0.1.45`; anonymous GET logic-context, POST generate-code and POST validate answer 401 through the gateway. Frontend `ai-frontend-v2:0.1.56-srt` on 100.6 (built with `NEXT_PUBLIC_AI_API_BASE_URL=https://tianyan.ai/api/ai`, checked in the bundle): healthy, `https://tianyan.ai/` 200, the bundle contains "Convert to a Cameras node", compose saved as `docker-compose.yml.bak-0.1.55-srt`. Nobody has used the convert button in a browser yet.
 - Not done on purpose: no workflow was converted. Deploy's republish check was left alone (the version hash already deduplicates an identical definition). Converting
   changes the node ids, so the first publish after converting is a new version of the same runtime content; deploying it restarts that Edge's deployment, so do it
   at a time the detection may pause (Curing-Unit 3 is running).
