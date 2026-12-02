@@ -2,31 +2,15 @@
 
 import { useState } from "react";
 import { Dialog } from "@/components/ui/Dialog";
+import { DeploymentList } from "@/components/projects/workflow/editor/DeploymentList";
 import { DeploymentStatusView } from "@/components/projects/workflow/editor/DeploymentStatusView";
-import { useDeploymentStatusTab, TERMINAL_DEPLOYMENT_STATUSES } from "@/hooks/useDeploymentStatusTab";
+import { useDeploymentStatusTab } from "@/hooks/useDeploymentStatusTab";
 import type { WorkflowDeployment } from "@/lib/deploymentsApi";
 
 interface DeployStatusTabProps {
   projectKey: string;
   workflowKey: string;
   active: boolean;
-}
-
-const STATUS_BADGE: Record<string, string> = {
-  running: "badge-success",
-  deployed: "badge-success",
-  failed: "badge-error",
-  stopped: "badge-ghost",
-};
-
-function relativeTime(iso?: string): string {
-  if (!iso) return "";
-  const diffMin = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
-  if (diffMin < 1) return "just now";
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.round(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.round(diffHr / 24)}d ago`;
 }
 
 export function DeployStatusTab({ projectKey, workflowKey, active }: DeployStatusTabProps) {
@@ -76,49 +60,18 @@ export function DeployStatusTab({ projectKey, workflowKey, active }: DeployStatu
 
   return (
     <div className="flex flex-col gap-4 md:flex-row">
-      <ul className="menu w-full shrink-0 rounded-box border border-base-300 bg-base-100 p-1 md:w-72">
-        {deployments.map((deployment) => {
-          const edge = edges.find((e) => e.id === deployment.edge_id);
-          const version = versions.find((v) => v.id === deployment.workflow_version_id);
-          const canStop = !TERMINAL_DEPLOYMENT_STATUSES.has(deployment.status);
-          return (
-            <li key={deployment.id}>
-              <div className={`flex items-center justify-between gap-2 ${selectedId === deployment.id ? "active" : ""}`}>
-                <button
-                  type="button"
-                  onClick={() => setSelectedId(deployment.id)}
-                  className="flex min-w-0 flex-1 flex-col items-start gap-0.5 text-left"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <span className="truncate text-sm font-semibold">
-                      {edge?.name || edge?.edge_key || deployment.edge_id}
-                    </span>
-                    <span className={`badge badge-xs ${STATUS_BADGE[deployment.status] ?? "badge-ghost"}`}>
-                      {deployment.status}
-                    </span>
-                  </span>
-                  <span className="text-xs text-base-content/50">
-                    {version ? `v${version.version_num}` : ""} &middot; {relativeTime(deployment.updated_at)}
-                  </span>
-                </button>
-                {canStop && (
-                  <button
-                    type="button"
-                    disabled={stoppingId === deployment.id}
-                    onClick={() => {
-                      setStopError("");
-                      setStopTarget(deployment);
-                    }}
-                    className="btn btn-ghost btn-xs text-error"
-                  >
-                    Stop
-                  </button>
-                )}
-              </div>
-            </li>
-          );
-        })}
-      </ul>
+      <DeploymentList
+        deployments={deployments}
+        edges={edges}
+        versions={versions}
+        selectedId={selectedId}
+        stoppingId={stoppingId}
+        onSelect={setSelectedId}
+        onStop={(deployment) => {
+          setStopError("");
+          setStopTarget(deployment);
+        }}
+      />
 
       <div className="min-w-0 flex-1">
         {selectedId ? (
