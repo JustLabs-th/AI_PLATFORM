@@ -17,6 +17,8 @@ interface NodeSetupTabProps {
   tools: ToolManifest[];
   nodes: FlowNode<FlowData>[];
   edges: EdgeWithCameras[];
+  /** The workflow's own Edge: Camera nodes are locked to it. Null only for a legacy workflow. */
+  workflowEdgeId: string | null;
   onAddNode: (tool: ToolManifest) => void;
   onUpdateConfig: (nodeId: string, config: Record<string, unknown>) => void;
   onRemoveNode: (nodeId: string) => void;
@@ -50,6 +52,7 @@ export function NodeSetupTab({
   tools,
   nodes,
   edges,
+  workflowEdgeId,
   onAddNode,
   onUpdateConfig,
   onRemoveNode,
@@ -149,6 +152,7 @@ export function NodeSetupTab({
                         nodeKey={String(node.data.nodeKey ?? node.id)}
                         config={config}
                         edges={edges}
+                        lockedEdgeId={workflowEdgeId}
                         onChange={(next) => onUpdateConfig(node.id, next)}
                       />
                     ) : node.data.toolType === "http" ? (

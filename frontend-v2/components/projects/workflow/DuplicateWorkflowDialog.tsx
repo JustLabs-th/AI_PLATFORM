@@ -2,49 +2,72 @@
 
 import { useState, type FormEvent } from "react";
 import { Dialog } from "@/components/ui/Dialog";
+import { EdgePicker } from "@/components/projects/workflow/EdgePicker";
+import type { ProjectEdge } from "@/lib/projectEdgesApi";
 import type { Workflow } from "@/lib/workflowApi";
 
 interface DuplicateWorkflowDialogProps {
   /** The workflow being copied; null keeps the dialog closed. */
   source: Workflow | null;
+  /** Edges no workflow holds yet (one Edge, one workflow). */
+  freeEdges: ProjectEdge[];
   onClose: () => void;
-  onDuplicate: (sourceKey: string, input: { name: string; description: string }) => Promise<Workflow>;
+  onDuplicate: (
+    sourceKey: string,
+    input: { name: string; description: string; edgeId: string }
+  ) => Promise<Workflow>;
 }
 
 /** Name the copy, then create it. Mounted per source, so the form resets for each workflow. */
-export function DuplicateWorkflowDialog({ source, onClose, onDuplicate }: DuplicateWorkflowDialogProps) {
+export function DuplicateWorkflowDialog({
+  source,
+  freeEdges,
+  onClose,
+  onDuplicate,
+}: DuplicateWorkflowDialogProps) {
   return (
     <Dialog
       open={source !== null}
       onClose={onClose}
       title="Duplicate workflow"
-      description="Copies the draft for use on another Edge. Zones and the camera binding are cleared, so choose the new camera and draw its zones again."
+      description="Copies the draft onto a free Edge. Zones and the camera are cleared, so choose a camera of that Edge and draw its zones again."
     >
-      {source && <DuplicateForm key={source.id} source={source} onClose={onClose} onDuplicate={onDuplicate} />}
+      {source && (
+        <DuplicateForm
+          key={source.id}
+          source={source}
+          freeEdges={freeEdges}
+          onClose={onClose}
+          onDuplicate={onDuplicate}
+        />
+      )}
     </Dialog>
   );
 }
 
 function DuplicateForm({
   source,
+  freeEdges,
   onClose,
   onDuplicate,
 }: {
   source: Workflow;
+  freeEdges: ProjectEdge[];
   onClose: () => void;
   onDuplicate: DuplicateWorkflowDialogProps["onDuplicate"];
 }) {
   const [name, setName] = useState(`${source.name} (copy)`);
+  const [edgeId, setEdgeId] = useState(freeEdges.length === 1 ? freeEdges[0].id : "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!name.trim() || saving) return;
+    if (!name.trim() || !edgeId || saving) return;
     setSaving(true);
     setError(null);
     try {
-      await onDuplicate(source.workflow_key, { name, description: source.description ?? "" });
+      await onDuplicate(source.workflow_key, { name, description: source.description ?? "", edgeId });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to duplicate workflow.");
@@ -71,11 +94,16 @@ function DuplicateForm({
           className="input w-full"
         />
       </label>
+      <EdgePicker edges={freeEdges} value={edgeId} onChange={setEdgeId} />
       <div className="modal-action mt-2">
         <button type="button" onClick={onClose} className="btn btn-ghost btn-sm">
           Cancel
         </button>
-        <button type="submit" disabled={saving} className="btn btn-primary btn-sm">
+        <button
+          type="submit"
+          disabled={saving || freeEdges.length === 0}
+          className="btn btn-primary btn-sm"
+        >
           {saving && <span className="loading loading-spinner loading-xs" />}
           Duplicate
         </button>

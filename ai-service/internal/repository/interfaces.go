@@ -141,6 +141,8 @@ type EdgeRepository interface {
 	// UpdateEdgeName changes only the display name; edge_key, token and assignment are untouched.
 	UpdateEdgeName(ctx context.Context, id, name string) error
 	HasActiveEdgeDeployments(ctx context.Context, id string) (bool, error)
+	// HasLiveWorkflow reports whether a non-archived workflow belongs to the Edge.
+	HasLiveWorkflow(ctx context.Context, id string) (bool, error)
 	DeleteEdge(ctx context.Context, id string) error
 
 	CreateCamera(ctx context.Context, c *domain.Camera) error
@@ -303,6 +305,9 @@ type WorkflowRepository interface {
 	// SaveDraft is optimistic-locked on expectedUpdatedAt; returns ErrConflict if stale.
 	SaveDraft(ctx context.Context, id string, draftJSON []byte, updatedBy string, expectedUpdatedAt time.Time) (newUpdatedAt time.Time, err error)
 	UpdateWorkflowStatus(ctx context.Context, id, status, updatedBy string) error
+	// AssignWorkflowEdge sets the Edge of a workflow that has none; false when it already has one.
+	// ErrEdgeTaken when another live workflow owns the Edge.
+	AssignWorkflowEdge(ctx context.Context, id, edgeID, updatedBy string) (assigned bool, err error)
 	// CountWorkflowDeployments counts the deployments of every version of a workflow:
 	// live = any status except removed, total = all rows (a removed row still
 	// references its version, and its Events, so it still blocks a hard delete).

@@ -886,6 +886,8 @@ type CreateWorkflowInput struct {
 		WorkflowKey string `json:"workflow_key"`
 		Name        string `json:"name"`
 		Description string `json:"description,omitempty"`
+		// EdgeID is the Edge this workflow runs on (one Edge, one workflow); required.
+		EdgeID string `json:"edge_id"`
 	}
 }
 
@@ -1165,7 +1167,8 @@ type CreateDeploymentInput struct {
 	ProjectKey string `path:"project_key"`
 	Body       struct {
 		WorkflowVersionID string          `json:"workflow_version_id"`
-		EdgeID            string          `json:"edge_id"`
+		// EdgeID is optional: a deployment always runs on its workflow's own Edge.
+		EdgeID          string          `json:"edge_id,omitempty"`
 		ModelVersionID    string          `json:"model_version_id,omitempty"`
 		ParameterValues   json.RawMessage `json:"parameter_values,omitempty"`
 		SecretBindings    json.RawMessage `json:"secret_bindings,omitempty"`
@@ -1343,6 +1346,7 @@ func NewWorkflowHandler(api huma.API, router chi.Router, workflowUC *workflowuc.
 	}, h.getWorkflow)
 
 	h.registerDeleteWorkflow(api)
+	h.registerAssignWorkflowEdge(api)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "save-workflow-draft",
@@ -1759,14 +1763,21 @@ func (h *WorkflowHandler) createWorkflow(ctx context.Context, input *CreateWorkf
 	if err := h.projectUC.Authorize(ctx, p.ID, caller, domain.ProjectActionUpdate); err != nil {
 		return nil, huma.Error403Forbidden("access denied")
 	}
+	if err := h.requireProjectEdge(ctx, p.ID, input.Body.EdgeID); err != nil {
+		return nil, err
+	}
 	w, err := h.workflowUC.CreateWorkflow(ctx, workflowuc.CreateWorkflowParams{
 		ProjectID:   p.ID,
 		WorkflowKey: input.Body.WorkflowKey,
 		Name:        input.Body.Name,
 		Description: input.Body.Description,
 		CreatedBy:   claims.UserID,
+		EdgeID:      input.Body.EdgeID,
 	})
 	if err != nil {
+		if errors.Is(err, workflowuc.ErrEdgeTaken) || errors.Is(err, workflowuc.ErrConflict) {
+			return nil, workflowEdgeError(err)
+		}
 		return nil, huma.Error500InternalServerError("failed to create workflow")
 	}
 	out := &WorkflowOutput{}
@@ -1801,6 +1812,9 @@ func (h *WorkflowHandler) saveDraft(ctx context.Context, input *SaveDraftInput) 
 		return nil, huma.Error403Forbidden("access denied")
 	}
 	input.Body.DraftJSON = normalizeVisionWorkflowRuntime(input.Body.DraftJSON)
+	if w.EdgeID != nil {
+		input.Body.DraftJSON = lockCameraEdge(input.Body.DraftJSON, *w.EdgeID)
+	}
 	if securityErrors := validateDraftSecrets([]byte(input.Body.DraftJSON)); len(securityErrors) > 0 {
 		detail, _ := json.Marshal(securityErrors)
 		return nil, huma.Error422UnprocessableEntity("workflow draft contains plaintext credentials: " + string(detail))
@@ -1822,11 +1836,15 @@ func (h *WorkflowHandler) validateWorkflow(ctx context.Context, input *ValidateI
 	if err != nil {
 		return nil, err
 	}
-	if _, _, err := h.resolveWorkflow(ctx, input.ProjectKey, input.WorkflowKey, caller); err != nil {
+	_, w, err := h.resolveWorkflow(ctx, input.ProjectKey, input.WorkflowKey, caller)
+	if err != nil {
 		return nil, err
 	}
 	input.Body.DefinitionJSON = backfillNodeToolKeys(input.Body.DefinitionJSON)
 	input.Body.DefinitionJSON = normalizeVisionWorkflowRuntime(input.Body.DefinitionJSON)
+	if w.EdgeID != nil {
+		input.Body.DefinitionJSON = lockCameraEdge(input.Body.DefinitionJSON, *w.EdgeID)
+	}
 	result := validateWorkflowGraph([]byte(input.Body.DefinitionJSON))
 	out := &ValidateOutput{}
 	out.Body.Data = result
@@ -1851,6 +1869,9 @@ func (h *WorkflowHandler) publishVersion(ctx context.Context, input *PublishVers
 	// 1. Validate graph structure.
 	input.Body.DefinitionJSON = backfillNodeToolKeys(input.Body.DefinitionJSON)
 	input.Body.DefinitionJSON = normalizeVisionWorkflowRuntime(input.Body.DefinitionJSON)
+	if w.EdgeID != nil {
+		input.Body.DefinitionJSON = lockCameraEdge(input.Body.DefinitionJSON, *w.EdgeID)
+	}
 	graphResult := validateWorkflowGraph([]byte(input.Body.DefinitionJSON))
 	if !graphResult.Valid {
 		errDetail, _ := json.Marshal(graphResult.Errors)
@@ -3316,10 +3337,6 @@ func (h *WorkflowHandler) createDeployment(ctx context.Context, input *CreateDep
 	if err := h.projectUC.Authorize(ctx, p.ID, caller, domain.ProjectActionUpdate); err != nil {
 		return nil, huma.Error403Forbidden("access denied")
 	}
-	edge, err := h.edgeUC.GetByID(ctx, input.Body.EdgeID)
-	if err != nil || edge == nil || edge.AssignedProjectID() != p.ID {
-		return nil, huma.Error404NotFound("edge not found")
-	}
 	version, err := h.workflowUC.GetWorkflowVersionByID(ctx, input.Body.WorkflowVersionID)
 	if err != nil {
 		return nil, huma.Error404NotFound("workflow version not found")
@@ -3327,6 +3344,14 @@ func (h *WorkflowHandler) createDeployment(ctx context.Context, input *CreateDep
 	workflow, err := h.workflowUC.GetWorkflowByID(ctx, version.WorkflowID)
 	if err != nil || workflow.ProjectID != p.ID {
 		return nil, huma.Error404NotFound("workflow version not found")
+	}
+	edgeID, err := resolveDeploymentEdge(workflow.EdgeID, input.Body.EdgeID)
+	if err != nil {
+		return nil, huma.Error422UnprocessableEntity(err.Error())
+	}
+	edge, err := h.edgeUC.GetByID(ctx, edgeID)
+	if err != nil || edge == nil || edge.AssignedProjectID() != p.ID {
+		return nil, huma.Error404NotFound("edge not found")
 	}
 	// The workflow version was already validated against the graph rules in
 	// force when it was published, and published versions are immutable. Do
@@ -3339,7 +3364,7 @@ func (h *WorkflowHandler) createDeployment(ctx context.Context, input *CreateDep
 		log.Printf("createDeployment: published workflow version %s no longer passes current graph validation (deploying anyway): %s",
 			input.Body.WorkflowVersionID, string(errDetail))
 	}
-	if err := validateDeploymentCameraTarget(version.DefinitionJSON, input.Body.EdgeID); err != nil {
+	if err := validateDeploymentCameraTarget(version.DefinitionJSON, edgeID); err != nil {
 		return nil, huma.Error422UnprocessableEntity(err.Error())
 	}
 	if err := h.validateDeploymentModels(ctx, p.ID, version.DefinitionJSON); err != nil {
@@ -3366,7 +3391,7 @@ func (h *WorkflowHandler) createDeployment(ctx context.Context, input *CreateDep
 	d, err := h.workflowUC.CreateDeployment(ctx, workflowuc.CreateDeploymentParams{
 		ProjectID:         p.ID,
 		WorkflowVersionID: input.Body.WorkflowVersionID,
-		EdgeID:            input.Body.EdgeID,
+		EdgeID:            edgeID,
 		ModelVersionID:    modelVerID,
 		ConfigOverrides:   nestParameterValues(input.Body.ParameterValues),
 		SecretValues:      secretValues,

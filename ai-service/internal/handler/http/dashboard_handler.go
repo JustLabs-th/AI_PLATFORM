@@ -875,6 +875,9 @@ func (h *DashboardHandler) deleteEdge(ctx context.Context, input *EdgeKeyInput) 
 		if err == edgeuc.ErrActiveDeployments {
 			return nil, huma.Error409Conflict("stop active deployments before deleting this edge")
 		}
+		if err == edgeuc.ErrBoundWorkflow {
+			return nil, huma.Error409Conflict("a workflow belongs to this edge; delete or archive it first")
+		}
 		return nil, huma.Error500InternalServerError("failed to delete edge")
 	}
 	return nil, nil
@@ -1011,6 +1014,9 @@ func (h *DashboardHandler) adminAssignEdge(ctx context.Context, input *AdminEdge
 		if err == edgeuc.ErrActiveDeployments {
 			return nil, huma.Error409Conflict("stop active deployments before reassigning this edge")
 		}
+		if err == edgeuc.ErrBoundWorkflow {
+			return nil, huma.Error409Conflict("a workflow belongs to this edge; delete or archive it first")
+		}
 		return nil, huma.Error500InternalServerError("failed to assign edge")
 	}
 	out := &ProjectOutput{}
@@ -1028,6 +1034,9 @@ func (h *DashboardHandler) adminUnassignEdge(ctx context.Context, input *AdminEd
 		}
 		if err == edgeuc.ErrActiveDeployments {
 			return nil, huma.Error409Conflict("stop active deployments before unassigning this edge")
+		}
+		if err == edgeuc.ErrBoundWorkflow {
+			return nil, huma.Error409Conflict("a workflow belongs to this edge; delete or archive it first")
 		}
 		return nil, huma.Error500InternalServerError("failed to unassign edge")
 	}
@@ -1098,6 +1107,9 @@ func (h *DashboardHandler) adminDeleteEdge(ctx context.Context, input *AdminEdge
 		}
 		if err == edgeuc.ErrActiveDeployments {
 			return nil, huma.Error409Conflict("stop active deployments before deleting this edge")
+		}
+		if err == edgeuc.ErrBoundWorkflow {
+			return nil, huma.Error409Conflict("a workflow belongs to this edge; delete or archive it first")
 		}
 		return nil, huma.Error500InternalServerError("failed to delete edge")
 	}

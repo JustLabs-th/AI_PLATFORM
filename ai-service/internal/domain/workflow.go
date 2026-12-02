@@ -16,6 +16,9 @@ type Workflow struct {
 	Name        string          `db:"name"         json:"name"`
 	Description string          `db:"description"  json:"description"`
 	Status      string          `db:"status"       json:"status"` // draft|active|archived
+	// EdgeID is the one Edge this workflow runs on (one Edge, one workflow); nil only for a workflow
+	// created before that rule, which is assigned once before its next deploy.
+	EdgeID      *string         `db:"edge_id"      json:"edge_id"`
 	DraftJSON   json.RawMessage `db:"draft_json"   json:"draft_json"`
 	CreatedBy   string          `db:"created_by"   json:"created_by"`
 	UpdatedBy   string          `db:"updated_by"   json:"updated_by"`

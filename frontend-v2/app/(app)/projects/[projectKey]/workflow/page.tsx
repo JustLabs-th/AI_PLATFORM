@@ -8,6 +8,7 @@ import { useWorkflows } from "@/hooks/useWorkflows";
 import { CreateWorkflowDialog } from "@/components/projects/workflow/CreateWorkflowDialog";
 import { DeleteWorkflowDialog } from "@/components/projects/workflow/DeleteWorkflowDialog";
 import { DuplicateWorkflowDialog } from "@/components/projects/workflow/DuplicateWorkflowDialog";
+import { edgeLabel } from "@/lib/workflowEdges";
 import { workflowNodeCount, type Workflow, type WorkflowStatus } from "@/lib/workflowApi";
 
 const STATUS_BADGE: Record<WorkflowStatus, string> = {
@@ -33,7 +34,8 @@ function formatWhen(iso: string): string {
  */
 export default function WorkflowListPage() {
   const { projectKey } = useParams<{ projectKey: string }>();
-  const { workflows, loading, error, create, duplicate, remove } = useWorkflows(projectKey);
+  const { workflows, edges, freeEdgeList, loading, error, create, duplicate, remove } =
+    useWorkflows(projectKey);
   const [duplicateSource, setDuplicateSource] = useState<Workflow | null>(null);
   const [deleteSource, setDeleteSource] = useState<Workflow | null>(null);
 
@@ -41,7 +43,7 @@ export default function WorkflowListPage() {
     <main className="flex flex-1 flex-col gap-4 p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-lg font-semibold">Workflows</h1>
-        <CreateWorkflowDialog onCreate={create} />
+        <CreateWorkflowDialog freeEdges={freeEdgeList} onCreate={create} />
       </div>
 
       {error && (
@@ -76,6 +78,12 @@ export default function WorkflowListPage() {
                     <p className="truncate text-sm font-medium">{wf.name}</p>
                     <p className="truncate font-mono text-xs text-base-content/45">{wf.workflow_key}</p>
                   </div>
+                  <span
+                    className={`hidden shrink-0 text-xs sm:inline ${wf.edge_id ? "text-base-content/60" : "text-warning"}`}
+                    title={wf.edge_id ? "The Edge this workflow runs on" : "No Edge yet: choose one when you deploy"}
+                  >
+                    {wf.edge_id ? edgeLabel(edges.find((e) => e.id === wf.edge_id), "Edge") : "No Edge"}
+                  </span>
                   {nodes != null && (
                     <span className="hidden shrink-0 font-mono text-xs text-base-content/45 sm:inline">
                       {nodes} node{nodes === 1 ? "" : "s"}
@@ -118,6 +126,7 @@ export default function WorkflowListPage() {
 
       <DuplicateWorkflowDialog
         source={duplicateSource}
+        freeEdges={freeEdgeList}
         onClose={() => setDuplicateSource(null)}
         onDuplicate={duplicate}
       />

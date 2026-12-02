@@ -11,6 +11,7 @@ import (
 type edgeRepoStub struct {
 	edge                 *domain.Edge
 	hasActiveDeployments bool
+	hasLiveWorkflow      bool
 	heartbeatMeta        []byte
 	renamed              []string
 }
@@ -90,6 +91,9 @@ func (r *edgeRepoStub) UpdateEdgeName(_ context.Context, _ string, name string) 
 }
 func (r *edgeRepoStub) HasActiveEdgeDeployments(context.Context, string) (bool, error) {
 	return r.hasActiveDeployments, nil
+}
+func (r *edgeRepoStub) HasLiveWorkflow(context.Context, string) (bool, error) {
+	return r.hasLiveWorkflow, nil
 }
 func (r *edgeRepoStub) DeleteEdge(context.Context, string) error           { return nil }
 func (r *edgeRepoStub) CreateCamera(context.Context, *domain.Camera) error { return nil }
@@ -172,5 +176,36 @@ func TestRenameRejectsBadNamesWithoutWriting(t *testing.T) {
 	repo := &edgeRepoStub{edge: &domain.Edge{ID: "edge-1", EdgeKey: "factory-edge"}}
 	if _, err := New(repo).Rename(context.Background(), "factory-edge", strings.Repeat("ก", MaxNameLength)); err != nil {
 		t.Fatalf("100 Thai characters must be accepted: %v", err)
+	}
+}
+
+// One Edge, one workflow: an Edge with a live workflow cannot be unassigned, moved to another
+// project, or deleted. Archiving or deleting the workflow frees it.
+func TestEdgeWithLiveWorkflowCannotLeaveItsProject(t *testing.T) {
+	projectID := "project-1"
+	newRepo := func(bound bool) *edgeRepoStub {
+		return &edgeRepoStub{
+			edge:            &domain.Edge{ID: "edge-1", EdgeKey: "factory-edge", ProjectID: &projectID},
+			hasLiveWorkflow: bound,
+		}
+	}
+	ctx := context.Background()
+
+	if _, err := New(newRepo(true)).UnassignFromProject(ctx, "factory-edge"); err != ErrBoundWorkflow {
+		t.Errorf("unassign: expected ErrBoundWorkflow, got %v", err)
+	}
+	if _, err := New(newRepo(true)).AssignToProject(ctx, "factory-edge", "project-2", "admin-1"); err != ErrBoundWorkflow {
+		t.Errorf("move to another project: expected ErrBoundWorkflow, got %v", err)
+	}
+	if err := New(newRepo(true)).DeleteByKey(ctx, "factory-edge"); err != ErrBoundWorkflow {
+		t.Errorf("delete: expected ErrBoundWorkflow, got %v", err)
+	}
+	// Re-assigning to the SAME project is not a move and stays allowed.
+	if _, err := New(newRepo(true)).AssignToProject(ctx, "factory-edge", projectID, "admin-1"); err != nil {
+		t.Errorf("same-project assign must stay allowed, got %v", err)
+	}
+	// No workflow: all three succeed.
+	if _, err := New(newRepo(false)).UnassignFromProject(ctx, "factory-edge"); err != nil {
+		t.Errorf("unassign without a workflow: %v", err)
 	}
 }

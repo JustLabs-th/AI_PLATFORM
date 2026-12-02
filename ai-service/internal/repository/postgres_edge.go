@@ -133,6 +133,13 @@ func (r *postgresEdgeRepo) HasActiveEdgeDeployments(ctx context.Context, id stri
 	return active, err
 }
 
+func (r *postgresEdgeRepo) HasLiveWorkflow(ctx context.Context, id string) (bool, error) {
+	var bound bool
+	err := r.db.GetContext(ctx, &bound,
+		`SELECT EXISTS (SELECT 1 FROM workflows WHERE edge_id = $1 AND status <> 'archived')`, id)
+	return bound, err
+}
+
 func (r *postgresEdgeRepo) ListAllEdgesWithDetails(ctx context.Context, limit int) ([]domain.EdgeWithCameras, error) {
 	if limit <= 0 {
 		limit = 50

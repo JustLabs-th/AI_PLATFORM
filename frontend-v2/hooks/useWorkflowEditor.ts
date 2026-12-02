@@ -102,6 +102,8 @@ function errorsByNode(errors: unknown[] | undefined): Record<string, string[]> {
 export function useWorkflowEditor(projectKey: string, workflowKey: string) {
   const [tools, setTools] = useState<ToolManifest[]>([]);
   const [name, setName] = useState(workflowKey);
+  // The one Edge this workflow runs on; null for a workflow made before the one-Edge rule.
+  const [edgeId, setEdgeId] = useState<string | null>(null);
   const [nodes, setNodes] = useState<FlowNode<FlowData>[]>([]);
   const [codeSource, setCodeSourceState] = useState("");
   const [extraLogic, setExtraLogic] = useState("");
@@ -272,6 +274,7 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
         setRest(loadedRest);
         setBlockId(loadedBlockId);
         setName(wf.name || workflowKey);
+        setEdgeId(wf.edge_id ?? null);
         setTools(toolList);
         setNodes(seeded.map((n) => withCompleteness(n, byType)));
         setCodeSourceState(loadedCode);
@@ -485,6 +488,8 @@ export function useWorkflowEditor(projectKey: string, workflowKey: string) {
   return {
     tools,
     name,
+    edgeId,
+    setEdgeId,
     nodes,
     codeSource,
     extraLogic,

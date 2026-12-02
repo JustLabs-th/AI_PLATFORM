@@ -1,10 +1,20 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { createWorkflow, deleteWorkflow, duplicateWorkflow, listWorkflows, type Workflow } from "@/lib/workflowApi";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { listProjectEdges, type ProjectEdge } from "@/lib/projectEdgesApi";
+import { freeEdges } from "@/lib/workflowEdges";
+import {
+  createWorkflow,
+  deleteWorkflow,
+  duplicateWorkflow,
+  listWorkflows,
+  type Workflow,
+} from "@/lib/workflowApi";
 
+/** The project's workflows and Edges. One Edge, one workflow: `freeEdgeList` are the Edges still open. */
 export function useWorkflows(projectKey: string) {
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
+  const [edges, setEdges] = useState<ProjectEdge[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -12,7 +22,9 @@ export function useWorkflows(projectKey: string) {
     setLoading(true);
     setError(null);
     try {
-      setWorkflows(await listWorkflows(projectKey));
+      const [list, edgeList] = await Promise.all([listWorkflows(projectKey), listProjectEdges(projectKey)]);
+      setWorkflows(list);
+      setEdges(edgeList);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load workflows.");
     } finally {
@@ -24,8 +36,10 @@ export function useWorkflows(projectKey: string) {
     Promise.resolve().then(() => void refresh());
   }, [refresh]);
 
+  const freeEdgeList = useMemo(() => freeEdges(edges, workflows), [edges, workflows]);
+
   const create = useCallback(
-    async (input: { name: string; description: string }) => {
+    async (input: { name: string; description: string; edgeId: string }) => {
       const wf = await createWorkflow(projectKey, input);
       await refresh();
       return wf;
@@ -34,7 +48,7 @@ export function useWorkflows(projectKey: string) {
   );
 
   const duplicate = useCallback(
-    async (sourceKey: string, input: { name: string; description: string }) => {
+    async (sourceKey: string, input: { name: string; description: string; edgeId: string }) => {
       const wf = await duplicateWorkflow(projectKey, sourceKey, input);
       await refresh();
       return wf;
@@ -51,5 +65,5 @@ export function useWorkflows(projectKey: string) {
     [projectKey, refresh]
   );
 
-  return { workflows, loading, error, refresh, create, duplicate, remove };
+  return { workflows, edges, freeEdgeList, loading, error, refresh, create, duplicate, remove };
 }

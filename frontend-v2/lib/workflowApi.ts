@@ -19,6 +19,8 @@ export interface Workflow {
   name: string;
   description: string;
   status: WorkflowStatus;
+  /** The one Edge this workflow runs on; null only for a workflow made before the one-Edge rule. */
+  edge_id: string | null;
   draft_json?: unknown;
   updated_at: string;
   created_at: string;
@@ -157,7 +159,8 @@ export async function createDeployment(
   projectKey: string,
   body: {
     workflow_version_id: string;
-    edge_id: string;
+    /** Optional: a deployment always runs on its workflow's own Edge. */
+    edge_id?: string;
     parameter_values?: Record<string, string>;
     secret_bindings?: Record<string, unknown>;
   }
@@ -262,6 +265,24 @@ export async function listWorkflows(projectKey: string): Promise<Workflow[]> {
 }
 
 /**
+ * `PUT .../workflows/{workflow_key}/edge` — gives a workflow made before the one-Edge rule its Edge.
+ * One time only: the Edge cannot be changed afterwards, and an Edge that already has a workflow is a 409.
+ */
+export async function assignWorkflowEdge(
+  projectKey: string,
+  workflowKey: string,
+  edgeId: string
+): Promise<Workflow> {
+  const res = await aiFetch(`${wf(projectKey, workflowKey)}/edge`, {
+    method: "PUT",
+    body: { edge_id: edgeId },
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(body?.detail || body?.title || "Failed to assign the Edge");
+  return body.data as Workflow;
+}
+
+/**
  * `DELETE /v1/projects/{key}/workflows/{workflow_key}` — owners and admins only. "deleted" means it is
  * gone; "archived" means it had been deployed, so its history is kept and it is only hidden from the
  * list. A workflow with a deployment that is not removed yet is a 409.
@@ -277,20 +298,21 @@ export async function deleteWorkflow(
 }
 
 /**
- * Copy a workflow's current draft into a new workflow in the same project, for use on another
- * Edge. Zones and camera bindings are cleared (see `duplicateDraft`); the source is untouched.
+ * Copy a workflow's current draft into a new workflow in the same project, for the free Edge it is
+ * given. Zones and the camera choice are cleared and its Camera nodes point at the new Edge (see
+ * `duplicateDraft`); the source is untouched.
  * Reads the source fresh so a stale list row cannot copy an old draft.
  */
 export async function duplicateWorkflow(
   projectKey: string,
   sourceKey: string,
-  input: { name: string; description: string }
+  input: { name: string; description: string; edgeId: string }
 ): Promise<Workflow> {
   const source = await getWorkflow(projectKey, sourceKey);
   const created = await createWorkflow(projectKey, input);
   if (source.draft_json != null) {
     await saveWorkflowDraft(projectKey, created.workflow_key, {
-      draft_json: duplicateDraft(source.draft_json),
+      draft_json: duplicateDraft(source.draft_json, input.edgeId),
       updated_at: created.updated_at,
     });
   }
@@ -303,7 +325,7 @@ export async function duplicateWorkflow(
  */
 export async function createWorkflow(
   projectKey: string,
-  input: { name: string; description: string }
+  input: { name: string; description: string; edgeId: string }
 ): Promise<Workflow> {
   const baseKey = slugify(input.name);
   let key = baseKey;
@@ -313,7 +335,12 @@ export async function createWorkflow(
   for (let attempt = 0; attempt < 3; attempt++) {
     res = await aiFetch(`/projects/${encodeURIComponent(projectKey)}/workflows`, {
       method: "POST",
-      body: { workflow_key: key, name: input.name.trim(), description: input.description.trim() },
+      body: {
+        workflow_key: key,
+        name: input.name.trim(),
+        description: input.description.trim(),
+        edge_id: input.edgeId,
+      },
     });
     body = await res.json().catch(() => null);
     if (res.status !== 409) break;

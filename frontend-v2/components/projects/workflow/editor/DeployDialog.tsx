@@ -3,8 +3,10 @@
 import { useRef, useState } from "react";
 import { CheckCircle2, Rocket, TriangleAlert } from "lucide-react";
 import {
+  assignWorkflowEdge,
   createDeployment,
   getWorkflow,
+  listWorkflows,
   listWorkflowVersions,
   publishWorkflowVersion,
   validateWorkflowDefinition,
@@ -13,12 +15,17 @@ import {
 import { listModelVersions } from "@/lib/modelsApi";
 import { findUnknownClassNames } from "@/lib/workflowEditor/classCheck";
 import { secretReferences } from "@/lib/workflowEditor/secretBindings";
+import { edgeLabel, freeEdges } from "@/lib/workflowEdges";
 import type { EdgeWithCameras } from "@/lib/projectEdgesApi";
 import type { FlowData, FlowNode } from "@/lib/workflowEditor/types";
 
 interface DeployDialogProps {
   projectKey: string;
   workflowKey: string;
+  /** The workflow's own Edge (one Edge, one workflow). Null only for a workflow made before the rule. */
+  workflowEdgeId: string | null;
+  /** Called once a legacy workflow has been given its Edge. */
+  onEdgeAssigned: (edgeId: string) => void;
   nodes: FlowNode<FlowData>[];
   edges: EdgeWithCameras[];
   codeSource: string;
@@ -29,7 +36,7 @@ interface DeployDialogProps {
   onPublished: (updatedAt: string) => void;
 }
 
-type Step = "review" | "done";
+type Step = "assign" | "review" | "done";
 
 function validationMessage(errors: unknown[]): string {
   return (
@@ -49,15 +56,17 @@ function validationMessage(errors: unknown[]): string {
  * current definition, save the draft if dirty, and publish a new version
  * whenever the draft differs from the latest published one (or is dirty),
  * so Deploy always ships what's actually on screen rather than whatever
- * version happened to be selected. Confirmed against
- * `frontend/app/index/ai-initiative/WorkflowTab.tsx`'s `openDeploy` before
- * building this — the earlier version of this dialog required a manual
- * "Publish current" click and defaulted to the latest *existing* (possibly
- * stale) version, which isn't what production does.
+ * version happened to be selected.
+ *
+ * One Edge, one workflow: the deployment always runs on the workflow's own Edge and each Camera
+ * node already names its camera in Node Setup, so there is no Edge or camera choice here. Only a
+ * workflow made before that rule, which has no Edge yet, is asked once to take a free one.
  */
 export function DeployDialog({
   projectKey,
   workflowKey,
+  workflowEdgeId,
+  onEdgeAssigned,
   nodes,
   edges,
   codeSource,
@@ -74,8 +83,9 @@ export function DeployDialog({
 
   const [versions, setVersions] = useState<WorkflowVersion[]>([]);
   const [versionId, setVersionId] = useState("");
-  const [edgeId, setEdgeId] = useState("");
-  const [bindings, setBindings] = useState<Record<string, string>>({});
+  // Legacy workflow only: the free Edges it can take, and the one chosen.
+  const [freeChoices, setFreeChoices] = useState<EdgeWithCameras[]>([]);
+  const [assignChoice, setAssignChoice] = useState("");
   // Deploy-time secret values: kept only while the dialog is open and cleared
   // on open/close/success. Never persisted or logged; the API never returns them.
   const [secretValues, setSecretValues] = useState<Record<string, string>>({});
@@ -84,29 +94,19 @@ export function DeployDialog({
   // heuristic, not a real Python parse).
   const [unknownClassNames, setUnknownClassNames] = useState<string[]>([]);
 
-  // Camera nodes that need an Edge-camera binding at deploy time.
-  const cameraNodes = nodes.filter(
-    (n) =>
-      n.data.toolType === "camera" &&
-      (n.data.config as Record<string, unknown>)?.connection_mode !== "direct_rtsp"
-  );
-  const selectedEdge = edges.find((e) => e.id === edgeId);
-  const edgeCameras = (selectedEdge?.cameras ?? []).filter((c) => c.enabled !== false);
+  // Camera nodes that read an Edge camera but have no camera chosen yet; Deploy would be refused.
+  const camerasWithoutChoice = nodes.filter((n) => {
+    if (n.data.toolType !== "camera") return false;
+    const config = (n.data.config ?? {}) as Record<string, unknown>;
+    return config.connection_mode !== "direct_rtsp" && !config.camera_key;
+  });
+  const edge = edges.find((e) => e.id === workflowEdgeId);
   // ${KEY} references in the version being deployed; each needs a value.
   const secretKeys = secretReferences(versions.find((v) => v.id === versionId)?.definition_json);
   const missingSecrets = secretKeys.filter((key) => !secretValues[key]);
 
-  const open = async () => {
-    setStep("review");
-    setError(null);
-    setEdgeId("");
-    setBindings({});
-    setSecretValues({});
-    setVersionId("");
-    setVersions([]);
-    setUnknownClassNames([]);
+  const prepare = async () => {
     setPreparing(true);
-    dialogRef.current?.showModal();
     try {
       const definition = serialize();
       const validation = await validateWorkflowDefinition(projectKey, workflowKey, definition);
@@ -150,30 +150,69 @@ export function DeployDialog({
     }
   };
 
+  const open = async () => {
+    setError(null);
+    setSecretValues({});
+    setVersionId("");
+    setVersions([]);
+    setUnknownClassNames([]);
+    setAssignChoice("");
+    if (workflowEdgeId) {
+      setStep("review");
+      dialogRef.current?.showModal();
+      await prepare();
+      return;
+    }
+    // Legacy workflow: it needs its Edge before anything is published, because publishing pins the
+    // Camera nodes to the workflow's Edge.
+    setStep("assign");
+    setPreparing(true);
+    dialogRef.current?.showModal();
+    try {
+      const all = await listWorkflows(projectKey);
+      const free = freeEdges(edges, all);
+      setFreeChoices(free);
+      if (free.length === 1) setAssignChoice(free[0].id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load the free Edges.");
+    } finally {
+      setPreparing(false);
+    }
+  };
+
+  const assign = async () => {
+    if (!assignChoice || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await assignWorkflowEdge(projectKey, workflowKey, assignChoice);
+      onEdgeAssigned(assignChoice);
+      setStep("review");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to assign the Edge.");
+      setBusy(false);
+      return;
+    }
+    setBusy(false);
+    await prepare();
+  };
+
   const deploy = async () => {
-    const missing = cameraNodes.filter((n) => !bindings[String(n.data.nodeKey)]);
-    if (!versionId || !edgeId || missing.length > 0 || missingSecrets.length > 0) {
+    if (!versionId || camerasWithoutChoice.length > 0 || missingSecrets.length > 0) {
       setError(
         !versionId
           ? "No version ready — reopen this dialog to try preparing it again."
-          : !edgeId
-            ? "Select an Edge."
-            : missing.length > 0
-              ? "Bind a camera for every Camera node."
-              : `Enter a value for every secret binding: ${missingSecrets.join(", ")}.`
+          : camerasWithoutChoice.length > 0
+            ? "Choose a camera for every Camera node in Node Setup."
+            : `Enter a value for every secret binding: ${missingSecrets.join(", ")}.`
       );
       return;
     }
     setBusy(true);
     setError(null);
     try {
-      const parameter_values = Object.fromEntries(
-        cameraNodes.map((n) => [`${n.data.nodeKey}.camera_key`, bindings[String(n.data.nodeKey)]])
-      );
       await createDeployment(projectKey, {
         workflow_version_id: versionId,
-        edge_id: edgeId,
-        parameter_values,
         secret_bindings: Object.fromEntries(secretKeys.map((key) => [key, secretValues[key]])),
       });
       setSecretValues({});
@@ -209,12 +248,65 @@ export function DeployDialog({
                 Close
               </button>
             </div>
+          ) : step === "assign" ? (
+            <>
+              <h3 className="text-base font-semibold">Choose this workflow&apos;s Edge</h3>
+              <p className="mt-0.5 text-xs text-base-content/60">
+                One Edge runs one workflow. This workflow was made before that rule, so it has no Edge
+                yet. Pick a free one — it cannot be changed afterwards.
+              </p>
+              <div className="mt-4 flex flex-col gap-3">
+                {error && (
+                  <div role="alert" className="alert alert-error py-2 text-sm">
+                    <span>{error}</span>
+                  </div>
+                )}
+                {preparing ? (
+                  <span className="loading loading-spinner loading-md self-center text-primary" />
+                ) : freeChoices.length === 0 ? (
+                  <p role="alert" className="rounded-box border border-warning/40 bg-warning/10 p-3 text-xs">
+                    Every Edge of this project already has a workflow. Delete a workflow to free its Edge.
+                  </p>
+                ) : (
+                  <select
+                    className="select select-sm w-full"
+                    value={assignChoice}
+                    onChange={(e) => setAssignChoice(e.target.value)}
+                  >
+                    <option value="">Select a free Edge…</option>
+                    {freeChoices.map((choice) => (
+                      <option key={choice.id} value={choice.id}>
+                        {edgeLabel(choice)} · {choice.status || "offline"}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+              <div className="modal-action mt-5">
+                <button
+                  type="button"
+                  onClick={() => dialogRef.current?.close()}
+                  disabled={busy}
+                  className="btn btn-ghost btn-sm"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void assign()}
+                  disabled={preparing || busy || !assignChoice}
+                  className="btn btn-primary btn-sm"
+                >
+                  {busy && <span className="loading loading-spinner loading-xs" />}
+                  Use this Edge
+                </button>
+              </div>
+            </>
           ) : (
             <>
               <h3 className="text-base font-semibold">Review &amp; Deploy</h3>
               <p className="mt-0.5 text-xs text-base-content/60">
-                One deployment runs on exactly one Edge. The same Workflow can be deployed to
-                multiple Edges.
+                This workflow runs on {edgeLabel(edge, "its Edge")}. The deployment goes there.
               </p>
 
               {preparing ? (
@@ -227,6 +319,22 @@ export function DeployDialog({
                   {error && (
                     <div role="alert" className="alert alert-error py-2 text-sm">
                       <span>{error}</span>
+                    </div>
+                  )}
+
+                  {camerasWithoutChoice.length > 0 && (
+                    <div role="alert" className="alert alert-warning py-2 text-sm">
+                      <TriangleAlert size={16} className="shrink-0" />
+                      <span>
+                        Choose a camera in Node Setup for{" "}
+                        {camerasWithoutChoice.map((n, i) => (
+                          <span key={n.id}>
+                            {i > 0 && ", "}
+                            <code className="font-mono">{String(n.data.nodeKey ?? n.id)}</code>
+                          </span>
+                        ))}{" "}
+                        before deploying.
+                      </span>
                     </div>
                   )}
 
@@ -250,11 +358,7 @@ export function DeployDialog({
 
                   <div className="rounded-box border border-base-300 p-3">
                     <p className="mb-2 text-xs font-semibold">1 · Version</p>
-                    <select
-                      className="select select-sm w-full"
-                      value={versionId}
-                      disabled
-                    >
+                    <select className="select select-sm w-full" value={versionId} disabled>
                       <option value="">Preparing automatically…</option>
                       {versions.map((v) => (
                         <option key={v.id} value={v.id}>
@@ -264,85 +368,12 @@ export function DeployDialog({
                     </select>
                   </div>
 
-                  <div className="rounded-box border border-base-300 p-3">
-                    <p className="mb-2 text-xs font-semibold">2 · Edge</p>
-                    <select
-                      className="select select-sm w-full"
-                      value={edgeId}
-                      onChange={(e) => {
-                        const nextEdgeId = e.target.value;
-                        setEdgeId(nextEdgeId);
-                        // Only one reasonable choice exists — skip making the
-                        // user pick it. Any other shape (more than one Camera
-                        // node, or more than one candidate camera) stays
-                        // manual: which node maps to which physical camera
-                        // isn't guessable from count alone.
-                        const nextEdge = edges.find((edge) => edge.id === nextEdgeId);
-                        const nextEdgeCameras = (nextEdge?.cameras ?? []).filter((c) => c.enabled !== false);
-                        if (cameraNodes.length === 1 && nextEdgeCameras.length === 1) {
-                          setBindings({ [String(cameraNodes[0].data.nodeKey)]: nextEdgeCameras[0].camera_key });
-                        } else {
-                          setBindings({});
-                        }
-                      }}
-                    >
-                      <option value="">Select an Edge…</option>
-                      {edges.map((edge) => (
-                        <option key={edge.id} value={edge.id}>
-                          {edge.name || edge.edge_key} · {edge.status || "offline"}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {cameraNodes.length > 0 && (
-                    <div className="rounded-box border border-base-300 p-3">
-                      <p className="mb-2 text-xs font-semibold">3 · Camera bindings</p>
-                      {cameraNodes.length === 1 && edgeCameras.length === 1 && (
-                        <p className="-mt-1 mb-2 text-[0.7rem] text-base-content/50">
-                          Only one camera on this Edge — selected automatically.
-                        </p>
-                      )}
-                      <div className="flex flex-col gap-2">
-                        {cameraNodes.map((n) => (
-                          <label key={n.id} className="flex items-center gap-2">
-                            <span className="w-28 shrink-0 truncate font-mono text-xs">
-                              {String(n.data.nodeKey)}
-                            </span>
-                            <select
-                              className="select select-sm flex-1"
-                              value={bindings[String(n.data.nodeKey)] ?? ""}
-                              onChange={(e) =>
-                                setBindings((b) => ({
-                                  ...b,
-                                  [String(n.data.nodeKey)]: e.target.value,
-                                }))
-                              }
-                              disabled={!edgeId}
-                            >
-                              <option value="">
-                                {!edgeId ? "Pick an Edge first" : "Select a camera…"}
-                              </option>
-                              {edgeCameras.map((c) => (
-                                <option key={c.id} value={c.camera_key}>
-                                  {c.camera_key}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
                   {secretKeys.length > 0 && (
                     <div className="rounded-box border border-base-300 p-3">
-                      <p className="mb-1 text-xs font-semibold">
-                        {cameraNodes.length > 0 ? "4" : "3"} · Secret bindings
-                      </p>
+                      <p className="mb-1 text-xs font-semibold">2 · Secret bindings</p>
                       <p className="mb-2 text-[0.7rem] text-base-content/50">
-                        Stored encrypted and delivered only to the selected Edge. Never shown again —
-                        enter them on every deploy.
+                        Stored encrypted and delivered only to this workflow&apos;s Edge. Never shown
+                        again — enter them on every deploy.
                       </p>
                       <div className="flex flex-col gap-2">
                         {secretKeys.map((key) => (
@@ -380,7 +411,13 @@ export function DeployDialog({
                 <button
                   type="button"
                   onClick={() => void deploy()}
-                  disabled={preparing || busy || !versionId || !edgeId || missingSecrets.length > 0}
+                  disabled={
+                    preparing ||
+                    busy ||
+                    !versionId ||
+                    camerasWithoutChoice.length > 0 ||
+                    missingSecrets.length > 0
+                  }
                   className="btn btn-primary btn-sm"
                 >
                   {busy && <span className="loading loading-spinner loading-xs" />}

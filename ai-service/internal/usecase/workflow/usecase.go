@@ -15,6 +15,11 @@ import (
 var (
 	ErrNotFound = errors.New("not found")
 	ErrConflict = repository.ErrConflict
+
+	// One Edge, one workflow.
+	ErrEdgeRequired   = errors.New("edge_id is required")
+	ErrEdgeTaken      = repository.ErrEdgeTaken
+	ErrEdgeAlreadySet = errors.New("workflow already belongs to an Edge")
 )
 
 type UseCase struct {
@@ -58,10 +63,17 @@ type CreateWorkflowParams struct {
 	Name        string
 	Description string
 	CreatedBy   string
+	// EdgeID is the Edge this workflow runs on. Required: one Edge, one workflow.
+	EdgeID string
 }
 
 func (uc *UseCase) CreateWorkflow(ctx context.Context, p CreateWorkflowParams) (*domain.Workflow, error) {
+	if p.EdgeID == "" {
+		return nil, ErrEdgeRequired
+	}
+	edgeID := p.EdgeID
 	w := &domain.Workflow{
+		EdgeID:      &edgeID,
 		ProjectID:   p.ProjectID,
 		WorkflowKey: p.WorkflowKey,
 		Name:        p.Name,
@@ -73,6 +85,22 @@ func (uc *UseCase) CreateWorkflow(ctx context.Context, p CreateWorkflowParams) (
 		return nil, err
 	}
 	return w, nil
+}
+
+// AssignEdge gives a workflow created before the one-Edge rule its Edge. It is a one-time step:
+// a workflow that already has an Edge keeps it.
+func (uc *UseCase) AssignEdge(ctx context.Context, id, edgeID, updatedBy string) error {
+	if edgeID == "" {
+		return ErrEdgeRequired
+	}
+	assigned, err := uc.repo.AssignWorkflowEdge(ctx, id, edgeID, updatedBy)
+	if err != nil {
+		return err
+	}
+	if !assigned {
+		return ErrEdgeAlreadySet
+	}
+	return nil
 }
 
 func (uc *UseCase) GetWorkflowByKey(ctx context.Context, projectID, workflowKey string) (*domain.Workflow, error) {

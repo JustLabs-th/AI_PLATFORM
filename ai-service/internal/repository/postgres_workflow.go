@@ -8,7 +8,24 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
 )
+
+// ErrEdgeTaken means the Edge already has a live workflow (idx_workflows_edge_live).
+var ErrEdgeTaken = errors.New("edge already has a workflow")
+
+// workflowWriteError names which unique constraint a failed workflow write hit: the Edge index
+// becomes ErrEdgeTaken, the (project, workflow_key) pair becomes ErrConflict.
+func workflowWriteError(err error) error {
+	var pgErr *pq.Error
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if pgErr.Constraint == "idx_workflows_edge_live" {
+			return ErrEdgeTaken
+		}
+		return ErrConflict
+	}
+	return err
+}
 
 type postgresWorkflowRepo struct {
 	db *sqlx.DB
@@ -21,18 +38,33 @@ func NewPostgresWorkflowRepo(db *sqlx.DB) WorkflowRepository {
 // ── Workflows ──────────────────────────────────────────────────────────────────
 
 func (r *postgresWorkflowRepo) CreateWorkflow(ctx context.Context, w *domain.Workflow) error {
-	q := `INSERT INTO workflows (project_id, workflow_key, name, description, created_by, updated_by)
-	      VALUES ($1, $2, $3, $4, $5, $5)
+	q := `INSERT INTO workflows (project_id, workflow_key, name, description, edge_id, created_by, updated_by)
+	      VALUES ($1, $2, $3, $4, $5, $6, $6)
 	      RETURNING id, status, draft_json, created_at, updated_at`
-	return r.db.QueryRowContext(ctx, q,
-		w.ProjectID, w.WorkflowKey, w.Name, w.Description, w.CreatedBy).
+	err := r.db.QueryRowContext(ctx, q,
+		w.ProjectID, w.WorkflowKey, w.Name, w.Description, w.EdgeID, w.CreatedBy).
 		Scan(&w.ID, &w.Status, &w.DraftJSON, &w.CreatedAt, &w.UpdatedAt)
+	return workflowWriteError(err)
+}
+
+// AssignWorkflowEdge sets the Edge of a workflow that has none yet. It never changes an Edge that is
+// already set (returns false), and ErrEdgeTaken when another live workflow owns the Edge.
+func (r *postgresWorkflowRepo) AssignWorkflowEdge(ctx context.Context, id, edgeID, updatedBy string) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE workflows SET edge_id = $2, updated_by = $3, updated_at = NOW()
+		 WHERE id = $1 AND edge_id IS NULL`,
+		id, edgeID, updatedBy)
+	if err != nil {
+		return false, workflowWriteError(err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func (r *postgresWorkflowRepo) GetWorkflowByKey(ctx context.Context, projectID, workflowKey string) (*domain.Workflow, error) {
 	var w domain.Workflow
 	err := r.db.GetContext(ctx, &w,
-		`SELECT id, project_id, workflow_key, name, description, status, draft_json,
+		`SELECT id, project_id, workflow_key, name, description, status, draft_json, edge_id,
 		        created_by, updated_by, created_at, updated_at
 		 FROM workflows WHERE project_id = $1 AND workflow_key = $2`,
 		projectID, workflowKey)
@@ -45,7 +77,7 @@ func (r *postgresWorkflowRepo) GetWorkflowByKey(ctx context.Context, projectID, 
 func (r *postgresWorkflowRepo) GetWorkflowByID(ctx context.Context, id string) (*domain.Workflow, error) {
 	var w domain.Workflow
 	err := r.db.GetContext(ctx, &w,
-		`SELECT id, project_id, workflow_key, name, description, status, draft_json,
+		`SELECT id, project_id, workflow_key, name, description, status, draft_json, edge_id,
 		        created_by, updated_by, created_at, updated_at
 		 FROM workflows WHERE id = $1`,
 		id)
@@ -58,7 +90,7 @@ func (r *postgresWorkflowRepo) GetWorkflowByID(ctx context.Context, id string) (
 func (r *postgresWorkflowRepo) ListWorkflows(ctx context.Context, projectID string) ([]domain.Workflow, error) {
 	var rows []domain.Workflow
 	err := r.db.SelectContext(ctx, &rows,
-		`SELECT id, project_id, workflow_key, name, description, status, draft_json,
+		`SELECT id, project_id, workflow_key, name, description, status, draft_json, edge_id,
 		        created_by, updated_by, created_at, updated_at
 		 FROM workflows WHERE project_id = $1 AND status != 'archived'
 		 ORDER BY created_at ASC`,

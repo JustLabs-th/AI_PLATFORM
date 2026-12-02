@@ -23,6 +23,9 @@ var (
 	ErrInvalidAccess     = errors.New("invalid edge access status")
 	ErrInvalidName       = errors.New("edge name must be 1-100 characters without control characters")
 	ErrActiveDeployments = errors.New("edge has active deployments")
+	// ErrBoundWorkflow: a live workflow belongs to the Edge (one Edge, one workflow), so the Edge
+	// cannot leave its project or be deleted until that workflow is deleted or archived.
+	ErrBoundWorkflow = errors.New("edge has a workflow")
 )
 
 // OfflineAfter — edge ที่ไม่ส่ง heartbeat เกินนี้ถือว่า offline
@@ -216,12 +219,8 @@ func (uc *UseCase) DeleteByKey(ctx context.Context, edgeKey string) error {
 	if e == nil {
 		return ErrNotFound
 	}
-	active, err := uc.repo.HasActiveEdgeDeployments(ctx, e.ID)
-	if err != nil {
+	if err := uc.ensureNotBusy(ctx, e.ID); err != nil {
 		return err
-	}
-	if active {
-		return ErrActiveDeployments
 	}
 	return uc.repo.DeleteEdge(ctx, e.ID)
 }
@@ -245,6 +244,26 @@ func (uc *UseCase) RotateToken(ctx context.Context, edgeKey string) (*domain.Edg
 	return e, token, nil
 }
 
+// ensureNotBusy refuses a change that would pull the Edge out from under its project: a deployment
+// that is still running, or a live workflow that belongs to it.
+func (uc *UseCase) ensureNotBusy(ctx context.Context, edgeID string) error {
+	active, err := uc.repo.HasActiveEdgeDeployments(ctx, edgeID)
+	if err != nil {
+		return err
+	}
+	if active {
+		return ErrActiveDeployments
+	}
+	bound, err := uc.repo.HasLiveWorkflow(ctx, edgeID)
+	if err != nil {
+		return err
+	}
+	if bound {
+		return ErrBoundWorkflow
+	}
+	return nil
+}
+
 // AssignToProject binds a registry-owned Edge to one project. Reassignment is
 // explicit and replaces the previous binding atomically.
 func (uc *UseCase) AssignToProject(ctx context.Context, edgeKey, projectID, assignedBy string) (*domain.Edge, error) {
@@ -253,12 +272,8 @@ func (uc *UseCase) AssignToProject(ctx context.Context, edgeKey, projectID, assi
 		return nil, err
 	}
 	if e.AssignedProjectID() != "" && e.AssignedProjectID() != projectID {
-		active, checkErr := uc.repo.HasActiveEdgeDeployments(ctx, e.ID)
-		if checkErr != nil {
-			return nil, checkErr
-		}
-		if active {
-			return nil, ErrActiveDeployments
+		if err := uc.ensureNotBusy(ctx, e.ID); err != nil {
+			return nil, err
 		}
 	}
 	if err := uc.repo.AssignEdgeToProject(ctx, e.ID, projectID, assignedBy); err != nil {
@@ -276,12 +291,8 @@ func (uc *UseCase) UnassignFromProject(ctx context.Context, edgeKey string) (*do
 	if err != nil {
 		return nil, err
 	}
-	active, err := uc.repo.HasActiveEdgeDeployments(ctx, e.ID)
-	if err != nil {
+	if err := uc.ensureNotBusy(ctx, e.ID); err != nil {
 		return nil, err
-	}
-	if active {
-		return nil, ErrActiveDeployments
 	}
 	if err := uc.repo.UnassignEdgeFromProject(ctx, e.ID); err != nil {
 		return nil, err

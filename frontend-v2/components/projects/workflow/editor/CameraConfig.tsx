@@ -5,19 +5,39 @@ import { useCameraFrame } from "@/hooks/useCameraFrame";
 import { ZoneEditor, type CameraZone } from "./ZoneEditor";
 import type { EdgeWithCameras } from "@/lib/projectEdgesApi";
 import { edgeCameraId } from "@/lib/workflowEditor/measureConfig";
+import { edgeLabel } from "@/lib/workflowEdges";
 
 interface CameraConfigProps {
   projectKey: string;
   nodeKey: string;
   config: Record<string, unknown>;
   edges: EdgeWithCameras[];
+  /**
+   * The workflow's own Edge (one Edge, one workflow). When set, this node can only use that Edge's
+   * cameras and the Edge field is read-only. Null only for a workflow made before the rule.
+   */
+  lockedEdgeId?: string | null;
   onChange: (next: Record<string, unknown>) => void;
 }
 
 const asZones = (v: unknown): CameraZone[] => (Array.isArray(v) ? (v as CameraZone[]) : []);
 
-export function CameraConfig({ projectKey, nodeKey, config, edges, onChange }: CameraConfigProps) {
-  const mode = (config.connection_mode as string) || "edge_camera";
+export function CameraConfig({
+  projectKey,
+  nodeKey,
+  config: rawConfig,
+  edges,
+  lockedEdgeId,
+  onChange,
+}: CameraConfigProps) {
+  const mode = (rawConfig.connection_mode as string) || "edge_camera";
+  // Locked: always show and save the workflow's Edge. A camera chosen on some other Edge is not a
+  // camera of this one, so it reads as unset (the backend pins the Edge on save as well).
+  const config = useMemo<Record<string, unknown>>(() => {
+    if (!lockedEdgeId || mode === "direct_rtsp") return rawConfig;
+    const strayEdge = Boolean(rawConfig.edge_id) && rawConfig.edge_id !== lockedEdgeId;
+    return { ...rawConfig, edge_id: lockedEdgeId, ...(strayEdge ? { camera_key: "" } : {}) };
+  }, [rawConfig, lockedEdgeId, mode]);
   const set = (k: string, v: unknown) => onChange({ ...config, [k]: v });
   const zones = asZones(config.zones);
   const selectedEdge = edges.find((e) => e.id === config.edge_id);
@@ -71,18 +91,32 @@ export function CameraConfig({ projectKey, nodeKey, config, edges, onChange }: C
             <span className="text-xs text-base-content/60">
               Edge device <span className="text-error">*</span>
             </span>
-            <select
-              className="select select-sm"
-              value={String(config.edge_id ?? "")}
-              onChange={(e) => onChange({ ...config, edge_id: e.target.value, camera_key: "" })}
-            >
-              <option value="">Select an Edge…</option>
-              {edges.map((edge) => (
-                <option key={edge.id} value={edge.id}>
-                  {edge.name || edge.edge_key} · {edge.status || "offline"}
-                </option>
-              ))}
-            </select>
+            {lockedEdgeId ? (
+              <>
+                <input
+                  type="text"
+                  readOnly
+                  className="input input-sm"
+                  value={edgeLabel(selectedEdge, "Edge of this workflow")}
+                />
+                <span className="text-[0.7rem] text-base-content/40">
+                  This workflow runs on this Edge only.
+                </span>
+              </>
+            ) : (
+              <select
+                className="select select-sm"
+                value={String(config.edge_id ?? "")}
+                onChange={(e) => onChange({ ...config, edge_id: e.target.value, camera_key: "" })}
+              >
+                <option value="">Select an Edge…</option>
+                {edges.map((edge) => (
+                  <option key={edge.id} value={edge.id}>
+                    {edge.name || edge.edge_key} · {edge.status || "offline"}
+                  </option>
+                ))}
+              </select>
+            )}
           </label>
           <label className="flex flex-col gap-1">
             <span className="text-xs text-base-content/60">

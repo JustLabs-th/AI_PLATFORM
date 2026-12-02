@@ -2173,6 +2173,30 @@ duration; stable error code; redacted error message; core resource metrics.
 
 ## 10. Change Log
 
+### 2026-12-02 (Workflow: one Edge, one workflow; Phase 14 + ai-service) — Built, not committed or deployed (ai-service 0.1.41, frontend 0.1.53, platform 0.1.103)
+
+- Decision (user, 2026-12-02): a workflow is made for one Edge and stays on it, and Deploy needs no Edge or camera choice. Workspace
+  invariant 4 in `CLAUDE.md` was changed to match.
+- Backend: migration `041_workflow_edge.sql` adds `workflows.edge_id` and a partial unique index `idx_workflows_edge_live` (one
+  live workflow per Edge; an archived workflow frees it). It backfills existing workflows whose Camera nodes all name one Edge of the
+  same project (oldest wins an Edge; ambiguous, camera-less and non-UUID cases stay unassigned) and is safe to re-run.
+  `POST /workflows` now requires `edge_id` (an Edge of the project, not already taken: 422/404/409; a duplicate `workflow_key` is
+  now a 409 too, which lets the frontend's suffix retry work). New `PUT /workflows/{key}/edge` gives a legacy workflow its Edge once.
+  Save draft, validate and publish pin every Edge-camera node to the workflow's Edge (`lockCameraEdge`; a node on another Edge also
+  loses its `camera_key`). `POST /workflow-deployments` takes `edge_id` as optional and uses the workflow's own Edge (a different one
+  is 422). The Edge admin actions (unassign, move to another project, delete) are refused with 409 while a live workflow holds the Edge.
+- Frontend: Create and Duplicate pick a free Edge (`EdgePicker`; one free Edge is preselected, none free shows why). Duplicate points
+  the copy's Camera nodes at the new Edge and still clears zones and the camera. The Camera node shows its Edge read-only. Review &
+  Deploy lost the Edge picker and the Camera bindings step; it asks for a camera in Node Setup if a Camera node has none, and a
+  legacy workflow without an Edge is asked once to take a free one before anything is published. The list shows each row's Edge.
+- Verification: `go build`, `go vet`, `go test ./...` (only the known `quicksetup.TestGenerateLogicCodeRunsTheDryRun` failure remains);
+  new tests for the usecase, the Edge admin guard, the pin and deployment-Edge rules (both broken on purpose and caught) and an
+  anonymous-401 test; `TestPostgresWorkflowEdgeRules` runs the real SQL on a throwaway PostgreSQL 16 with every migration applied
+  (set `WORKFLOW_TEST_DSN`), including last round's delete SQL. Frontend `npm test` 114 pass, eslint clean, `tsc` only the known
+  `LayoutProps` error. Not exercised in a browser or against the production database.
+- Limitations: a legacy workflow cannot deploy until it is given an Edge; the Edge of a workflow cannot be changed (delete or archive
+  it and make a new one); an Edge that is offline still counts as taken when it has a workflow; other Edge-aware code (Live Monitor, Measure) still reads the Camera node's own `edge_id`.
+
 ### 2026-12-01 (Workflow: delete a workflow; Phase 14 + ai-service) — Deployed 2026-12-02 (ai-service 0.1.40, frontend 0.1.52, platform 0.1.102)
 
 - The backend had no way to remove a workflow. New `DELETE /v1/projects/{key}/workflows/{workflow_key}` (project owner or admin,

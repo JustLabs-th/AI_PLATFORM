@@ -12,6 +12,7 @@ import { NodeSetupTab } from "@/components/projects/workflow/editor/NodeSetupTab
 import { GenerateCodeTab } from "@/components/projects/workflow/editor/GenerateCodeTab";
 import { DeployStatusTab } from "@/components/projects/workflow/editor/DeployStatusTab";
 import { DeployDialog } from "@/components/projects/workflow/editor/DeployDialog";
+import { edgeLabel } from "@/lib/workflowEdges";
 
 type Tab = "nodes" | "code" | "status";
 
@@ -19,7 +20,7 @@ type Tab = "nodes" | "code" | "status";
  * Workflow editor — the current upstream UX (React Flow canvas removed
  * July 2026): a linear node list + one Python file. Node Setup + Generate
  * Code author the draft; Review & Deploy publishes an immutable version and
- * deploys it to an Edge with per-camera bindings.
+ * deploys it to the workflow's own Edge (one Edge, one workflow).
  */
 export default function WorkflowEditorPage() {
   const { projectKey, workflowKey } = useParams<{ projectKey: string; workflowKey: string }>();
@@ -52,6 +53,11 @@ export default function WorkflowEditorPage() {
           <ArrowLeft size={13} /> Workflows
         </Link>
         <span className="text-sm font-semibold">{editor.name}</span>
+        {editor.edgeId && (
+          <span className="badge badge-ghost badge-sm" title="The Edge this workflow runs on">
+            {edgeLabel(edges.find((e) => e.id === editor.edgeId), "Edge")}
+          </span>
+        )}
         {editor.dirty && (
           <span className="h-1.5 w-1.5 rounded-full bg-warning" title="Unsaved changes" />
         )}
@@ -60,6 +66,8 @@ export default function WorkflowEditorPage() {
         <DeployDialog
           projectKey={projectKey}
           workflowKey={workflowKey}
+          workflowEdgeId={editor.edgeId}
+          onEdgeAssigned={editor.setEdgeId}
           nodes={editor.nodes}
           edges={edges}
           codeSource={editor.codeSource}
@@ -144,6 +152,7 @@ export default function WorkflowEditorPage() {
             tools={editor.tools}
             nodes={editor.nodes}
             edges={edges}
+            workflowEdgeId={editor.edgeId}
             onAddNode={editor.addNode}
             onUpdateConfig={editor.updateNodeConfig}
             onRemoveNode={editor.removeNode}
