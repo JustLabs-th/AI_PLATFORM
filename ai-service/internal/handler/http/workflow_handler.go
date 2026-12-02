@@ -73,7 +73,7 @@ var toolRegistry = map[string]domain.ToolManifest{
 	},
 	"model": {
 		Type: "model", Name: "Model", Category: "AI", Version: 1, Icon: "cpu",
-		ConfigSchema: json.RawMessage(`{"type":"object","properties":{"confidence":{"type":"number","minimum":0.1,"maximum":0.95,"default":0.5},"iou":{"type":"number","minimum":0.1,"maximum":0.95,"default":0.45},"max_det":{"type":"integer","minimum":1,"maximum":1000,"default":300},"track":{"type":"boolean","default":false},"min_track_frames":{"type":"integer","minimum":1,"maximum":30,"default":1},"confidence_smoothing_window":{"type":"integer","minimum":1,"maximum":10,"default":1}}}`),
+		ConfigSchema: json.RawMessage(`{"type":"object","properties":{"confidence":{"type":"number","minimum":0.1,"maximum":0.95,"default":0.5},"iou":{"type":"number","minimum":0.1,"maximum":0.95,"default":0.45},"max_det":{"type":"integer","minimum":1,"maximum":1000,"default":300},"track":{"type":"boolean","default":false},"min_track_frames":{"type":"integer","minimum":1,"maximum":30,"default":1},"confidence_smoothing_window":{"type":"integer","minimum":1,"maximum":10,"default":1},"every_n_frames":{"type":"integer","minimum":1,"maximum":30,"default":1,"description":"Run inference on 1 of every N frames; 3 cuts GPU load about 3x"}}}`),
 		Functions: []domain.ToolFunction{
 			{Name: "predict", Label: "Run Inference", Signature: "predict(tool_key: str, image: Image, confidence: float = None) -> DetectionResult", Snippet: `result = tools.model.predict("{{tool_key}}", frame)`},
 		},
@@ -645,6 +645,11 @@ func validateDeepStreamGraph(def graphDef) []ValidationError {
 			}
 			if task != "detect" && task != "pose" {
 				errors = append(errors, ValidationError{NodeID: ptr(n.ID), Field: "data.config.task", Code: "unsupported", Message: "DeepStream multi-model currently supports detect and pose tasks"})
+			}
+			if value, present := n.Data.Config["every_n_frames"]; present && value != nil {
+				if every, isNumber := value.(float64); !isNumber || every != float64(int(every)) || every < 1 || every > 30 {
+					errors = append(errors, ValidationError{NodeID: ptr(n.ID), Field: "data.config.every_n_frames", Code: "invalid", Message: "every_n_frames must be a whole number from 1 to 30"})
+				}
 			}
 			if task == "pose" {
 				// The native runtime attaches no objects to pose frames, so there is

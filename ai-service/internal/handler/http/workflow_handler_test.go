@@ -379,6 +379,26 @@ func TestValidateWorkflowGraph_DeepStreamRejectsTrackedPose(t *testing.T) {
 	}
 }
 
+func TestValidateWorkflowGraph_DeepStreamEveryNFrames(t *testing.T) {
+	for _, tc := range []struct {
+		config string
+		valid  bool
+	}{
+		{`{"stage":"primary","task":"pose","every_n_frames":3}`, true},
+		{`{"stage":"primary","task":"pose","every_n_frames":1}`, true},
+		{`{"stage":"primary","task":"pose","every_n_frames":30}`, true},
+		{`{"stage":"primary","task":"pose","every_n_frames":0}`, false},
+		{`{"stage":"primary","task":"pose","every_n_frames":31}`, false},
+		{`{"stage":"primary","task":"pose","every_n_frames":2.5}`, false},
+		{`{"stage":"primary","task":"pose","every_n_frames":"3"}`, false},
+	} {
+		result := validateWorkflowGraph(deepStreamPrimaryPoseDefinition(tc.config))
+		if result.Valid != tc.valid {
+			t.Fatalf("config %s: valid = %v, want %v (%+v)", tc.config, result.Valid, tc.valid, result.Errors)
+		}
+	}
+}
+
 func TestValidateWorkflowGraph_DeepStreamRejectsUnboundSecondary(t *testing.T) {
 	definition := []byte(`{
 		"schema_version":1,"runtime":{"backend":"deepstream"},"nodes":[

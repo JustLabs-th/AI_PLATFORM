@@ -249,6 +249,25 @@ export function ModelConfig({ projectKey, nodeKey, nodes, config, onChange }: Mo
         {task === "pose" ? "Maximum people kept per frame (platform limit: 10)." : "Maximum detections kept per frame."}
       </p>
 
+      <label className="input w-full">
+        <span className="label">Run Inference Every N Frames</span>
+        <input
+          type="number"
+          min={1}
+          max={30}
+          step={1}
+          value={Number(config.every_n_frames ?? 1)}
+          onChange={(e) => {
+            const every = Math.max(1, Math.min(30, Math.round(Number(e.target.value)) || 1));
+            setField("every_n_frames", every <= 1 ? undefined : every);
+          }}
+        />
+      </label>
+      <p className="-mt-2 text-xs text-base-content/50">
+        1 runs the model on every frame. 3 runs it on one frame in three, which cuts GPU load about
+        3x; the result is held on screen between runs. Use it when many cameras share one Edge.
+      </p>
+
       <label className="flex items-center gap-2 text-sm">
         <input
           type="checkbox"
