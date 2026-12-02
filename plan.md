@@ -2202,6 +2202,26 @@ duration; stable error code; redacted error message; core resource metrics.
 - Cutover backed up the original config and Compose at `/home/jmadmin/gateway/backups/caddy-cutover-20261130T051846Z`; nginx and canary are retained stopped. `deploy/caddy/switch.sh` auto-restores nginx on smoke failure; `rollback.sh --execute` restores it manually. No real authenticated sign-in, production signed download or 2-GB upload was performed. IAM/test-FA/holiday upstream availability remains outside this migration.
 
 
+### 2026-12-03 (Dashboards: Open display button for an Edge's :9090/display page; Phase 14) — Built, not committed or deployed (frontend 0.1.59, platform 0.1.111)
+
+- Request (user): on the dashboards page, a button that opens the Edge's `:9090/display` with three choices of address. A dashboard set to "Show on Edge" is rendered by the
+  Edge at that page; there was no way to open it from here.
+- Question (user): must a dashboard be mapped to an Edge like a workflow? No. A dashboard is a template each Edge renders from its own last 3 hours of Events
+  (`edge-agent/local_display.go`), so one dashboard can serve many Edges; the existing "Show on Edge" setting is the mapping (`edge_display`: enabled, and the Edges picked,
+  none picked = every Edge of the project), and an Edge pulls only the dashboards that map to it (`ShownOnEdge`). A strict 1:1 would force a copy of the dashboard per Edge.
+  The button follows that mapping: `edgesShowingDashboard` applies the backend's rule (not enabled lists none; enabled with none picked lists every Edge; otherwise only the picked
+  ones), 3 more tests.
+- Delivered: **Open display** in the dashboard toolbar (`OpenEdgeDisplay`), a dropdown listing the Edges this dashboard is shown on, each with three links that open in a new tab:
+  **Network IP** (the address the Edge reported in its heartbeat, `http://<ip>:9090/display`), **This host** (the host the page was opened from, `location.hostname`) and
+  **127.0.0.1** (a browser running on the Edge). A link that cannot be built is shown disabled with the reason; when the dashboard is not shown on any Edge the menu says to turn on Show on Edge first.
+  `lib/edgeDisplayUrl.ts` builds the URLs and treats the Edge's address as untrusted: only a real IPv4 or IPv6 address is accepted (6 tests, including values such as
+  `1.2.3.4/evil`, `1.2.3.4@evil.com` and `javascript:` that must be refused). Links carry no credentials; the Edge's own sign-in asks for them.
+- My reading of the three choices, to be confirmed: "ip network" = the Edge's reported IP, "location" = the host of the page being viewed, "127.0.0.1" as written.
+- Verification: frontend `npm test` 169 pass, `tsc`, eslint and `npm run build` clean. Not opened in a browser, and no Edge's display page was opened from it.
+- Limitations: the port is fixed at 9090 (the Edge agent's default). The app is served over https and the link is plain http to the Edge, which a browser allows for a link opened in a new
+  tab. "This host" points at the gateway host when the page is opened through it (`tianyan.ai`), which serves no :9090 display: it is useful only from a browser on the Edge or on a host that
+  also serves the Edge's page.
+
 ### 2026-12-02 (Zone editor: one frame for all zones; frontend) — Deployed 2026-12-02 (frontend 0.1.58, platform 0.1.110, same release as the duplicate-node cleanup above)
 
 - Request (user, with a screenshot of a camera with two zones): every zone had its own copy of the camera picture, so ten zones would be ten pictures. Now there is one.

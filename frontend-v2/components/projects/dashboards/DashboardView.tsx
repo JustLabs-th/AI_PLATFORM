@@ -13,6 +13,7 @@ import {
 import { DashboardWidgetCard } from "./DashboardWidgetCard";
 import { WidgetConfigDialog } from "./WidgetConfigDialog";
 import { EdgeDisplaySettings } from "./EdgeDisplaySettings";
+import { OpenEdgeDisplay } from "./OpenEdgeDisplay";
 import { useProjectEdges } from "@/hooks/useProjectEdges";
 import { randomId } from "@/lib/uuid";
 
@@ -120,6 +121,7 @@ export function DashboardView({
  touch();
  }}
  />
+ <OpenEdgeDisplay edges={edges} mapping={draft.edge_display} />
  <button type="button"onClick={addWidget} className="btn btn-outline btn-sm">
  <Plus size={14} /> Widget
  </button>
