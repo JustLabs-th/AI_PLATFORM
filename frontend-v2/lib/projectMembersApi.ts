@@ -6,7 +6,7 @@ export type ProjectRole = "owner" | "member";
 
 /**
  * `domain.ProjectMember`. `GET /v1/projects/{key}/members`. Adds are by
- * **employee_id** (the person must already have an active TIANYAN account),
+ * **employee_id** (the person must already have an active SRT AI VISION PLATFORM account),
  * role changes / removals are keyed by `user_id`.
  */
 export interface ProjectMember {

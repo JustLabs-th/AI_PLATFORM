@@ -70,9 +70,9 @@ export default function AboutPage() {
             </div>
           </div>
           <div>
-            <h1 className="text-2xl font-bold sm:text-3xl">TIANYAN</h1>
+            <h1 className="text-2xl font-bold sm:text-3xl">SRT AI VISION PLATFORM</h1>
             <p className="text-sm text-base-content/60">
-              TIANYAN Industrial Vision &amp; Edge AI Platform &middot; by piepie
+              by piepie
             </p>
           </div>
         </div>
@@ -80,7 +80,7 @@ export default function AboutPage() {
 
       <div className="rounded-box border border-base-300 bg-base-100 p-6">
         <p className="text-sm leading-relaxed">
-          TIANYAN is Sumitomo Rubber Thailand&apos;s internal platform for building, deploying,
+          SRT AI VISION PLATFORM is Sumitomo Rubber Thailand&apos;s internal platform for building, deploying,
           and monitoring industrial computer-vision solutions.
         </p>
         <p className="mt-3 text-sm leading-relaxed text-base-content/70">

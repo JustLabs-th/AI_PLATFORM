@@ -37,9 +37,9 @@ export function Navbar() {
           <Menu size={20} />
         </label>
 
-        <Link href="/projects" className="flex items-center gap-2.5 text-base-content">
+        <Link href="/projects" className="flex min-w-0 items-center gap-2.5 text-base-content">
           <Image src="/logo.png" alt="" width={32} height={32} className="shrink-0" priority />
-          <span className="text-base font-bold tracking-wide">TIANYAN</span>
+          <span className="truncate text-base font-bold tracking-wide">SRT AI VISION PLATFORM</span>
         </Link>
       </div>
 

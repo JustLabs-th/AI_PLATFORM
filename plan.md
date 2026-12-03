@@ -2202,6 +2202,12 @@ duration; stable error code; redacted error message; core resource metrics.
 - Cutover backed up the original config and Compose at `/home/jmadmin/gateway/backups/caddy-cutover-20261130T051846Z`; nginx and canary are retained stopped. `deploy/caddy/switch.sh` auto-restores nginx on smoke failure; `rollback.sh --execute` restores it manually. No real authenticated sign-in, production signed download or 2-GB upload was performed. IAM/test-FA/holiday upstream availability remains outside this migration.
 
 
+### 2026-12-03 (Rename the visible product name to SRT AI VISION PLATFORM; Phase 14) — Built, not committed or deployed (frontend 0.1.61, platform 0.1.113)
+
+- The name users see changed from TIANYAN to **SRT AI VISION PLATFORM** and the "Industrial Vision & Edge AI Platform" tagline was dropped: browser tab title and template (`app/layout.tsx`), Navbar (now truncates on narrow screens), Login subtitle, About page (title, subtitle now only "by piepie", first sentence) and the two "active account" hints (`AddMemberDialog`, `projectMembersApi` comment).
+- Not changed on purpose: the `tianyan` / `tianyan-dark` theme ids, localStorage keys and lock names (renaming would reset saved choices), the `tianyan.ai` domain and everything tied to it (DNS, certificates, Caddy, Keycloak, build-time API base URL, Edge hosts), the Login hero headline "Industrial Vision & Edge AI", docs and backend identifiers.
+- Verification: `npx tsc --noEmit` clean. Nothing opened in a browser.
+
 ### 2026-12-03 (Dashboards: Live widgets play each Edge's own camera; Phase 14 + ai-service) — Deployed 2026-12-03 (ai-service 0.1.47, frontend 0.1.60, platform 0.1.112)
 
 - Report (user, with the Live widget dialog): the camera list mixes the cameras of every Edge and stores one `camera_key`, so a dashboard shown on another Edge asks that Edge for a camera it does

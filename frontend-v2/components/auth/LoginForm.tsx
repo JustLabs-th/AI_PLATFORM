@@ -21,7 +21,7 @@ export function LoginForm() {
 
       <h1 className="text-3xl font-bold tracking-tight">Welcome back</h1>
       <p className="mt-1.5 text-base font-medium text-base-content/70">
-        TIANYAN Industrial Vision &amp; Edge AI Platform
+        SRT AI VISION PLATFORM
       </p>
 
       <div className="mt-8 flex flex-col gap-5">

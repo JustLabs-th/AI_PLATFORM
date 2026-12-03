@@ -47,7 +47,7 @@ export function AddMemberDialog({ onAdd }: AddMemberDialogProps) {
  <div className="modal-box max-w-sm">
  <h3 className="text-base font-semibold">Add project member</h3>
  <p className="mt-1 text-sm text-base-content/60">
- The employee must already have an active TIANYAN account.
+ The employee must already have an active SRT AI VISION PLATFORM account.
  </p>
 
  <div className="mt-5 flex flex-col gap-4">

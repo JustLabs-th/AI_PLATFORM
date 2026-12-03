@@ -25,10 +25,10 @@ const jetbrainsMono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: "TIANYAN",
-    template: "%s | TIANYAN",
+    default: "SRT AI VISION PLATFORM",
+    template: "%s | SRT AI VISION PLATFORM",
   },
-  description: "TIANYAN Industrial Vision & Edge AI Platform",
+  description: "SRT AI VISION PLATFORM",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
