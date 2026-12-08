@@ -71,6 +71,7 @@ func StartWebServer(port string) {
 	mux.HandleFunc("POST /api/token", handleSaveToken)
 	mux.HandleFunc("POST /api/register", handleRegister)
 	mux.HandleFunc("POST /api/deployments/{id}/restart", handleRestartDeployment)
+	mux.HandleFunc("POST /api/http-test", handleHTTPTest)
 	mux.HandleFunc("GET /api/cameras/{key}/snapshot", handleCameraSnapshot)
 	registerLocalLiveRoutes(mux)
 	registerLocalDisplayRoutes(mux)
@@ -443,6 +444,41 @@ input:focus,select:focus{border-color:#1A1A1A}
       <p class="section-hint" id="saveHint"></p>
     </div>
   </div>
+
+  <!-- HTTP connection test -->
+  <div class="card">
+    <div class="card-header"><h2>Test HTTP connection</h2></div>
+    <div class="card-body">
+      <p class="section-copy">Checks that this Edge can reach an API your Workflow will call, before any camera or Workflow is set up. The request is sent from this device; nothing you type here is saved or logged, and the reply is not shown, only whether it arrived.</p>
+      <div class="form-grid">
+        <div class="form-group span-2">
+          <label for="httpTestUrl">URL</label>
+          <input id="httpTestUrl" type="text" placeholder="https://api.example.com/signal" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="form-group">
+          <label for="httpTestMethod">Method</label>
+          <select id="httpTestMethod" onchange="httpTestMethodChanged()"><option value="GET">GET</option><option value="HEAD">HEAD</option><option value="POST">POST</option></select>
+        </div>
+        <div class="form-group">
+          <label for="httpTestHeaderName">Header name (optional)</label>
+          <input id="httpTestHeaderName" type="text" placeholder="Authorization or X-API-Key" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="form-group span-2">
+          <label for="httpTestHeaderValue">Header value (optional)</label>
+          <input id="httpTestHeaderValue" type="password" autocomplete="new-password" spellcheck="false" placeholder="Bearer ... or the API key">
+        </div>
+        <div class="form-group span-2" id="httpTestBodyRow" style="display:none">
+          <label for="httpTestBody">JSON body (POST)</label>
+          <textarea id="httpTestBody" rows="3" spellcheck="false" placeholder='{"value": 1}' style="width:100%;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;padding:8px;border:1px solid #E6E6E6;border-radius:8px"></textarea>
+          <span class="field-hint">POST sends this to the real endpoint, so use a test URL if it triggers anything.</span>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn btn-primary" type="button" id="btnHttpTest" onclick="runHttpTest()">Test connection</button>
+      </div>
+      <div id="httpTestResult" style="display:none;margin-top:14px;padding:10px 14px;border-radius:10px;font-size:12px;line-height:1.5"></div>
+    </div>
+  </div>
 </main>
 
 <div id="toast" class="toast"></div>
@@ -661,6 +697,40 @@ function api(method, path, body) {
       return data;
     });
   });
+}
+
+function httpTestMethodChanged() {
+  document.getElementById('httpTestBodyRow').style.display =
+    document.getElementById('httpTestMethod').value === 'POST' ? '' : 'none';
+}
+
+function runHttpTest() {
+  var box = document.getElementById('httpTestResult');
+  var btn = document.getElementById('btnHttpTest');
+  var method = document.getElementById('httpTestMethod').value;
+  var payload = {
+    url: document.getElementById('httpTestUrl').value,
+    method: method,
+    header_name: document.getElementById('httpTestHeaderName').value,
+    header_value: document.getElementById('httpTestHeaderValue').value,
+    body: method === 'POST' ? document.getElementById('httpTestBody').value : ''
+  };
+  function show(kind, text) {
+    box.style.display = 'block';
+    box.style.background = kind === 'ok' ? '#E6F4EF' : (kind === 'warn' ? '#FFF6DB' : '#FDF0EC');
+    box.style.border = '1px solid ' + (kind === 'ok' ? '#BFE7D8' : (kind === 'warn' ? '#F0DC9A' : 'rgba(204,65,23,.2)'));
+    box.style.color = kind === 'ok' ? '#007A5A' : (kind === 'warn' ? '#7A5A00' : '#CC4117');
+    box.textContent = text;
+  }
+  btn.disabled = true;
+  show('warn', 'Testing…');
+  api('POST', '/api/http-test', payload).then(function(r) {
+    var head = r.reachable ? ('HTTP ' + r.status) : 'Failed';
+    var text = head + ' · ' + r.duration_ms + ' ms — ' + r.message;
+    show(r.ok ? 'ok' : (r.reachable ? 'warn' : 'err'), text);
+  }).catch(function(e) {
+    show('err', e.message);
+  }).then(function() { btn.disabled = false; });
 }
 
 function showToast(msg, type) {
