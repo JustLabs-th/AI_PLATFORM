@@ -2202,6 +2202,12 @@ duration; stable error code; redacted error message; core resource metrics.
 - Cutover backed up the original config and Compose at `/home/jmadmin/gateway/backups/caddy-cutover-20261130T051846Z`; nginx and canary are retained stopped. `deploy/caddy/switch.sh` auto-restores nginx on smoke failure; `rollback.sh --execute` restores it manually. No real authenticated sign-in, production signed download or 2-GB upload was performed. IAM/test-FA/holiday upstream availability remains outside this migration.
 
 
+### 2026-12-08 (Logic generator: empty reply when the model reasons too long; ai-service) — Built, not yet committed or deployed (ai-service 0.1.49, platform 0.1.116)
+
+- Reported: Generate logic failed with "model response was not a JSON object" (Thai prompt: person in ROI, NG, POST 1 to API, snapshot). The prod log showed `finish_reason="length" chars=0 completion_tokens=4096` on both attempts: the model spent the whole 4096-token budget reasoning and returned no content (an earlier success used 3259 tokens, so it was near the limit).
+- Fixed in `ai-service/internal/usecase/quicksetup/logic.go`: `generationMaxTokens` 4096 -> 8192; an empty reply is now reported as "model returned an empty answer (it ran out of tokens while reasoning)" and the retry tells the model to answer immediately with the JSON. New test `TestEmptyReplyIsNamedAndRepaired`.
+- Verification: go build/vet clean, new test and the repair/zone-hint tests pass. Not yet confirmed against the real gateway (it must accept max_tokens 8192; ant-queen was not checked) and the user has not retried the prompt.
+
 ### 2026-12-08 (Edge :9090 "Test HTTP connection"; edge-agent) — Built, not committed, deployed or installed on a device (edge-agent 1.9.55, platform 0.1.115)
 
 - Why: with no camera there is no deployment, and the backend refuses a DeepStream Workflow without a Camera node (`missing_camera`), so the HTTP nodes of a Workflow cannot be tested. The operator wants to check that the Edge can reach an API (for example the endpoint that receives the signal) before any camera exists.

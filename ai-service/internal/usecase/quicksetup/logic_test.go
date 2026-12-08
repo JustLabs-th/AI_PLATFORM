@@ -325,3 +325,13 @@ func TestZoneHintOnlyForAMissingField(t *testing.T) {
 		t.Fatal("a missing-field error lost its zone hint")
 	}
 }
+
+func TestEmptyReplyIsNamedAndRepaired(t *testing.T) {
+	_, reason, _ := (&UseCase{}).checkGeneration(context.Background(), "", "p", LogicContext{}, PackageContext{})
+	if !strings.HasPrefix(reason, "model returned an empty answer") {
+		t.Fatalf("reason = %q", reason)
+	}
+	if !strings.Contains(repairInstruction(reason), "answer immediately") {
+		t.Fatal("repair instruction does not tell the model to stop reasoning")
+	}
+}

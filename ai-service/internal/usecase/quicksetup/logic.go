@@ -71,8 +71,9 @@ type chatResponse struct {
 // no chat_template_kwargs, so the switch travels inside the user message; other models read it as text.
 const noThinkSuffix = "\n\n/no_think"
 
-// generationMaxTokens leaves room for the code even when a model still reasons first.
-const generationMaxTokens = 4096
+// generationMaxTokens leaves room for the code even when a model still reasons first. A reasoning model
+// was seen spending all of 4096 tokens thinking and returning an empty answer (finish_reason=length).
+const generationMaxTokens = 8192
 
 func sanitizeLogicPrompt(value string) string {
 	value = strings.TrimSpace(value)
@@ -159,6 +160,8 @@ func repairInstruction(reason string) string {
 	case strings.Contains(reason, "_Logs.") && strings.Contains(reason, "positional argument"):
 		instruction += " tools.logs.info/warning/error take exactly one positional argument, the message string. Join the values into it with an f-string, " +
 			"for example tools.logs.info(f\"person count {n} in {zone}\"), or pass them as keyword arguments such as tools.logs.info(\"person detected\", count=n)."
+	case strings.HasPrefix(reason, "model returned an empty answer"):
+		instruction += " Do not reason at length: answer immediately with the JSON object."
 	case strings.HasPrefix(reason, "classes, async functions and nested functions"):
 		instruction += " Move every nested def to module level as a plain def helper and call it from main(event)."
 	}
@@ -214,6 +217,8 @@ func (uc *UseCase) checkGeneration(ctx context.Context, raw, prompt string, lc L
 		}
 	} else if code, isCode := codeFromPlainReply(raw); isCode {
 		generated.Code = code
+	} else if strings.TrimSpace(raw) == "" {
+		return LogicGeneration{}, "model returned an empty answer (it ran out of tokens while reasoning)", ""
 	} else {
 		return LogicGeneration{}, "model response was not a JSON object", ""
 	}
