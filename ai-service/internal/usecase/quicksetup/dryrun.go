@@ -128,16 +128,20 @@ func (d *dryRunner) run(ctx context.Context, code string, lc LogicContext, insta
 		if result.Stage == "load" {
 			return dryRunOutcome{failure: "dry-run: main.py failed to load: " + result.Error}
 		}
-		return dryRunOutcome{failure: fmt.Sprintf("dry-run: main(event) raised %s on a synthetic %s event. %s", result.Error, result.Kind, kindHint(result.Kind))}
+		return dryRunOutcome{failure: fmt.Sprintf("dry-run: main(event) raised %s on a synthetic %s event. %s", result.Error, result.Kind, kindHint(result.Kind, result.Error))}
 	}
 	return dryRunOutcome{note: "Dry-run returned an unknown verdict; the code passed the static checks only."}
 }
 
-func kindHint(kind string) string {
+func kindHint(kind, errText string) string {
 	switch kind {
 	case eventKindFrame, eventKindPose:
 		return "Frame events carry only " + strings.Join(frameEventFields, ", ") + "; read other fields from the objects in event.models, and use event.get(...) for fields only some event kinds have."
 	case eventKindZone:
+		// The hint is about reading a field the event does not have; do not append it to an unrelated error.
+		if !strings.Contains(errText, "models") && !strings.Contains(errText, "NoneType") && !strings.Contains(errText, "KeyError") {
+			return ""
+		}
 		return "Zone transition events have no models field; use event.get(\"models\") before reading it."
 	}
 	return ""

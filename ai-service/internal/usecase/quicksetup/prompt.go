@@ -236,7 +236,7 @@ func writeTools(b *strings.Builder, lc LogicContext) {
 			fmt.Fprintf(b, "- %s\n", function)
 		}
 	}
-	b.WriteString("- tools.logs.info(message) / tools.logs.warning(message) / tools.logs.error(message)\n")
+	b.WriteString("- tools.logs.info(message) / tools.logs.warning(message) / tools.logs.error(message): message is ONE string, so build it with an f-string; extra context goes only in keyword arguments such as tools.logs.info(\"person detected\", count=n). Never pass a second positional argument.\n")
 	if lc.hasTool("http") {
 		b.WriteString("tools.http.get/post return a response object: resp.status_code (int), resp.json(), resp.text, resp.content. They do not raise for HTTP error statuses (check status_code), but they raise on network errors and timeouts, so wrap each call in try/except. Do not use getattr on the response.\n")
 	}

@@ -156,6 +156,9 @@ func repairInstruction(reason string) string {
 			"instead of looping over range(cut1 + 1) or range(cut1 + 1, cut2 + 1)."
 	case strings.HasPrefix(reason, "unsupported operation: getattr(") || strings.HasPrefix(reason, "unsupported operation: setattr("):
 		instruction += " Do not use getattr or setattr. Read attributes directly: the HTTP tool always returns a response with resp.status_code and resp.json()."
+	case strings.Contains(reason, "_Logs.") && strings.Contains(reason, "positional argument"):
+		instruction += " tools.logs.info/warning/error take exactly one positional argument, the message string. Join the values into it with an f-string, " +
+			"for example tools.logs.info(f\"person count {n} in {zone}\"), or pass them as keyword arguments such as tools.logs.info(\"person detected\", count=n)."
 	case strings.HasPrefix(reason, "classes, async functions and nested functions"):
 		instruction += " Move every nested def to module level as a plain def helper and call it from main(event)."
 	}

@@ -305,3 +305,23 @@ func TestLogicRequirementValidation(t *testing.T) {
 		t.Fatalf("tracked-count rule applied without tracking: %q", reason)
 	}
 }
+
+func TestRepairInstructionSpellsOutTheLogsCall(t *testing.T) {
+	reason := "dry-run: main(event) raised TypeError: _Logs.info() takes 2 positional arguments but 3 were given (main.py line 40) on a synthetic zone_transition event. "
+	got := repairInstruction(reason)
+	if !strings.Contains(got, "exactly one positional argument") || !strings.Contains(got, "f-string") {
+		t.Fatalf("repair instruction does not spell out the logs call: %s", got)
+	}
+	if strings.Contains(repairInstruction("dry-run: main(event) raised ValueError: x"), "tools.logs") {
+		t.Fatal("logs advice must only appear for a logs call error")
+	}
+}
+
+func TestZoneHintOnlyForAMissingField(t *testing.T) {
+	if got := kindHint(eventKindZone, "TypeError: _Logs.info() takes 2 positional arguments but 3 were given"); got != "" {
+		t.Fatalf("unrelated error got a zone hint: %q", got)
+	}
+	if got := kindHint(eventKindZone, "TypeError: 'NoneType' object is not iterable"); got == "" {
+		t.Fatal("a missing-field error lost its zone hint")
+	}
+}
